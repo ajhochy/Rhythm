@@ -353,6 +353,19 @@ describe('pre-review coordinator sequencing and queue boundary', () => {
     expect(withheld.evaluations[0].failureReason).toContain("declares a different kind 'refine-scope'");
   });
 
+  it('accepts a candidate that echoes its own targetRef, but not a different target', async () => {
+    // Bug: the next real run returned {kind, targetRef, configPatch}; 'targetRef' was refused as unsupported.
+    const echoed = harness({ compositionChange: { kind: 'refine-config', targetRef: diagnosis.targetRef, ...patch('Use Actions heading; preserve facts') } });
+    const qualified = await echoed.coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(qualified.evaluations[0].status, qualified.evaluations[0].failureReason ?? '').toBe('qualified');
+    const elsewhere = harness({ compositionChange: { targetRef: 'agent_config:someone-else', ...patch('Use Actions heading; preserve facts') } });
+    const withheld = await elsewhere.coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(withheld.evaluations[0].status).toBe('inconclusive');
+    expect(withheld.evaluations[0].failureReason).toContain("declares a different targetRef 'agent_config:someone-else'");
+  });
+
   it('withholds malformed allowlists instead of coercing them into a distinct alternative', async () => {
     // Bug: non-string entries were silently filtered by the apply path and could pad a candidate set.
     const { coordinator, calls } = harness({ createAgentAlternatives: true, alternativeChanges: [

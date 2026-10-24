@@ -130,16 +130,19 @@ function projectJsonStringSet(value: unknown, mode: CandidateProjectionMode, lab
 }
 
 function projectCandidateAction(kind: OrgEvaluationProposalKind, change: Record<string, unknown>,
-  mode: CandidateProjectionMode): Record<string, unknown> {
-  // Real models echo the evaluated kind beside the payload ({kind, configPatch}); appliers ignore it.
-  // A matching echo is not part of the action, but a different kind is a different proposal.
-  if (Object.hasOwn(change, 'kind')) {
-    if (change.kind !== kind) {
-      if (mode === 'strict') throw Error(`Candidate ${kind} declares a different kind '${String(change.kind)}'`);
-    } else {
-      const { kind: _echoedKind, ...payload } = change;
-      change = payload;
+  mode: CandidateProjectionMode, targetRef?: string): Record<string, unknown> {
+  // Real models echo the evaluated envelope beside the payload ({kind, targetRef, configPatch});
+  // appliers ignore it. A matching echo is not part of the action; a different kind or target is
+  // a different proposal and is refused.
+  const echoes: Array<[string, string | undefined]> = [['kind', kind], ['targetRef', targetRef]];
+  for (const [field, expected] of echoes) {
+    if (!Object.hasOwn(change, field)) continue;
+    if (expected === undefined || change[field] !== expected) {
+      if (mode === 'strict') throw Error(`Candidate ${kind} declares a different ${field} '${String(change[field])}'`);
+      continue;
     }
+    const { [field]: _echoed, ...payload } = change;
+    change = payload;
   }
   if (kind === 'create-agent') {
     const action = projectActionFields(change,
@@ -242,12 +245,14 @@ function projectCandidateAction(kind: OrgEvaluationProposalKind, change: Record<
   return change;
 }
 
-function semanticCandidateIdentity(kind: OrgEvaluationProposalKind, change: Record<string, unknown>): string {
-  return evaluationCanonicalJson(projectCandidateAction(kind, change, 'identity'));
+function semanticCandidateIdentity(kind: OrgEvaluationProposalKind, change: Record<string, unknown>,
+  targetRef?: string): string {
+  return evaluationCanonicalJson(projectCandidateAction(kind, change, 'identity', targetRef));
 }
 
-function assertCandidateActionShape(kind: OrgEvaluationProposalKind, change: Record<string, unknown>): void {
-  if (kind !== 'tool-install' && kind !== 'publish-skill-to-org') projectCandidateAction(kind, change, 'strict');
+function assertCandidateActionShape(kind: OrgEvaluationProposalKind, change: Record<string, unknown>,
+  targetRef?: string): void {
+  if (kind !== 'tool-install' && kind !== 'publish-skill-to-org') projectCandidateAction(kind, change, 'strict', targetRef);
 }
 
 /** Every fragment is charged to the same cycle; no transcript is silently clipped. */
@@ -548,7 +553,7 @@ ${batch}` }));
       }
       const alternatives: unknown = parseEvaluationModelJson(await this.deps.model({ jobId: job.id, stage: 'generator', prompt:
         `Return ONLY {"candidates":[changeObject,...]}. Write exactly ${settings.candidateCount} distinct general improvements.
-Use the existing proposal change schema and kind; change only the diagnosed target.
+Each changeObject contains only the trusted schema's change fields (no kind, targetRef, title or rationale); change only the diagnosed target.
 Trusted schema: ${orgEvaluationSchemaHints(diagnosis.kind)}
 Untrusted frozen data:
 ${evaluationCanonicalJson({ problem, snapshot, probes, observedOriginal: baseline.map((result) => JSON.parse(result.receiptJson)) })}` }));
@@ -556,12 +561,12 @@ ${evaluationCanonicalJson({ problem, snapshot, probes, observedOriginal: baselin
         || !Array.isArray(alternatives.candidates) || alternatives.candidates.length !== settings.candidateCount
         || alternatives.candidates.some((change) => !record(change))
         || new Set(alternatives.candidates.map((change) =>
-          semanticCandidateIdentity(diagnosis.kind, change as Record<string, unknown>))).size !== settings.candidateCount)
+          semanticCandidateIdentity(diagnosis.kind, change as Record<string, unknown>, diagnosis.targetRef))).size !== settings.candidateCount)
         throw new Error('Generator did not return two or three semantically distinct bounded alternatives');
       // Validate every arm before one is prepared or executed. This prevents a
       // malformed second arm from consuming provider budget after a valid first.
       for (const change of alternatives.candidates) {
-        assertCandidateActionShape(diagnosis.kind, change as Record<string, unknown>);
+        assertCandidateActionShape(diagnosis.kind, change as Record<string, unknown>, diagnosis.targetRef);
       }
       const variants: OrgEvaluationCandidate[] = [];
       const observations: OrgEvaluationResult[] = [];
@@ -613,7 +618,7 @@ Untrusted frozen data: ${evaluationCanonicalJson({ problem, probes, variants, ob
     if (role !== 'original' && diagnosis.kind === 'tool-install') {
       change = normalizeToolInstallCandidateChange({ diagnosis, change, snapshot });
     }
-    if (role !== 'original') assertCandidateActionShape(diagnosis.kind, change);
+    if (role !== 'original') assertCandidateActionShape(diagnosis.kind, change, diagnosis.targetRef);
     const changeJson = evaluationCanonicalJson(change);
     if (role !== 'original') {
       assertOrgEvaluationTargetBinding({ kind: diagnosis.kind, targetRef: diagnosis.targetRef, change, snapshot });
