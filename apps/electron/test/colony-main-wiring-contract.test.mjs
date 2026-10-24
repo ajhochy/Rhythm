@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
-import { runInNewContext } from 'node:vm'
+import { fileURLToPath } from 'node:url'
+import * as vm from 'node:vm'
 import test from 'node:test'
+import { registerColonyHost as registerRealColonyHost } from '../src/colony-host.mjs'
 import { registerColonyView } from '../src/colony-view.mjs'
 import { COLONY_VIEW_KEYS } from '../src/security-smoke-receipt.mjs'
 import { makeArtifact, sourceCommit } from './support/colony-native-fixture.mjs'
@@ -19,7 +22,7 @@ class MessageChannelMain {
 
 test('actual preload preserves coded lifecycle/capacity failures as handled promise rejections', async () => {
   let bridge;
-  runInNewContext(await readFile(new URL('../src/preload.cjs', import.meta.url), 'utf8'), {
+  vm.runInNewContext(await readFile(new URL('../src/preload.cjs', import.meta.url), 'utf8'), {
     require: () => ({ contextBridge: { exposeInMainWorld(_key, value) { bridge = value; } },
       ipcRenderer: { sendSync: () => null, on() {}, removeListener() {}, send() {},
         invoke: async () => ({ kind: 'inventory-error', code: 'oversize' }) } }),
@@ -88,7 +91,7 @@ test('1528:main-wiring:6 actual preload exposes one frozen exact Colony bridge',
   // Regression caught: preload leaks a path, port, worker method, or mutable attachment token.
   let bridge
   const calls = []
-  runInNewContext(await readFile(new URL('../src/preload.cjs', import.meta.url), 'utf8'), {
+  vm.runInNewContext(await readFile(new URL('../src/preload.cjs', import.meta.url), 'utf8'), {
     require(name) {
       assert.equal(name, 'electron')
       return {
@@ -124,7 +127,7 @@ test('task-bot-crossing-open-c1-c3 real preload forwards only an attached exact 
       ? { ok: true, attachment: 'owned-attachment' }
       : undefined,
   })
-  runInNewContext(await readFile(new URL('../src/preload.cjs', import.meta.url), 'utf8'), {
+  vm.runInNewContext(await readFile(new URL('../src/preload.cjs', import.meta.url), 'utf8'), {
     require(name) {
       assert.equal(name, 'electron')
       return { contextBridge: { exposeInMainWorld(_key, value) { bridge = value } }, ipcRenderer }
@@ -161,4 +164,263 @@ test('task-bot-crossing-open-c1-c3 real preload forwards only an attached exact 
     { event: 'scene.select', payload: { threadId: 'task-known' } },
     { event: 'scene.status', payload: { webgl: 'ready' } },
   ])
+})
+
+const tick = () => new Promise((resolveTick) => setImmediate(resolveTick))
+
+/** Loads real main wiring while replacing Electron and sidecar owners with inert VM seams. */
+async function ownedSessionVerifierFixture(t, { runtime = 'electron' } = {}) {
+  const userDataPath = await fs.mkdtemp(path.join(os.tmpdir(), 'rhythm-colony-main-verifier-'))
+  const handlers = new Map()
+  const requests = []
+  const replies = []
+  let colonyApp
+  let colonyHost
+  let inventoryRecords = []
+  const app = Object.assign(new EventEmitter(), {
+    isPackaged: false,
+    setPath() {},
+    getPath: () => userDataPath,
+    getVersion: () => 'test',
+    getLoginItemSettings: () => ({ openAtLogin: false }),
+    setLoginItemSettings() {},
+    getApplicationNameForProtocol: (protocol) => protocol.startsWith('codex://') ? 'Codex' : '',
+    requestSingleInstanceLock: () => true,
+    isReady: () => false,
+    whenReady: async () => {},
+    quit() {},
+    exit() {},
+  })
+  const windows = []
+  class Window extends EventEmitter {
+    constructor() {
+      super()
+      this.webContents = Object.assign(new EventEmitter(), {
+        mainFrame: { url: '' },
+        isDestroyed: () => this.destroyed === true,
+        send() {},
+        setWindowOpenHandler() {},
+        executeJavaScript: async () => undefined,
+      })
+      windows.push(this)
+    }
+    static getAllWindows() { return windows }
+    static fromWebContents(contents) { return windows.find((window) => window.webContents === contents) }
+    isDestroyed() { return this.destroyed === true }
+    destroy() { this.destroyed = true; this.emit('closed') }
+    isMinimized() { return false }
+    restore() {}
+    focus() {}
+    show() {}
+    async loadURL(url) {
+      this.emit('did-start-navigation', {}, url, false, true)
+      this.webContents.mainFrame = { url }
+      this.webContents.emit('did-finish-load')
+    }
+  }
+  const ipcMain = {
+    on() {},
+    handle(name, handler) { handlers.set(name, handler) },
+    removeHandler(name) { handlers.delete(name) },
+  }
+  const fakeFetch = async (url, init = {}) => {
+    const headers = new Headers(init.headers)
+    requests.push({
+      url: String(url), authorization: headers.get('authorization'), registrar: headers.get('x-rhythm-bridge-registrar'), redirect: init.redirect,
+    })
+    const reply = replies.shift()
+    return typeof reply === 'function' ? reply() : reply ?? new Response(null, { status: 404 })
+  }
+  const environment = {
+    RHYTHM_SHELL_USER_DATA: userDataPath,
+    RHYTHM_LIVE_API_URL: 'http://127.0.0.1:6298',
+    RHYTHM_COLONY_ARTIFACT_DIR: path.join(userDataPath, 'artifact'),
+    RHYTHM_COLONY_NODE: process.execPath,
+  }
+  const context = vm.createContext({
+    process: Object.assign(new EventEmitter(), {
+      argv: [],
+      env: environment,
+      resourcesPath: '/fixture/Resources',
+      platform: 'darwin',
+      arch: 'arm64',
+      cwd: () => '/fixture',
+      stdout: { write() {} },
+      stderr: { write() {} },
+      versions: { electron: '40.0.0' },
+    }),
+    URL, Response, Headers, AbortSignal, TextDecoder, Buffer, console, fetch: fakeFetch,
+  })
+  const mainUrl = new URL('../src/main.mjs', import.meta.url)
+  const module = new vm.SourceTextModule(await readFile(mainUrl, 'utf8'), {
+    context,
+    identifier: mainUrl.href,
+    initializeImportMeta(meta) { meta.url = mainUrl.href; meta.dirname = '/fixture' },
+  })
+  const noOpView = () => ({ bindWindow() {}, disposeCurrent: async () => {}, dispose: async () => {}, runModal: (work) => work(), startNotifications() {}, windowReady() {} })
+  const registerView = () => ({
+    currentAttachment: () => 'owned-attachment',
+    requestHost: async ({ method }) => method === 'inventory.page'
+      ? { ok: true, result: { generation: 'rw11-generation', collection: 'threads', records: inventoryRecords } }
+      : { ok: false },
+    disposeCurrent: async () => {},
+    dispose: async () => {},
+  })
+  const agentRuntimeStatus = {
+    status: 'ready', ownership: runtime, owned: runtime === 'electron', failureReason: null, stderrTail: null, errorMessage: null, manualWorkstreamsLaunch: null,
+  }
+  class FixtureAgentServer {
+    constructor() { this.status = agentRuntimeStatus }
+    start() { return Promise.resolve(this.status) }
+    onStatusChange() { return () => {} }
+    stopForQuit() { return Promise.resolve() }
+  }
+  const local = {
+    './agent-server.mjs': { AGENT_SERVER_BASE_URL: 'http://127.0.0.1:4001', AGENT_SERVER_ENGINE_PORT: 4096,
+      AgentServerService: FixtureAgentServer, electronDbPath: () => '/fixture/electron.db', legacyFlutterDbPath: () => '/fixture/legacy.db', loadQualificationSyntheticActor: () => null },
+    './artifact-frame-protocol.mjs': { injectArtifactFrameBridge() {}, isAllowedArtifactFrameNavigation: () => false, parseArtifactFrameRequest: () => null },
+    './build-config.mjs': { GOOGLE_DESKTOP_CLIENT_ID: 'fixture-client', RHYTHM_AUTH_API_BASE: 'https://production.example' },
+    './desktop-google-oauth.mjs': { runDesktopGoogleOAuth: async () => ({ sessionToken: 'desktop-session-token', user: { id: 7 } }) },
+    './human-approval-main-signer.mjs': { capability: async () => '', signDecision: async () => ({}) },
+    './hermes-server.mjs': { createHermesSupervisor: () => ({ getStatus: () => ({ state: 'disabled' }), onStatus() {}, stop: async () => {} }) },
+    './policy.mjs': { createExternalOpenLimiter: () => () => true, deepLinkFromArgv: () => null, externalHttpUrl: () => null, resolveAsset: () => null, validateRequest: () => false, webDist: '/fixture/dist' },
+    './manual-workstreams-preference.mjs': { createManualWorkstreamsPreference: () => ({ load: () => false, save: async (value) => value }), manualWorkstreamsPreferenceStatus: () => ({}) },
+    './production-api-config.mjs': { createProductionApiConfig: () => ({ load: () => 'https://production.example', save: async (value) => value }), createProductionApiSetHandler: () => async () => {} },
+    './runtime-config.mjs': { resolveGoogleDesktopClientId: () => 'fixture-client' },
+    './security-smoke-receipt.mjs': { validateSecuritySmokeReceipt: () => ({ ok: true }) },
+    './hermes-accounts-auth.mjs': { createAccountsAuthState: () => ({ getSnapshot: () => ({ authenticated: true, authGeneration: 'fixture', documentEpoch: 1 }), signIn: async () => true, restore: async () => {}, invalidate: async () => {}, documentChanged() {} }) },
+    './hermes-accounts-main.mjs': { createHermesAccountsMain: () => ({}) },
+    './hermes-agent-bridge.mjs': { createAgentBridgeHost: () => ({ revokeAll: async () => {}, onRegistrarReady: async () => {}, retire: async () => {}, mintForAttempt: () => ({}) }) },
+    './hermes-view.mjs': { bindHermesViewSupervisor() {}, registerHermesView: noOpView },
+    './qualification-hermes-runtime.mjs': { qualificationHermesHostOptions: () => ({}) },
+    './qualification-model-loan.mjs': { armQualificationModelLoanDeadline() {} },
+    './hermes-desktop-updates.mjs': { installHermesDesktopUpdate: async () => ({ version: 'fixture' }) },
+    './hermes-backend-artifact.mjs': { resolveOptionalHermesBackendArtifact: () => undefined },
+    './colony-host.mjs': { registerColonyHost: (options) => {
+      colonyApp = options.app
+      colonyHost = registerRealColonyHost({ ...options, registerView })
+      return colonyHost
+    } },
+    './colony-smoke.mjs': { runColonySmoke: async () => ({}) },
+    './dayflow-desktop.mjs': { createDayflowDesktopHost: () => ({}), registerDayflowDesktopIpc() {} },
+    './native-dayflow-production-host.mjs': { RHYTHM_BUNDLE_IDENTIFIER: 'test.rhythm', registerNativeDayflowProductionHost: noOpView },
+    './open-design-view.mjs': { registerOpenDesignView: noOpView },
+    './remote-environments.mjs': { createRemoteEnvironmentsCustody: () => ({ disconnect: async () => {} }), registerRemoteEnvironments() {} },
+    './rhythm-agent-tools.mjs': { createAgentToolAdapterRegistry: () => new Map(), registerAgentToolAdapter() {} },
+  }
+  await module.link(async (name) => {
+    let values = local[name]
+    if (!values && name === 'electron') values = {
+      app, BrowserWindow: Window, ipcMain, net: {}, Notification: { isSupported: () => false },
+      protocol: { registerSchemesAsPrivileged() {}, handle() {} }, safeStorage: { isEncryptionAvailable: () => false },
+      session: { defaultSession: Object.assign(new EventEmitter(), { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} }) }, shell: { openExternal: async () => {} }, dialog: { showMessageBox: async () => ({ response: 1 }), showErrorBox() {} },
+    }
+    if (!values && name === 'node:fs') values = { appendFileSync() {}, existsSync: () => true, lstatSync() {}, mkdirSync() {}, mkdtempSync: () => '/fixture/tmp', readFileSync: () => '', realpathSync: (value) => value, rmSync() {} }
+    if (!values && name === 'node:fs/promises') values = {
+      mkdir: async () => {}, readFile: async () => { const error = new Error('missing'); error.code = 'ENOENT'; throw error }, realpath: async (value) => value,
+      rm: async () => {}, stat: async () => ({}), writeFile: async () => {},
+    }
+    if (!values && name === 'node:os') values = { tmpdir: () => '/private/tmp', userInfo: () => ({ homedir: '/fixture/home' }) }
+    if (!values) values = { ...await import(name) }
+    return new vm.SyntheticModule(Object.keys(values), function () { for (const [key, value] of Object.entries(values)) this.setExport(key, value) }, { context })
+  })
+  await module.evaluate()
+  for (let attempt = 0; attempt < 20 && (!colonyHost || windows.length === 0); attempt += 1) await tick()
+  assert.ok(colonyHost, 'real main must register the Colony host')
+  assert.equal(windows.length, 1, 'real main must create its owned window')
+  const event = () => ({ sender: windows.at(-1).webContents, senderFrame: windows.at(-1).webContents.mainFrame })
+  await handlers.get('rhythm:auth:google-sign-in')(event())
+  t.after(async () => {
+    await colonyHost?.dispose()
+    await fs.rm(userDataPath, { recursive: true, force: true })
+  })
+  const setRoute = (route) => { windows.at(-1).webContents.mainFrame = { url: `rhythm://app/index.html#/${route}` } }
+  return {
+    facade: colonyApp,
+    reply: (response) => replies.push(response),
+    requests,
+    openOwnedRecord: async (record) => {
+      inventoryRecords = [record]
+      setRoute('settings')
+      await handlers.get('colony:host:set-enabled')(event(), true)
+      setRoute('colony')
+      await handlers.get('colony:inventory:page')(event(), {
+        attachment: 'owned-attachment',
+        page: { collection: 'threads' },
+      })
+      return handlers.get('colony:action:run')(event(), {
+        attachment: 'owned-attachment',
+        kind: 'open',
+        id: record.id,
+      })
+    },
+    setApiBase: (value) => { environment.RHYTHM_LIVE_API_URL = value },
+    reload: () => windows.at(-1).webContents.emit('did-start-navigation', {}, 'rhythm://app/index.html#/agents', false, true),
+    logout: () => handlers.get('rhythm:auth:logout')(event()),
+  }
+}
+
+test('rw11: main gives Colony an owned-runtime local verifier without leaking a hosted bearer', async (t) => {
+  // Regression caught: an adopted loopback runtime received the hosted bearer and returned a forged owned-session response.
+  if (typeof vm.SourceTextModule !== 'function') {
+    const child = spawnSync(process.execPath, ['--experimental-vm-modules', '--test', '--test-name-pattern=^rw11: main gives Colony an owned-runtime local verifier without leaking a hosted bearer$', fileURLToPath(import.meta.url)], {
+      cwd: process.cwd(), env: process.env, encoding: 'utf8',
+    })
+    assert.equal(child.status, 0, child.stderr || child.stdout)
+    return
+  }
+  const adopted = await ownedSessionVerifierFixture(t, { runtime: 'external' })
+  const adoptedRecord = { id: 'rhythm:adopted', harness: 'rhythm', ref: { sessionId: 'adopted-runtime-session' } }
+  // A forbidden adopted listener would make this action succeed if the verifier contacted it.
+  adopted.reply(Response.json({ sessionId: 'adopted-runtime-session', owned: true }))
+  assert.deepEqual(await adopted.openOwnedRecord(adoptedRecord), {
+    ok: false, reason: 'This Rhythm task cannot verify its active local session.',
+  })
+  assert.deepEqual(adopted.requests, [], 'an adopted runtime must receive no verifier request')
+
+  const f = await ownedSessionVerifierFixture(t)
+  assert.deepEqual(Object.keys(f.facade).sort(), ['getApplicationNameForProtocol', 'verifyOwnedRhythmSession'])
+  assert.equal(f.facade.getApplicationNameForProtocol('codex://threads/example'), 'Codex')
+  assert.equal(typeof f.facade.verifyOwnedRhythmSession, 'function')
+
+  const record = { id: 'rhythm:owned', harness: 'rhythm', ref: { sessionId: 'local-owned' } }
+  f.reply(Response.json({ sessionId: 'local-owned', owned: true }))
+  const opened = await f.openOwnedRecord(record)
+  assert.deepEqual(f.requests[0], {
+    url: 'http://127.0.0.1:4001/agent-sessions/local-owned/ownership', authorization: 'Bearer desktop-session-token', registrar: null, redirect: 'error',
+  })
+  assert.deepEqual(opened, { ok: true, kind: 'rhythm-session', sessionId: 'local-owned' })
+
+  f.reply(new Response(null, { status: 404 }))
+  assert.equal(await f.facade.verifyOwnedRhythmSession('local-foreign'), null)
+  f.reply(new Response(null, { status: 404 }))
+  assert.equal(await f.facade.verifyOwnedRhythmSession('local-missing'), null)
+  f.reply(new Response(JSON.stringify({ sessionId: 'local-over-budget', owned: true }), { headers: { 'content-length': '65537' } }))
+  assert.equal(await f.facade.verifyOwnedRhythmSession('local-over-budget'), null)
+  f.reply(Response.json({ sessionId: 'different-local-id', owned: true }))
+  assert.equal(await f.facade.verifyOwnedRhythmSession('local-mismatch'), null)
+  f.reply(Response.json({ session: [] }))
+  assert.equal(await f.facade.verifyOwnedRhythmSession('local-malformed'), null)
+  f.setApiBase('https://not-loopback.example')
+  f.reply(Response.json({ sessionId: 'local-runtime-only', owned: true }))
+  assert.equal(await f.facade.verifyOwnedRhythmSession('local-runtime-only'), 'local-runtime-only')
+  assert.deepEqual(f.requests.at(-1), {
+    url: 'http://127.0.0.1:4001/agent-sessions/local-runtime-only/ownership', authorization: 'Bearer desktop-session-token', registrar: null, redirect: 'error',
+  })
+
+  let resolveReloadResponse
+  f.reply(new Promise((resolveResponsePromise) => { resolveReloadResponse = resolveResponsePromise }))
+  const reloading = f.facade.verifyOwnedRhythmSession('local-before-reload')
+  await tick()
+  f.reload()
+  resolveReloadResponse(Response.json({ sessionId: 'local-before-reload', owned: true }))
+  assert.equal(await reloading, null)
+
+  let resolveLogoutResponse
+  f.reply(new Promise((resolveResponsePromise) => { resolveLogoutResponse = resolveResponsePromise }))
+  const pending = f.facade.verifyOwnedRhythmSession('local-before-logout')
+  await tick()
+  await f.logout()
+  resolveLogoutResponse(Response.json({ sessionId: 'local-before-logout', owned: true }))
+  assert.equal(await pending, null)
 })

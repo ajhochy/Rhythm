@@ -32,6 +32,7 @@ import claudeTriggersRouter from './routes/claude_triggers_routes';
 import { agentConfigsRouter } from './routes/agent_configs_routes';
 import { agentDelegationRouter } from './routes/agent_delegation_routes';
 import { agentSkillsRouter } from './routes/agentSkillsRoutes';
+import { agentSessionOwnershipRouter } from './routes/agent_session_ownership_routes';
 import { agentSessionsRouter } from './routes/agent_sessions_routes';
 import { agentsCapabilitiesRouter } from './routes/agents_capabilities_routes';
 import { usageBudgetRouter } from './routes/usage_budget_routes';
@@ -336,6 +337,7 @@ export function createApp(options: {
     }
     app.use('/agents/models', agentsModelsRouter);
     app.use('/agent-configs', agentConfigsRouter);
+    app.use('/agent-sessions', agentSessionOwnershipRouter);
     if (env.bridgeEnabled) {
       app.use('/shared-agents/v1', requireLocalOrCloudAuth, sharedAgentsCatalogRouter);
     }

@@ -37,6 +37,35 @@ export function createColonyActions(/** @type {any} */ options) {
     } catch { return null }
   }
 
+  const verifyRhythmSession = async (/** @type {any} */ record) => {
+    const sessionId = record?.ref?.sessionId
+    if (!LOCAL_SESSION_ID.test(sessionId ?? '')) return failure('This Rhythm task has no verified local session ID.')
+    const generation = options.currentGeneration?.()
+    const captured = typeof generation === 'string' && generation ? options.resolveRecord?.(record.id, generation) : null
+    if (!captured || (captured.harness ?? captured.source) !== 'rhythm' || captured.ref?.sessionId !== sessionId) {
+      return failure('This Rhythm task is stale or is not in the current Bot Crossing inventory.')
+    }
+    // This main-process capability returns a canonical ID only after it verifies the active local API owner; Bot Crossing never receives a bearer.
+    const actionApp = options.app
+    if (typeof actionApp?.verifyOwnedRhythmSession !== 'function') return failure('This Rhythm task cannot verify its active local session.')
+    let verifiedId
+    try {
+      verifiedId = await actionApp.verifyOwnedRhythmSession(sessionId)
+    } catch {
+      return failure('This Rhythm task cannot verify its active local session.')
+    }
+    if (verifiedId !== sessionId) {
+      return verifiedId === null || verifiedId === undefined
+        ? failure('This Rhythm task is missing or is not owned by the active local user.')
+        : failure('This Rhythm task no longer matches its verified local session.')
+    }
+    const current = options.currentGeneration?.() === generation ? options.resolveRecord?.(record.id, generation) : null
+    if (!current || (current.harness ?? current.source) !== 'rhythm' || current.ref?.sessionId !== sessionId) {
+      return failure('This Rhythm task is stale or is not in the current Bot Crossing inventory.')
+    }
+    return { ok: true, kind: 'rhythm-session', sessionId }
+  }
+
   /** Side-effect-free open plan for one inventory record; the scene's Open button mirrors it. */
   const plan = (/** @type {any} */ record) => {
     const harness = record?.harness ?? record?.source
@@ -78,6 +107,7 @@ export function createColonyActions(/** @type {any} */ options) {
 
   const open = async (/** @type {any} */ record) => {
     const next = /** @type {any} */ (plan(record))
+    if (next.kind === 'rhythm-session') return verifyRhythmSession(record)
     if (!next.external && !next.terminal) return next
     try {
       if (next.external) await options.shell.openExternal(next.external)
@@ -89,13 +119,14 @@ export function createColonyActions(/** @type {any} */ options) {
   }
 
   return Object.freeze({
-    /** Scene-bound thread with canOpen reflecting what `open` will do (the worker marks all threads unopenable). */
+    /** Scene-bound thread with canOpen reflecting what `open` can do before its owner check (the worker marks all threads unopenable). */
     sceneThread(/** @type {any} */ thread) {
       if (!thread || typeof thread !== 'object' || Array.isArray(thread)) return thread
       const next = /** @type {any} */ (plan(thread))
-      const available = next.ok !== false
+      const ownerVerifierMissing = next.kind === 'rhythm-session' && typeof options.app?.verifyOwnedRhythmSession !== 'function'
+      const available = next.ok !== false && !ownerVerifierMissing
       // Only canOpen/navigationReason: the scene enables Open from them, and extra fields on thousands of records crowd its 32 MiB snapshot.
-      return { ...thread, canOpen: available, navigationReason: available ? 'Open this conversation' : next.reason }
+      return { ...thread, canOpen: available, navigationReason: available ? 'Open this conversation' : ownerVerifierMissing ? 'This Rhythm task cannot verify its active local session.' : next.reason }
     },
     async run(/** @type {any} */ value) {
       if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 2 ||

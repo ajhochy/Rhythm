@@ -10,7 +10,7 @@ import { registerColonyHost } from '../src/colony-host.mjs'
 const rhythm = (id, sessionId, extra = {}) => ({ id, harness: 'rhythm', ref: { sessionId, sdkSessionId: 'sdk-must-never-open' }, ...extra })
 const codex = (id, sessionId, extra = {}) => ({ id, harness: 'codex', ref: { sessionId }, ...extra })
 
-async function fixture(t, records) {
+async function fixture(t, records, { verifyOwnedRhythmSession } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'rhythm-colony-actions-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const launches = [], reveals = [], copies = [], marks = [], protocolProbes = []
@@ -20,7 +20,11 @@ async function fixture(t, records) {
   const actions = createColonyActions({
     currentGeneration: () => generation,
     resolveRecord: (id, requestedGeneration) => requestedGeneration === recordsGeneration ? inventory.get(id) : undefined,
-    app: { getApplicationNameForProtocol: (value) => { protocolProbes.push(value); return value.startsWith('codex://') ? 'Codex' : '' } },
+    app: {
+      getApplicationNameForProtocol: (value) => { protocolProbes.push(value); return value.startsWith('codex://') ? 'Codex' : '' },
+      verifyOwnedRhythmSession: verifyOwnedRhythmSession ?? (async (sessionId) =>
+        [...inventory.values()].some((record) => record.ref?.sessionId === sessionId) ? sessionId : null),
+    },
     shell: {
       openExternal: async (url) => { launches.push(url) },
       showItemInFolder: (value) => reveals.push(value),
@@ -28,7 +32,11 @@ async function fixture(t, records) {
     clipboard: { writeText: (value) => copies.push(value) },
     requestState: async (method, payload) => { marks.push({ method, payload }); return { ok: true } },
   })
-  return { root, actions, launches, reveals, copies, marks, protocolProbes, setGeneration: (value) => { generation = value } }
+  return {
+    root, actions, launches, reveals, copies, marks, protocolProbes,
+    setGeneration: (value) => { generation = value },
+    setRecord: (id, record) => inventory.set(id, record),
+  }
 }
 
 test('1531:colony-main-action-policy:1 exact Rhythm open returns only a validated current local session id', async (t) => {
@@ -42,6 +50,83 @@ test('1531:colony-main-action-policy:1 exact Rhythm open returns only a validate
 
   const invalid = await fixture(t, [rhythm('rhythm:invalid', 'bad/session'), rhythm('rhythm:valid', 'valid-local')])
   assert.deepEqual(await invalid.actions.run({ kind: 'open', id: 'rhythm:invalid' }), { ok: false, reason: 'This Rhythm task has no verified local session ID.' })
+})
+
+test('rw11: Rhythm open accepts only an owned local session and refuses foreign, missing, or ref-mismatched sessions', async (t) => {
+  // Regression caught: a syntactically valid Bot Crossing ref could navigate to another owner's or nonexistent Rhythm session.
+  const f = await fixture(t, [
+    rhythm('rhythm:owned', 'local-owned'),
+    rhythm('rhythm:foreign', 'local-foreign'),
+    rhythm('rhythm:missing', 'local-missing'),
+    rhythm('rhythm:mismatch', 'local-expected'),
+  ], {
+    verifyOwnedRhythmSession: async (sessionId) => {
+      const localApiSessions = {
+        'local-owned': { id: 'local-owned', ownerUserId: 1 },
+        'local-foreign': { id: 'local-foreign', ownerUserId: 2 },
+        'local-expected': { id: 'local-other-owner-session', ownerUserId: 1 },
+      }
+      const session = localApiSessions[sessionId]
+      return session?.ownerUserId === 1 ? session.id : null
+    },
+  })
+
+  assert.deepEqual(await f.actions.run({ kind: 'open', id: 'rhythm:owned' }), {
+    ok: true, kind: 'rhythm-session', sessionId: 'local-owned',
+  })
+  for (const id of ['rhythm:foreign', 'rhythm:missing']) {
+    assert.deepEqual(await f.actions.run({ kind: 'open', id }), {
+      ok: false,
+      reason: 'This Rhythm task is missing or is not owned by the active local user.',
+    })
+  }
+  assert.deepEqual(await f.actions.run({ kind: 'open', id: 'rhythm:mismatch' }), {
+    ok: false,
+    reason: 'This Rhythm task no longer matches its verified local session.',
+  })
+})
+
+test('rw11: Rhythm open fails closed without an authenticated verifier and after an inventory ref or generation changes', async (t) => {
+  // Regression caught: a late owner check could open an old record after its private inventory ref was replaced.
+  const withoutVerifier = createColonyActions({
+    currentGeneration: () => 'g',
+    resolveRecord: () => rhythm('rhythm:unverified', 'local-unverified'),
+    app: { getApplicationNameForProtocol: () => '' }, shell: {},
+  })
+  assert.deepEqual(await withoutVerifier.run({ kind: 'open', id: 'rhythm:unverified' }), {
+    ok: false, reason: 'This Rhythm task cannot verify its active local session.',
+  })
+  assert.equal(withoutVerifier.sceneThread(rhythm('rhythm:unverified', 'local-unverified')).canOpen, false)
+  assert.equal(withoutVerifier.sceneThread(rhythm('rhythm:unverified', 'local-unverified')).navigationReason, 'This Rhythm task cannot verify its active local session.')
+
+  let resolveVerification
+  const f = await fixture(t, [rhythm('rhythm:changing', 'local-before')], {
+    verifyOwnedRhythmSession: () => new Promise((resolve) => { resolveVerification = resolve }),
+  })
+  const opening = f.actions.run({ kind: 'open', id: 'rhythm:changing' })
+  f.setRecord('rhythm:changing', rhythm('rhythm:changing', 'local-after'))
+  resolveVerification('local-before')
+  assert.deepEqual(await opening, {
+    ok: false, reason: 'This Rhythm task is stale or is not in the current Bot Crossing inventory.',
+  })
+
+  let generation = 'generation-before'
+  let resolveGenerationVerification
+  const stableRecord = rhythm('rhythm:generation', 'local-generation')
+  const generationActions = createColonyActions({
+    currentGeneration: () => generation,
+    resolveRecord: (id) => id === stableRecord.id ? stableRecord : undefined,
+    app: {
+      getApplicationNameForProtocol: () => '',
+      verifyOwnedRhythmSession: () => new Promise((resolve) => { resolveGenerationVerification = resolve }),
+    }, shell: {},
+  })
+  const generationOpening = generationActions.run({ kind: 'open', id: stableRecord.id })
+  generation = 'generation-after'
+  resolveGenerationVerification('local-generation')
+  assert.deepEqual(await generationOpening, {
+    ok: false, reason: 'This Rhythm task is stale or is not in the current Bot Crossing inventory.',
+  })
 })
 
 test('1531:colony-main-action-policy:2 SDK-only children refuse open and resolve only their verified parent', async (t) => {
@@ -122,7 +207,7 @@ test('bot-crossing-open: Codex without a codex:// handler resumes the exact UUID
 
 test('bot-crossing-open: sceneThread enables the scene Open button exactly when main can open the record', () => {
   // Regression caught: the embedded worker marks every thread canOpen:false, so the scene's Open stayed disabled.
-  const actions = createColonyActions({ openInTerminal: null, app: { getApplicationNameForProtocol: () => '' }, shell: {} })
+  const actions = createColonyActions({ openInTerminal: null, app: { getApplicationNameForProtocol: () => '', verifyOwnedRhythmSession: async (sessionId) => sessionId }, shell: {} })
   const open = actions.sceneThread(rhythm('rhythm:ok', 'local-1', { canOpen: false, openCapabilities: {}, navigationReason: 'Embedded observation only' }))
   assert.equal(open.canOpen, true)
   assert.equal(open.navigationReason, 'Open this conversation')
@@ -184,7 +269,9 @@ test('1531:colony-main-action-policy:6 host accepts only kind/id and resolves pr
     getWindow: () => null, ownsHost: () => true,
     userDataPath: path.join(root, 'user-data'), resourcesPath: path.join(root, 'Resources'), home: path.join(root, 'home'),
     isPackaged: false, environment: { RHYTHM_COLONY_ARTIFACT_DIR: '/fixtures/artifact', RHYTHM_COLONY_NODE: process.execPath },
-    fs: { lstat: async () => { throw new Error('missing') } }, app: { getApplicationNameForProtocol: () => '' }, shell: {}, clipboard: {},
+    fs: { lstat: async () => { throw new Error('missing') } },
+    app: { getApplicationNameForProtocol: () => '', verifyOwnedRhythmSession: async (sessionId) => sessionId === 'local-exact' ? sessionId : null },
+    shell: {}, clipboard: {},
     registerView: (options) => {
       onViewDispose = options.onDispose
       return {

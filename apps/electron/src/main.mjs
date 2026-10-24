@@ -461,6 +461,52 @@ if (hasSingleInstanceLock) {
     for (const notification of nativeNotificationRegistry.values()) notification.close();
     nativeNotificationRegistry.clear();
   };
+  const ownedRuntimeReady = () => {
+    const status = agentServer?.status;
+    return status?.status === 'ready' && status.ownership === 'electron' && status.owned === true;
+  };
+  const verifyOwnedRhythmSession = async (/** @type {unknown} */ sessionId) => {
+    const userId = productionSessionUser?.id;
+    const token = productionSessionToken;
+    const generation = authGeneration;
+    if (!ownedRuntimeReady() || typeof token !== 'string' || !token || typeof userId !== 'number' || !Number.isSafeInteger(userId) || userId <= 0
+      || typeof sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) return null;
+    try {
+      // Only the runtime this process spawned and owns (checked above and again below) receives
+      // the desktop bearer; it is the same runtime the renderer already authenticates to, and an
+      // adopted or squatting listener on the port is never contacted.
+      const response = await globalThis.fetch(`${AGENT_SERVER_BASE_URL}/agent-sessions/${encodeURIComponent(sessionId)}/ownership`, {
+        headers: { authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(1500),
+      });
+      if (!response.ok || Number(response.headers.get('content-length') ?? 0) > 65536) {
+        await response.body?.cancel();
+        return null;
+      }
+      const reader = response.body?.getReader();
+      if (!reader) return null;
+      const chunks = [];
+      let size = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > 65536) { await reader.cancel(); return null; }
+        chunks.push(value);
+      }
+      const text = new TextDecoder().decode(Buffer.concat(chunks));
+      if (text.length > 65536) return null;
+      const verified = JSON.parse(text);
+      if (!verified || typeof verified !== 'object' || Array.isArray(verified)
+        || Object.keys(verified).length !== 2 || verified.sessionId !== sessionId || verified.owned !== true
+        || generation !== authGeneration || productionSessionUser?.id !== userId || productionSessionToken !== token
+        || !ownedRuntimeReady()) return null;
+      return verified.sessionId;
+    } catch { return null; }
+  };
+  const colonyApp = Object.freeze({
+    getApplicationNameForProtocol: (/** @type {string} */ url) => app.getApplicationNameForProtocol(url),
+    get verifyOwnedRhythmSession() { return ownedRuntimeReady() ? verifyOwnedRhythmSession : undefined; },
+  });
   /** @param {Electron.IpcMainEvent | Electron.IpcMainInvokeEvent} event */
   const ownsDocument = (event) => {
     const contents = mainWindow?.webContents;
@@ -1230,7 +1276,7 @@ if (hasSingleInstanceLock) {
     await restoreAuthentication();
     colonyHost = registerColonyHost({ ipcMain, getWindow: () => mainWindow, userDataPath: app.getPath('userData'), resourcesPath: process.resourcesPath,
       home: qualificationSyntheticActor ? join(qualificationSyntheticActor.fixtureRoot, 'home') : userInfo().homedir,
-      isPackaged: app.isPackaged, environment: process.env, app, shell, dialog: modalDialog,
+      isPackaged: app.isPackaged, environment: process.env, app: colonyApp, shell, dialog: modalDialog,
       emitReset: () => mainWindow?.webContents.send('colony:host:reset') });
     registerAgentToolAdapter(agentToolAdapters, 'bot-crossing', colonyHost);
     if (productionSessionUser && !qualificationSyntheticActor) await colonyHost.activateProfile({ productionApiBase, userId: String(productionSessionUser.id) });
