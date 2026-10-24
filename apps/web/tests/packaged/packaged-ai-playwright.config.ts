@@ -2,19 +2,41 @@ import { defineConfig } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 import packaged from './packaged-playwright.config';
 
+const noModelTag = /@tier:no-model\b/;
+const paidModelTag = /@tier:paid-model\b/;
+const diagnosticMode = process.env.RHYTHM_PACKAGED_NON_QUALIFYING === '1';
+const aiReportRoot = diagnosticMode ? 'playwright-report/diagnostic/ai-behavior' : 'playwright-report/ai-behavior';
+const aiReceiptPath = diagnosticMode ? 'test-results/diagnostic/ai-behavior.json' : 'test-results/ai-behavior.json';
+const htmlReportTitle = diagnosticMode ? 'NOT A QUALIFICATION RUN' : undefined;
+const aiTestMatch = [
+  'packaged-ai-*.spec.ts',
+  'packaged-zz-ai-coverage-gaps.spec.ts',
+  'packaged-sessions.spec.ts',
+  'packaged-session-project-scope.spec.ts',
+  'packaged-conversation.spec.ts',
+  'packaged-rhythm-primary-chat.spec.ts',
+  'packaged-coordinator-multi-run.spec.ts',
+  'packaged-approval-expiry.spec.ts',
+  'packaged-model-router.spec.ts',
+];
+
 // Includes explicit failing coverage gaps. Never report only the runnable subset as full AI qualification.
 export default defineConfig({
   ...packaged,
-  testMatch: [
-    'packaged-ai-*.spec.ts',
-    'packaged-zz-ai-coverage-gaps.spec.ts',
-    'packaged-sessions.spec.ts',
-    'packaged-session-project-scope.spec.ts',
-    'packaged-conversation.spec.ts',
-    'packaged-rhythm-primary-chat.spec.ts',
-    'packaged-coordinator-multi-run.spec.ts',
-    'packaged-approval-expiry.spec.ts',
-    'packaged-model-router.spec.ts',
+  testMatch: aiTestMatch,
+  metadata: {
+    rhythmRunClassification: diagnosticMode ? 'diagnostic' : 'qualification',
+    rhythmNonQualifying: diagnosticMode ? 'true' : 'false',
+    rhythmReportRoot: aiReportRoot,
+    rhythmReportReceipt: aiReceiptPath,
+  },
+  projects: [
+    { name: 'no-model', testMatch: aiTestMatch, grep: noModelTag },
+    { name: 'paid-model', testMatch: aiTestMatch, grep: paidModelTag },
   ],
-  reporter: [['list'], ['json', { outputFile: fileURLToPath(new URL('../../test-results/ai-behavior.json', import.meta.url)) }], ['html', { open: 'never', outputFolder: fileURLToPath(new URL('../../playwright-report/ai-behavior', import.meta.url)) }]],
+  reporter: [
+    ['list'],
+    ['json', { outputFile: fileURLToPath(new URL(`../../${aiReceiptPath}`, import.meta.url)) }],
+    ['html', { open: 'never', title: htmlReportTitle, outputFolder: fileURLToPath(new URL(`../../${aiReportRoot}`, import.meta.url)) }],
+  ],
 });

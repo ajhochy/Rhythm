@@ -4,7 +4,7 @@ import { test, expect, OwnedRecords, responseFor, assertResponse, localRows, sel
 
 type Project = { id: string; name: string; cwd: string; archivedAt: string | null };
 
-test('[P0] session project scope: owned project and session survive a collapsed-group reload', async ({ page }) => {
+test('[P0] session project scope: owned project and session survive a collapsed-group reload @tier:no-model', async ({ page }) => {
   // Catches project selection being dropped from Advanced create, or an explicit group collapse being lost on reload (#1558).
   const sessions = new OwnedRecords(page, 'sessions', 'project-scope');
   const projectName = sessions.prefix;

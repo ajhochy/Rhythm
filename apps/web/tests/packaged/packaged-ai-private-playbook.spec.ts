@@ -9,7 +9,7 @@ type Command = { name: string; description?: string | null; template?: string; m
 type Content = { name: string; template: string; frontmatter: { description?: string } };
 
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const title = '[AI Playbooks] private managed command survives create, edit and reload in the real engine catalog';
+const title = '[AI Playbooks] private managed command survives create, edit and reload in the real engine catalog @tier:no-model';
 
 function ownedFile(root: string, name: string) {
   const config = join(root, 'opencode-config');

@@ -7,7 +7,7 @@ import { readQualificationFixture } from '../../../../tools/testing/qualificatio
 type Profile = { id: string; label: string; revision: number };
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const title = '[AI profiles] private existing-profile dirty switch keeps or discards without saving';
+const title = '[AI profiles] private existing-profile dirty switch keeps or discards without saving @tier:no-model';
 
 if (!manifestPath) {
   unverified(title, () => { throw new Error('UNVERIFIED: exact disposable synthetic actor manifest required'); });

@@ -5,7 +5,7 @@ import { test as unverified, type Page } from '@playwright/test';
 import { test, expect, API, ENGINE, ObservedApi, OwnedRecords, expectedRevision, localRows, responseFor } from './feature-test';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
 
-const title = '[AI MCP] private profile scopes allow owned task calls and deny forbidden canonical calls';
+const title = '[AI MCP] private profile scopes allow owned task calls and deny forbidden canonical calls @tier:paid-model';
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 type Json = Record<string, any>;

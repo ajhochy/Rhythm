@@ -21,7 +21,7 @@ function designIdentityDigest(row: DesignRow) {
 // Recon receipt: exact rebuilt cf49 packaged app returned GET /agent-configs 200 with 54 rows;
 // a fresh [smoke] draft showed Unsaved changes and an enabled Save button, Back opened the
 // discard dialog, and Discard plus forced reload returned 200 with 54 rows and no write requests.
-test('[AI profiles] discarding a new smoke draft leaves the saved profile catalog unchanged', async ({ page }) => {
+test('[AI profiles] discarding a new smoke draft leaves the saved profile catalog unchanged @tier:no-model', async ({ page }) => {
   const requests: Array<{ method: string; path: string }> = [];
   let ownedDraftLabel: string | null = null;
   const onRequest = (request: import('@playwright/test').Request) => {
@@ -94,7 +94,7 @@ test('[AI profiles] discarding a new smoke draft leaves the saved profile catalo
 // Recon receipt: b9 packaged UI GET /agent-designs returned 200 with 22 rows and one image/video
 // row whose artifactUrl and thumbnailUrl were null. Selecting that row showed gallery-detail and
 // a visible disabled “Deliverable unavailable” button. No open action was taken.
-test('[AI Gallery] missing media row remains inspectable and unavailable without changing its record', async ({ page }) => {
+test('[AI Gallery] missing media row remains inspectable and unavailable without changing its record @tier:no-model', async ({ page }) => {
   const writes: string[] = [];
   let owned: OwnedMissingGalleryFixture | null = null;
   const onRequest = (request: import('@playwright/test').Request) => {

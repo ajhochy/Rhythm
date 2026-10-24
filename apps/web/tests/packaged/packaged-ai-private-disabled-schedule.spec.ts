@@ -18,7 +18,7 @@ type Schedule = {
 };
 
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const title = '[AI schedules] private disabled once-only job keeps owner and disabled state through edit and reload';
+const title = '[AI schedules] private disabled once-only job keeps owner and disabled state through edit and reload @tier:no-model';
 const futureRunAt = '2099-01-01T12:00:00.000Z';
 
 if (!manifestPath) {

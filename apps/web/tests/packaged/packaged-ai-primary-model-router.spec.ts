@@ -11,7 +11,7 @@ type Profile = { id: string; label: string; revision: number; modelProvider: str
 type EngineMessage = { info: { id: string; role: string; parentID?: string; providerID?: string; modelID?: string;
   time?: { completed?: number } }; parts: Array<{ type: string; text?: string }> };
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const title = '[AI primary] private main Auto serves a routine same-tier Grid model and retains it after reload';
+const title = '[AI primary] private main Auto serves a routine same-tier Grid model and retains it after reload @tier:paid-model';
 const baselineModel = 'gpt-6.1-sol';
 const lunaModel = 'gpt-6-luna';
 const solModel = 'gpt-6-sol';

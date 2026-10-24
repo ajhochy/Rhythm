@@ -8,8 +8,11 @@ const inventory = JSON.parse(readFileSync(new URL('../../../../docs/ai/plans/202
 // use no app fixture and make no writes. Replace a gap with real behavior evidence;
 // do not skip/delete it merely to make the qualification command green.
 for (const feature of inventory.features.filter(row => row.kind === 'user-feature' && row.remaining)) {
-  test(`[AI UNVERIFIED:${feature.id}] ${feature.feature}`, async ({}, info) => {
-    info.annotations.push({ type: 'unverified', description: feature.source });
-    throw new Error(`UNVERIFIED: ${feature.remaining} — requires ${feature.requires.join('; ')}`);
-  });
+  // Regression caught: either qualification tier could omit a known coverage gap and report a false full pass.
+  for (const tier of ['no-model', 'paid-model'] as const) {
+    test(`[AI UNVERIFIED:${feature.id}] ${feature.feature} @tier:${tier}`, async ({}, info) => {
+      info.annotations.push({ type: 'unverified', description: feature.source });
+      throw new Error(`UNVERIFIED: ${feature.remaining} — requires ${feature.requires.join('; ')}`);
+    });
+  }
 }

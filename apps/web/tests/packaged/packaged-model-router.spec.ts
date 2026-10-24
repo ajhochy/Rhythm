@@ -136,7 +136,7 @@ const test = base.extend<{ router: OwnedRecords }>({
   },
 });
 
-test('[P0] model router: saved Grid/Luna/consent settings agree with the rendered controls', async ({ page, sessions }) => {
+test('[P0] model router: saved Grid/Luna/consent settings agree with the rendered controls @tier:no-model', async ({ page, sessions }) => {
   await sessions.open();
   const config = await sessions.api!.json<RouterConfig>('/agent-decisions/config');
   const grid = await sessions.api!.json<RouterGridView>('/agent-decisions/grid');
@@ -156,7 +156,7 @@ test('[P0] model router: saved Grid/Luna/consent settings agree with the rendere
   await expect(page.getByTestId('grid-classifier-model')).toHaveValue(grid.classifier.model);
 });
 
-test('[P0] model router: trivial Auto work stays cheap, applies the actual route, and reuses it after reload', async ({ page, router }) => {
+test('[P0] model router: trivial Auto work stays cheap, applies the actual route, and reuses it after reload @tier:paid-model', async ({ page, router }) => {
   // A constant Sol pick used to satisfy routing plumbing checks. It must fail this semantic contract.
   test.setTimeout(300_000);
   expect(process.env.RHYTHM_FEATURE_MODEL, 'UNVERIFIED: real router turns require RHYTHM_FEATURE_MODEL=1').toBe('1');
@@ -206,7 +206,7 @@ test('[P0] model router: trivial Auto work stays cheap, applies the actual route
   await expect(page.getByTestId('grid-last-decision')).toContainText('OpenAI Decisions');
 });
 
-test('[P0] model router qualification: routine arithmetic retains an eligible tier 3 or 4 route', async ({ page, router }) => {
+test('[P0] model router qualification: routine arithmetic retains an eligible tier 3 or 4 route @tier:paid-model', async ({ page, router }) => {
   // Exposes the user's symptom even when the classifier is correct but unavailable candidates force Sol.
   test.setTimeout(240_000);
   expect(process.env.RHYTHM_FEATURE_MODEL, 'UNVERIFIED: real router turns require RHYTHM_FEATURE_MODEL=1').toBe('1');
@@ -228,7 +228,7 @@ test('[P0] model router qualification: routine arithmetic retains an eligible ti
   expect([3, 4], `cheap-route qualification failed (availability step-up is not a classifier failure): ${explanation}`).toContain(result.tierUsed);
 });
 
-test('[P0] model router: a one-literal edit is served by a routine-tier model', async ({ page, router }) => {
+test('[P0] model router: a one-literal edit is served by a routine-tier model @tier:paid-model', async ({ page, router }) => {
   test.setTimeout(240_000);
   expect(process.env.RHYTHM_FEATURE_MODEL, 'UNVERIFIED: real router turns require RHYTHM_FEATURE_MODEL=1').toBe('1');
   const row = await router.create(' literal edit');
@@ -252,7 +252,7 @@ test('[P0] model router: a one-literal edit is served by a routine-tier model', 
   expect(routerAttempts(row.id)).toEqual(attempts);
 });
 
-test('[P0] model router: explicit session model pin serves Luna without a Grid attempt', async ({ page, router }) => {
+test('[P0] model router: explicit session model pin serves Luna without a Grid attempt @tier:paid-model', async ({ page, router }) => {
   test.setTimeout(240_000);
   expect(process.env.RHYTHM_FEATURE_MODEL, 'UNVERIFIED: real router turns require RHYTHM_FEATURE_MODEL=1').toBe('1');
   const row = await router.create(' pinned');
@@ -276,7 +276,7 @@ test('[P0] model router: explicit session model pin serves Luna without a Grid a
 // Deliberately semantic expectations derived from the router's published tier descriptions.
 // These calls use the built mega transport/questions, not a mock or a second interpretation of the classifier.
 for (const sample of routerCalibrationCases) {
-  test(`[P0] model router classifier: ${sample.name}`, async ({ packaged }) => {
+  test(`[P0] model router classifier: ${sample.name} @tier:paid-model`, async ({ packaged }) => {
     expect(process.env.RHYTHM_FEATURE_MODEL, 'UNVERIFIED: live Decisions classifier requires RHYTHM_FEATURE_MODEL=1').toBe('1');
     const root = path.join(packaged.appPath, 'Contents/Resources/api_server/dist');
     const require = createRequire(path.join(root, 'server.js'));

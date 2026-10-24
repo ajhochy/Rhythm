@@ -1,7 +1,7 @@
 import { test, expect, responseFor, assertResponse, openTaskDialog } from './feature-test';
 import { test as gap } from '@playwright/test';
 
-test('[P0] tasks: create, edit, complete, reload and permanently delete', async ({ page, tasks }) => {
+test('[P0] tasks: create, edit, complete, reload and permanently delete @tier:no-model', async ({ page, tasks }) => {
   // Catches optimistic-only writes, wrong backend routing, lost edits and a completed task disappearing after reload.
   await tasks.open();
   const row = await tasks.create(' café "quoted" 😀');
@@ -38,7 +38,7 @@ test('[P0] tasks: create, edit, complete, reload and permanently delete', async 
   expect((await tasks.api!.fetch(`/tasks/${row.id}`)).status).toBe(404);
 });
 
-test('[P0] tasks: blank/whitespace and cancel/reload never create a record', async ({ page, tasks }) => {
+test('[P0] tasks: blank/whitespace and cancel/reload never create a record @tier:no-model', async ({ page, tasks }) => {
   // Catches whitespace bypassing validation, Cancel committing a draft, and reload accidentally submitting a dialog.
   await tasks.open();
   const writes: string[] = [];
@@ -61,7 +61,7 @@ test('[P0] tasks: blank/whitespace and cancel/reload never create a record', asy
   expect((await tasks.list()).filter(row => tasks.owns(row.title))).toEqual([]);
 });
 
-test('[P0] tasks: rapid repeat submit persists exactly one task', async ({ page, tasks }) => {
+test('[P0] tasks: rapid repeat submit persists exactly one task @tier:no-model', async ({ page, tasks }) => {
   // Catches a double click issuing two writes before React's pending state disables the form.
   await tasks.open();
   await openTaskDialog(page);
@@ -76,7 +76,7 @@ test('[P0] tasks: rapid repeat submit persists exactly one task', async ({ page,
   expect((await tasks.list()).filter(row => tasks.owns(row.title))).toHaveLength(1);
 });
 
-test('[P0] tasks: failed create retains the draft and can be retried', async ({ page, tasks }) => {
+test('[P0] tasks: failed create retains the draft and can be retried @tier:no-model', async ({ page, tasks }) => {
   // Catches closing the dialog on a failed save or rendering a phantom task as successfully persisted.
   await tasks.open();
   await openTaskDialog(page);
@@ -102,12 +102,12 @@ test('[P0] tasks: failed create retains the draft and can be retried', async ({ 
   await expect(page.getByTestId(`task-row-${row.id}`)).toContainText(tasks.prefix);
 });
 
-gap('[P0] tasks: UNVERIFIED empty-account first-use offers creation without false data', () => {
+gap('[P0] tasks: UNVERIFIED empty-account first-use offers creation without false data @tier:no-model', () => {
   // Would catch a healthy empty collection being rendered as fixture tasks or an unavailable state.
   throw new Error('UNVERIFIED: the real account has existing tasks that must not be deleted to manufacture first use — requires a disposable signed-in empty task tenant with real GET/create/readback/delete');
 });
 
-test('[P0] tasks: delete cancellation preserves a long title after reload', async ({ page, tasks }) => {
+test('[P0] tasks: delete cancellation preserves a long title after reload @tier:no-model', async ({ page, tasks }) => {
   // Catches truncating persisted long content and dispatching Delete before the confirmation is accepted.
   await tasks.open();
   const title = ` ${'long café 😀 '.repeat(35)}`.trimEnd();

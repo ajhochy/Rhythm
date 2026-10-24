@@ -24,7 +24,7 @@ const test = base.extend<{ cookbookFixture: { title: string; api: ObservedApi } 
   },
 });
 
-test('[AI cookbook] creates real inert recipe with ordered steps and persists after reload', async ({ page, cookbookFixture: { title, api } }) => {
+test('[AI cookbook] creates real inert recipe with ordered steps and persists after reload @tier:no-model', async ({ page, cookbookFixture: { title, api } }) => {
   // Catches a local-only recipe and double serialization/loss of step order.
   await page.getByTestId('cookbook-new').click();
   const dialog = page.getByTestId('cookbook-editor');
@@ -48,7 +48,7 @@ test('[AI cookbook] creates real inert recipe with ordered steps and persists af
   await expect(page.locator('.recipe-steps li')).toHaveText(['First synthetic step.', 'Second synthetic step.']);
 });
 
-test('[AI cookbook] failed save retains the owned draft and retry persists exactly one inert recipe', async ({ page, cookbookFixture: { title, api } }) => {
+test('[AI cookbook] failed save retains the owned draft and retry persists exactly one inert recipe @tier:no-model', async ({ page, cookbookFixture: { title, api } }) => {
   const steps = ['First inert step.', 'Second inert step.'];
   const before = (await api.json<Row[]>('/agent-cookbook')).map(row => row.id).sort();
   const runRequests: string[] = [];
@@ -104,7 +104,7 @@ test('[AI cookbook] failed save retains the owned draft and retry persists exact
   } finally { page.off('request', onRequest); }
 });
 
-test('[AI cookbook] blank validation and cancelling a draft leave the backend unchanged', async ({ page, cookbookFixture: { title, api } }) => {
+test('[AI cookbook] blank validation and cancelling a draft leave the backend unchanged @tier:no-model', async ({ page, cookbookFixture: { title, api } }) => {
   // Catches accidental creation on cancel/blank submit, without touching an existing recipe.
   const before = (await api.json<Row[]>('/agent-cookbook')).map(row => row.id).sort();
   const writes: string[] = [];

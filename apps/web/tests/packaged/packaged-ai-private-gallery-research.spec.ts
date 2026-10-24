@@ -5,9 +5,9 @@ import { join } from 'node:path';
 import { test as unverified } from '@playwright/test';
 import { test, expect, ObservedApi, assertResponse, responseFor, reloadJsonFor, localRows, expectedRevision, API } from './feature-test';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
-import { OwnedMissingGalleryFixture } from './private-gallery-fixture';
+import { OwnedGalleryMediaFixture, OwnedMissingGalleryFixture } from './private-gallery-fixture';
 
-type Design = { id: string; title: string; provider: string; artifactUrl: string | null; thumbnailUrl: string | null; folderId: string | null };
+type Design = { id: string; title: string; provider: string; artifactUrl: string | null; thumbnailUrl: string | null; artifactType: string | null; folderId: string | null };
 type Folder = { id: string; name: string };
 type Project = { id: string; name: string; question: string; ownerUserId: number; archivedAt: string | null };
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
@@ -168,9 +168,12 @@ async function cleanupProject(api: ObservedApi, ownerUserId: number, id: string,
 }
 
 const titles = [
-  '[AI Gallery] private image preview decodes and missing media remains inspectable',
-  '[AI Gallery] private folder move/rename persists and catalog error recovers',
-  '[AI Research] private empty report inspector, archive, and catalog recovery persist',
+  '[AI Gallery] private image preview decodes and missing media remains inspectable @tier:no-model',
+  '[AI Gallery] private policy-blocked video retains manual controls @tier:no-model',
+  '[AI Gallery] private video playback recovers after corrupt media @tier:no-model',
+  '[AI Gallery] private viewer releases late media URLs after navigation @tier:no-model',
+  '[AI Gallery] private folder move/rename persists and catalog error recovers @tier:no-model',
+  '[AI Research] private empty report inspector, archive, and catalog recovery persist @tier:no-model',
 ];
 if (!manifestPath) {
   for (const title of titles) unverified(title, () => { throw new Error('UNVERIFIED: explicit disposable synthetic actor manifest required'); });
@@ -218,7 +221,201 @@ if (!manifestPath) {
     }
   });
 
+  // Regression caught: autoplay-policy and abort rejections replaced a valid video's manual controls with a fatal error panel.
   test(titles[1], async ({ page }) => {
+    await page.addInitScript(() => {
+      const state = window as Window & { __rw10GalleryNextPlayError?: string | null };
+      state.__rw10GalleryNextPlayError = null;
+      const nativePlay = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = function (this: HTMLMediaElement): Promise<void> {
+        const next = state.__rw10GalleryNextPlayError;
+        if (next && this.getAttribute('data-testid') === 'gallery-viewer-video') {
+          state.__rw10GalleryNextPlayError = null;
+          return Promise.reject(new DOMException('Autoplay was blocked.', next));
+        }
+        return nativePlay.call(this);
+      };
+    });
+    const manifest = privateManifest();
+    const api = await observedApi(page, 'gallery', '/agent-designs');
+    const playable = new OwnedGalleryMediaFixture(api, 'playable');
+    const assertPlayable = async (video: import('@playwright/test').Locator) => {
+      const state = await video.evaluate(async (element) => {
+        const player = element as HTMLVideoElement;
+        await player.play();
+        await new Promise(resolve => window.setTimeout(resolve, 100));
+        return {
+          controls: player.hasAttribute('controls'),
+          errored: player.error !== null,
+          progressed: player.currentTime > 0 || player.ended,
+        };
+      });
+      expect(state).toMatchObject({ controls: true, errored: false, progressed: true });
+    };
+    try {
+      const valid = await playable.create();
+      await page.reload();
+
+      for (const rejection of ['NotAllowedError', 'AbortError']) {
+        await page.evaluate((next) => {
+          const state = window as Window & { __rw10GalleryNextPlayError?: string | null };
+          state.__rw10GalleryNextPlayError = next;
+        }, rejection);
+        const assetPending = responseFor(page, 'GET', `/agent-designs/${valid.id}/artifact`);
+        await page.getByTestId(`gallery-open-${valid.id}`).click();
+        const asset = await assetPending;
+        await assertResponse(asset, 'GET', `/agent-designs/${valid.id}/artifact`, 200);
+        expect(asset.request().headers().authorization).toBe(`Bearer ${readFileSync(manifest.syntheticActor.tokenPath, 'utf8')}`);
+        await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+        const video = page.getByTestId('gallery-viewer-video');
+        await expect(video).toBeVisible();
+        await expect(video).toHaveAttribute('controls', '');
+        await expect(page.getByTestId('page-state-media-error')).toHaveCount(0);
+        await assertPlayable(video);
+        await page.getByTestId('gallery-viewer-close').click();
+        await expect(video).toBeHidden();
+      }
+    } finally { await playable.cleanup(); }
+  });
+
+  // Regression caught: a corrupt Gallery video left a broken player with no accessible retry or close recovery.
+  test(titles[2], async ({ page }) => {
+    await page.addInitScript(() => {
+      const state = window as Window & { __rw10GalleryFailedVideoUrl?: string | null };
+      state.__rw10GalleryFailedVideoUrl = null;
+      document.addEventListener('error', (event) => {
+        const target = event.target;
+        if (target instanceof HTMLVideoElement && target.getAttribute('data-testid') === 'gallery-viewer-video')
+          state.__rw10GalleryFailedVideoUrl = target.currentSrc || target.src;
+      }, true);
+    });
+    const manifest = privateManifest();
+    const api = await observedApi(page, 'gallery', '/agent-designs');
+    const corrupt = new OwnedGalleryMediaFixture(api, 'truncated');
+    const assertPlayable = async (video: import('@playwright/test').Locator) => {
+      const state = await video.evaluate(async (element) => {
+        const player = element as HTMLVideoElement;
+        await new Promise<void>((resolve, reject) => {
+          if (player.readyState >= HTMLMediaElement.HAVE_METADATA) { resolve(); return; }
+          player.addEventListener('loadedmetadata', () => resolve(), { once: true });
+          player.addEventListener('error', () => reject(new Error(`video error ${player.error?.code ?? 'unknown'}`)), { once: true });
+        });
+        await player.play();
+        await new Promise(resolve => window.setTimeout(resolve, 100));
+        return {
+          controls: player.hasAttribute('controls'),
+          duration: player.duration,
+          errored: player.error !== null,
+          progressed: player.currentTime > 0 || player.ended,
+          src: player.currentSrc,
+        };
+      });
+      expect(state).toMatchObject({ controls: true, errored: false, progressed: true });
+      expect(state.duration).toBeGreaterThan(0);
+      expect(state.src).toMatch(/^blob:/);
+    };
+    try {
+      const invalid = await corrupt.create();
+      await page.reload();
+
+      await page.getByTestId(`design-${invalid.id}`).click();
+      const invalidAssetPending = responseFor(page, 'GET', `/agent-designs/${invalid.id}/artifact`);
+      await page.getByTestId(`gallery-open-${invalid.id}`).click();
+      const invalidAsset = await invalidAssetPending;
+      await assertResponse(invalidAsset, 'GET', `/agent-designs/${invalid.id}/artifact`, 200);
+      expect(invalidAsset.request().headers().authorization).toBe(`Bearer ${readFileSync(manifest.syntheticActor.tokenPath, 'utf8')}`);
+      const failure = page.getByTestId('page-state-media-error');
+      await expect(failure).toBeVisible();
+      await expect(failure).toHaveAttribute('role', 'alert');
+      await expect(failure).toContainText('Deliverable could not be played');
+      await expect(page.getByTestId('gallery-viewer-retry')).toBeEnabled();
+      await expect(page.getByTestId('gallery-viewer-close')).toBeVisible();
+      const failedUrl = await page.evaluate(() => {
+        const state = window as Window & { __rw10GalleryFailedVideoUrl?: string | null };
+        return state.__rw10GalleryFailedVideoUrl;
+      });
+      expect(failedUrl).toMatch(/^blob:/);
+      expect(await page.evaluate(async (url) => {
+        try {
+          const response = await fetch(url);
+          return response.ok ? `readable:${(await response.arrayBuffer()).byteLength}` : `status:${response.status}`;
+        } catch { return 'revoked'; }
+      }, failedUrl!)).toBe('revoked');
+
+      corrupt.replaceWithPlayable();
+      const retryAssetPending = responseFor(page, 'GET', `/agent-designs/${invalid.id}/artifact`);
+      await page.getByTestId('gallery-viewer-retry').click();
+      const retryAsset = await retryAssetPending;
+      await assertResponse(retryAsset, 'GET', `/agent-designs/${invalid.id}/artifact`, 200);
+      expect(retryAsset.request().headers().authorization).toBe(`Bearer ${readFileSync(manifest.syntheticActor.tokenPath, 'utf8')}`);
+      await expect(failure).toBeHidden();
+      const video = page.getByTestId('gallery-viewer-video');
+      await expect(video).toBeVisible();
+      await assertPlayable(video);
+      await page.getByTestId('gallery-viewer-close').click();
+      await expect(page.getByTestId('gallery-viewer')).toBeHidden();
+    } finally { await corrupt.cleanup(); }
+  });
+
+  // Regression caught: navigating away during an asset fetch leaked the blob URL created after Gallery unmounted.
+  test(titles[3], async ({ page }) => {
+    await page.addInitScript(() => {
+      const state = window as Window & { __rw10GalleryObjectUrls?: string[] };
+      state.__rw10GalleryObjectUrls = [];
+      const nativeCreateObjectURL = URL.createObjectURL;
+      URL.createObjectURL = function (object: Blob | MediaSource) {
+        const url = nativeCreateObjectURL.call(URL, object);
+        state.__rw10GalleryObjectUrls!.push(url);
+        return url;
+      };
+    });
+    const api = await observedApi(page, 'gallery', '/agent-designs');
+    const playable = new OwnedGalleryMediaFixture(api, 'playable');
+    let releaseAsset: (() => void) | undefined;
+    const assetReleased = new Promise<void>((resolve) => { releaseAsset = resolve; });
+    let pattern: string | null = null;
+    try {
+      const design = await playable.create();
+      await page.reload();
+      const beforeOpenUrls = await page.evaluate(() => {
+        const state = window as Window & { __rw10GalleryObjectUrls?: string[] };
+        return state.__rw10GalleryObjectUrls?.length ?? 0;
+      });
+      let assetStatus: number | null = null;
+      pattern = `**/agent-designs/${design.id}/artifact*`;
+      await page.route(pattern, async (route) => {
+        const response = await route.fetch();
+        assetStatus = response.status();
+        await assetReleased;
+        await route.fulfill({ response });
+      });
+      await page.getByTestId(`gallery-open-${design.id}`).click();
+      await expect.poll(() => assetStatus).toBe(200);
+      await page.evaluate(() => { window.location.hash = '#/tools/tasks'; });
+      await page.getByTestId('tool-page-tasks').waitFor({ state: 'visible' });
+      releaseAsset?.();
+      await expect.poll(() => page.evaluate((before) => {
+        const state = window as Window & { __rw10GalleryObjectUrls?: string[] };
+        return state.__rw10GalleryObjectUrls?.slice(before).at(-1) ?? null;
+      }, beforeOpenUrls)).toMatch(/^blob:/);
+      const lateUrl = await page.evaluate((before) => {
+        const state = window as Window & { __rw10GalleryObjectUrls?: string[] };
+        return state.__rw10GalleryObjectUrls?.slice(before).at(-1) ?? null;
+      }, beforeOpenUrls);
+      expect(await page.evaluate(async (url) => {
+        try {
+          const response = await fetch(url);
+          return response.ok ? 'readable' : `status:${response.status}`;
+        } catch { return 'revoked'; }
+      }, lateUrl!)).toBe('revoked');
+    } finally {
+      releaseAsset?.();
+      if (pattern) await page.unroute(pattern);
+      await playable.cleanup();
+    }
+  });
+
+  test(titles[4], async ({ page }) => {
     const manifest = privateManifest();
     const api = await observedApi(page, 'gallery', '/agent-designs');
     const owned = new OwnedGallery(api, manifest.fixtureRoot);
@@ -263,7 +460,7 @@ if (!manifestPath) {
     } finally { await owned.cleanup(); }
   });
 
-  test(titles[2], async ({ page }) => {
+  test(titles[5], async ({ page }) => {
     const manifest = privateManifest();
     const api = await observedApi(page, 'deep-research', '/agent-research/projects');
     const nonce = randomUUID();

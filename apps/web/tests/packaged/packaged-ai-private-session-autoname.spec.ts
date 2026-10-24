@@ -38,7 +38,7 @@ function hasEffectiveNoToolsBoundary(rules: ProjectedRule[], fixtureRoot: string
 }
 
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const title = '[AI sessions] one private untitled real turn generates a durable visible session name';
+const title = '[AI sessions] one private untitled real turn generates a durable visible session name @tier:paid-model';
 const observation: Record<string, unknown> = { schemaVersion: 1, phase: 'loaded', status: 'UNRUN' };
 const placeholders = /^(|Untitled chat|Untitled session|Resumed|New session|(New|Child) session - \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)$/;
 

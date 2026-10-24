@@ -5,7 +5,7 @@ import { test, expect, responseFor, assertResponse, localRows, expectedRevision 
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
 
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const title = '[P0] primary first use chooses a profile before creating one private canonical root';
+const title = '[P0] primary first use chooses a profile before creating one private canonical root @tier:no-model';
 
 if (!manifestPath) {
   // A normal saved profile must never launch just to discover that its permanent

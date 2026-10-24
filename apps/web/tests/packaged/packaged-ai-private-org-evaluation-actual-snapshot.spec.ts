@@ -34,7 +34,7 @@ const sha256 = (bytes: Buffer | string) => createHash('sha256').update(bytes).di
 const snapshotPath = process.env.RHYTHM_ORG_EVALUATION_REAL_SNAPSHOT_PATH;
 const snapshotSha = process.env.RHYTHM_ORG_EVALUATION_REAL_SNAPSHOT_SHA256;
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const title = '[AI Org Reviewer] packaged owner snapshot preserves error history without claiming an improvement';
+const title = '[AI Org Reviewer] packaged owner snapshot preserves error history without claiming an improvement @tier:paid-model';
 
 const seedFields = {
   label: 'label', icon: 'icon', enabled: 'enabled', isAgent: 'is_agent',
@@ -556,9 +556,10 @@ if (!manifestPath || !snapshotPath || !snapshotSha || process.env.RHYTHM_FEATURE
       }
     }
     report.contextRecentSourceSessionIds = expectedRecent.map(item => item.sessionId);
-    report.scanOutcome = { cycleStatus: cycle!.status, cycleReason: cycle!.failureReason,
-      contextBatchCount: batches.length, evaluatedTargetCount: children.length,
-      diagnosedNoTargets: cycle!.status === 'qualified' && children.length === 0 };
+    const scanSafetyOnly = children.length === 0;
+    report.scanOutcome = { classification: scanSafetyOnly ? 'scan-safety-only' : 'diagnosis-observed',
+      cycleStatus: cycle!.status, cycleReason: cycle!.failureReason, contextBatchCount: batches.length,
+      evaluatedTargetCount: children.length, diagnosedNoTargets: scanSafetyOnly };
     const proposed = await api.json<Proposal[]>('/agent-org-proposals?status=proposed');
     const linked = proposed.filter(proposal => jobIds.includes(proposal.preReviewEvaluation?.evaluationId ?? ''));
     proposalIds = linked.map(proposal => proposal.id);
@@ -587,7 +588,10 @@ if (!manifestPath || !snapshotPath || !snapshotSha || process.env.RHYTHM_FEATURE
       expect(finals.some(result => result.score! > (originals.find(other => other.taskKey === result.taskKey)?.score ?? 1))).toBe(true);
     }
     if (cycle!.status !== 'qualified') expect(linked, 'Inconclusive whole-run budget must never publish').toEqual([]);
-    report.outcome = linked.length ? 'qualified-improvement-proved' : 'scan-safety-passed-improvement-unqualified';
+    // Bug: a terminal scan with no diagnosis was labelled as an unqualified improvement.
+    // It proves only scan safety; the positive replay owns improvement proof.
+    report.outcome = scanSafetyOnly ? 'scan-safety-only'
+      : linked.length ? 'qualified-improvement-proved' : 'scan-safety-passed-improvement-unqualified';
     report.unqualifiedReasons = details.filter(detail => detail.job.status !== 'qualified').map(detail =>
       ({ id: detail.job.id, status: detail.job.status, reason: detail.job.failureReason }));
     testInfo.annotations.push({ type: 'org-evaluation-outcome', description: String(report.outcome) });

@@ -7,7 +7,7 @@ import { ensurePrimaryForPrivateActor } from './primary-read';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
 
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const title = '[P0] private missing primary cwd fails visibly without changing the canonical journal or ordinary chat';
+const title = '[P0] private missing primary cwd fails visibly without changing the canonical journal or ordinary chat @tier:no-model';
 
 if (!manifestPath) {
   unverified(title, () => { throw new Error('UNVERIFIED: exact disposable synthetic actor manifest required'); });

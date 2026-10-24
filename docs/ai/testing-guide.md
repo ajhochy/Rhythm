@@ -925,9 +925,19 @@ session gets a real model reply and is deleted, and a clean quit that leaves no 
 
 ```bash
 cd apps/web
-RHYTHM_PACKAGED_APP=/Applications/Rhythm.app npm run test:packaged
+# Qualification runs are exactly one tier; discovery-only --list, filters, paths and --grep are refused (2026-10-23).
+RHYTHM_PACKAGED_APP=/Applications/Rhythm.app npm run test:packaged:no-model
+RHYTHM_PACKAGED_APP=/Applications/Rhythm.app RHYTHM_FEATURE_MODEL=1 npm run test:packaged:paid
+# Discovery-only enumeration prints NOT A QUALIFICATION RUN and never emits a qualification receipt.
+npm run test:packaged:diagnostic -- --tier=no-model --list
+# Focused diagnosis (prints NOT A QUALIFICATION RUN; never reported as qualification):
+npm run test:packaged:diagnostic -- --tier=no-model tests/packaged/packaged-tasks.spec.ts
 # optional: RHYTHM_EXPECTED_VERSION=0.18.82 asserts the bundle version
 ```
+
+Every packaged test carries exactly one `@tier:no-model` / `@tier:paid-model` tag; an untagged
+test makes the config refuse. Generated `[AI UNVERIFIED:*]` gap markers run in both tiers, so
+neither tier can report full qualification while a gap remains.
 
 - Quit Rhythm first: it refuses to start while 4001/4096/4002 are listening, because a second
   instance would adopt the running app's runtime.
@@ -950,10 +960,10 @@ Do not substitute an older installed app for this source-build gate.
 cd apps/web
 npx tsc --noEmit --strict --allowJs --module esnext --moduleResolution bundler --target es2022 --skipLibCheck --types node tests/packaged/*.ts
 RHYTHM_PACKAGED_APP=/private/tmp/rhythm-feature-playwright-2026-10-19/apps/electron/dist/Rhythm.app \
-  RHYTHM_FEATURE_MODEL=1 npm run test:packaged -- --grep '\[P0\]'
-# Each feature can also run alone:
+  RHYTHM_FEATURE_MODEL=1 npm run test:packaged:paid
+# One feature, diagnosis only (not qualification):
 RHYTHM_PACKAGED_APP=/private/tmp/rhythm-feature-playwright-2026-10-19/apps/electron/dist/Rhythm.app \
-  npx playwright test -c tests/packaged/packaged-playwright.config.ts packaged-tasks.spec.ts
+  npm run test:packaged:diagnostic -- --tier=no-model tests/packaged/packaged-tasks.spec.ts
 ```
 
 `RHYTHM_FEATURE_MODEL=1` is explicit real-model/quota opt-in (authorized for the 2026-10-19 run).
@@ -995,7 +1005,8 @@ unloaned synthetic actor and the exact locally built source revision:
 
 ```sh
 RHYTHM_FEATURE_EXPECTED_REVISION=<full-local-candidate-sha> \
-  node tools/testing/run_packaged_ai.mjs --synthetic \
+  RHYTHM_PACKAGED_NON_QUALIFYING=1 \
+  node tools/testing/run_packaged_ai.mjs --project=no-model --synthetic \
   packaged-ai-private-org-reviewer-entry.spec.ts
 ```
 
@@ -1069,13 +1080,16 @@ Run from the task worktree root, after quitting Rhythm:
 # Default is this worktree's locally built apps/electron/dist/Rhythm.app.
 # Verifies its exact embedded revision, mega ancestry, unchanged product sources,
 # bundled/live engine identity, and the normal packaged lifecycle.
-RHYTHM_FEATURE_MODEL=1 node tools/testing/run_packaged_ai.mjs
+RHYTHM_FEATURE_MODEL=1 node tools/testing/run_packaged_ai.mjs --project=paid-model
+node tools/testing/run_packaged_ai.mjs --project=no-model
 
 # Enumerate every runtime case and explicit UNVERIFIED coverage failure without launching.
-node tools/testing/run_packaged_ai.mjs --list
+RHYTHM_PACKAGED_NON_QUALIFYING=1 \
+  node tools/testing/run_packaged_ai.mjs --project=no-model --list
 
 # Diagnose one feature; this subset is never full AI qualification.
-RHYTHM_FEATURE_MODEL=1 node tools/testing/run_packaged_ai.mjs packaged-ai-companions.spec.ts
+RHYTHM_PACKAGED_NON_QUALIFYING=1 RHYTHM_FEATURE_MODEL=1 \
+  node tools/testing/run_packaged_ai.mjs --project=paid-model packaged-ai-companions.spec.ts
 ```
 
 The command uses `packaged-ai-playwright.config.ts`, one worker, no retries, and
@@ -1110,7 +1124,8 @@ To create explicit private state for a selected disposable scenario after buildi
 REV=$(node -p "require('./apps/electron/dist/Rhythm.app/Contents/Resources/api_server/build-identity.json').sourceRevision")
 FIXTURE_MANIFEST=$(node tools/testing/qualification_fixture.mjs "$REV")
 RHYTHM_QUALIFICATION_FIXTURE_MANIFEST="$FIXTURE_MANIFEST" \
-  node tools/testing/run_packaged_ai.mjs <selected-disposable-spec>
+  RHYTHM_PACKAGED_NON_QUALIFYING=1 \
+  node tools/testing/run_packaged_ai.mjs --project=no-model <selected-disposable-spec>
 ```
 
 The launcher and SQLite readback revalidate exact revision, canonical0700 root,

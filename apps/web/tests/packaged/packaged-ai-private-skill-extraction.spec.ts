@@ -18,7 +18,7 @@ type SystemRow = { id: string; name: string; cwd: string; sdk_session_id: string
   category: string; is_system: number };
 
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const title = '[P0] private chat sources one real Luna skill extraction and no duplicate after a third turn';
+const title = '[P0] private chat sources one real Luna skill extraction and no duplicate after a third turn @tier:paid-model';
 
 const systemRows = () => localRows(`SELECT id,name,cwd,sdk_session_id,owner_user_id,category,is_system
   FROM agent_sessions WHERE name='skill-extract' AND category='self_improvement' AND is_system=1`) as SystemRow[];

@@ -6,7 +6,7 @@ import { aiSurfaces, openAiSurface, readAiCollection, type AiRow } from './ai-su
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
 import { OwnedMemoryFixture } from './private-memory-fixture';
 
-test('[AI memory] selected inspector contains authoritative content and kind filtering and reload stay truthful', async ({ page }) => {
+test('[AI memory] selected inspector contains authoritative content and kind filtering and reload stay truthful @tier:no-model', async ({ page }) => {
   // Catches the former title-only memory inspector and a filter that displays another kind's rows.
   const surface = aiSurfaces.find(s => s.slug === 'brain')!;
   let response = await openAiSurface(page, surface);
@@ -57,7 +57,7 @@ test('[AI memory] selected inspector contains authoritative content and kind fil
   } finally { if (owned) await owned.cleanup(); }
 });
 
-test('[AI memory] no-match search is empty and clearing it restores real rows', async ({ page }) => {
+test('[AI memory] no-match search is empty and clearing it restores real rows @tier:no-model', async ({ page }) => {
   // Catches stale rows masquerading as search results and a search clear that leaves an empty cache.
   const surface = aiSurfaces.find(s => s.slug === 'brain')!;
   const response = await openAiSurface(page, surface);
@@ -79,7 +79,7 @@ test('[AI memory] no-match search is empty and clearing it restores real rows', 
   }
 });
 
-test('[AI skills] engine content matches the selected skill; cancel and blank save make no write', async ({ page }) => {
+test('[AI skills] engine content matches the selected skill; cancel and blank save make no write @tier:no-model', async ({ page }) => {
   // Catches a catalog-only facade with missing/stale SKILL.md and an editor that saves on cancel.
   const surface = aiSurfaces.find(s => s.slug === 'skills')!;
   const response = await openAiSurface(page, surface);
@@ -109,7 +109,7 @@ test('[AI skills] engine content matches the selected skill; cancel and blank sa
   } finally { page.off('request', listener); }
 });
 
-test('[AI quality] changing time window changes the API rollup and displayed evidence', async ({ page }) => {
+test('[AI quality] changing time window changes the API rollup and displayed evidence @tier:no-model', async ({ page }) => {
   // Catches a cosmetic window selector that continues showing cached 30-day totals.
   const surface = aiSurfaces.find(s => s.slug === 'report-card')!;
   await readAiCollection(await openAiSurface(page, surface), surface);
@@ -131,7 +131,7 @@ test('[AI quality] changing time window changes the API rollup and displayed evi
   } else await expect(page.getByRole('heading', { name: surface.empty, exact: true })).toBeVisible();
 });
 
-test('[AI quality] empty agent kind keeps its authoritative Unknown agent identity and exact counts', async ({ page }) => {
+test('[AI quality] empty agent kind keeps its authoritative Unknown agent identity and exact counts @tier:no-model', async ({ page }) => {
   // Catches blank report-card identities when the real rollup contains an empty kind.
   const surface = aiSurfaces.find(s => s.slug === 'report-card')!;
   let response = await openAiSurface(page, surface);
@@ -224,7 +224,7 @@ test('[AI quality] empty agent kind keeps its authoritative Unknown agent identi
   }
 });
 
-test('[AI shared agents] canonical revision and runtime readiness match the real catalog', async ({ page }) => {
+test('[AI shared agents] canonical revision and runtime readiness match the real catalog @tier:no-model', async ({ page }) => {
   // Catches old per-host agent copies being presented as the canonical shared projection.
   await page.goto('rhythm://app/index.html#/tools/agent-tools');
   const pending = responseFor(page, 'GET', '/shared-agents/v1/catalog');

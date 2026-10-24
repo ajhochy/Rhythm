@@ -1,6 +1,6 @@
 import { test, expect, navigate, responseFor, assertResponse, ObservedApi, type Row } from './feature-test';
 
-test('[P0] navigation: Tasks route shows real collection content after direct navigation and reload', async ({ page }) => {
+test('[P0] navigation: Tasks route shows real collection content after direct navigation and reload @tier:no-model', async ({ page }) => {
   // Catches a live route rendering seeded fixtures or a cached page from another service.
   const pending = responseFor(page, 'GET', '/tasks');
   await page.goto('rhythm://app/index.html#/tasks');
@@ -26,7 +26,7 @@ test('[P0] navigation: Tasks route shows real collection content after direct na
   if (rows.length === 0) await expect(page.getByTestId('page-state-empty')).toBeVisible();
 });
 
-test('[P0] navigation: narrow More menu reaches a real data page and Agents remains usable', async ({ page }) => {
+test('[P0] navigation: narrow More menu reaches a real data page and Agents remains usable @tier:no-model', async ({ page }) => {
   // Catches clipped overflow destinations and a hash changing while the old page stays on screen (#1581).
   await page.setViewportSize({ width: 550, height: 600 });
   try {
@@ -46,7 +46,7 @@ test('[P0] navigation: narrow More menu reaches a real data page and Agents rema
   } finally { await page.setViewportSize({ width: 1440, height: 900 }); }
 });
 
-test('[P0] navigation: failed collection read is visible and recovers after retry', async ({ page }) => {
+test('[P0] navigation: failed collection read is visible and recovers after retry @tier:no-model', async ({ page }) => {
   // Catches a backend outage being reported as a healthy empty collection with no recovery action.
   const fail = async (route: import('@playwright/test').Route) => {
     if (route.request().method() === 'GET') await route.fulfill({ status: 503, json: { error: { code: 'SMOKE_UNAVAILABLE', message: '[smoke] temporary task outage' } } });

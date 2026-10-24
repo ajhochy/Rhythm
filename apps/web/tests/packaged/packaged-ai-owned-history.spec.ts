@@ -15,7 +15,7 @@ type EngineSession = { id: string; parentID: string; directory: string; title: s
 // This case writes only to a manifest-owned private SQLite and engine root. A real account's
 // saved profile can never satisfy this prerequisite or launch the test fixture.
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const title = '[P0] owned session history keeps three real engine children across cursor pages, search, and the parent rail';
+const title = '[P0] owned session history keeps three real engine children across cursor pages, search, and the parent rail @tier:no-model';
 if (!manifestPath) {
   // Use the base runner: an extended fixture would launch a real saved profile before the
   // test body can report that synthetic authority is missing.

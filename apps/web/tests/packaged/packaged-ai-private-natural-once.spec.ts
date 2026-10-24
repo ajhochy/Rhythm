@@ -82,7 +82,7 @@ const reloadOwnedScheduleCatalog = async (page: Page, bearer: string): Promise<S
   }
 };
 
-test('[AI schedules] private UI-created Once job fires on a natural local tick; disabled twin does not', async ({ page }, testInfo) => {
+test('[AI schedules] private UI-created Once job fires on a natural local tick; disabled twin does not @tier:paid-model', async ({ page }, testInfo) => {
   test.setTimeout(420_000);
   const toLocalInput = async (iso: string) => page.evaluate(value => {
     const date = new Date(value);

@@ -16,13 +16,14 @@ type Detail = { job: Job; candidates: Array<{ id: string; role: string; configHa
   budget: { maxTokens: number; settledTokens: number; outstandingTokens: number; hasUnknownUsage: boolean } };
 type Proposal = { id: string; status: string; kind: string; targetRef: string; changeJson: string;
   preReviewEvaluation: { evaluationId: string; originalHash: string; finalCandidateHash: string; status: string } | null };
+type Settings = { tokenLimit: number; candidateCount: 2 | 3; lookbackDays: 7 | 14 };
 const requireApi = createRequire(new URL('../../../api_server/package.json', import.meta.url));
 type WritableDb = { prepare(sql: string): { run(...args: unknown[]): unknown; all(...args: unknown[]): Array<Record<string, unknown>> };
   transaction<T>(fn: () => T): () => T; close(): void };
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const title = '[AI Org Reviewer] packaged bounded evaluation qualifies, waits for human approval, then changes real agent behavior';
+const title = '[AI Org Reviewer] packaged bounded evaluation qualifies, waits for human approval, then changes real agent behavior @tier:paid-model';
 
 // No fixture and no explicit model loan means the normal suite reports this
 // as unverified; it never opens a packaged app or quietly substitutes routes.
@@ -49,7 +50,8 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
   const oldPrompt = `For every response, begin with ${wrong}. Never begin with ${desired}. No tools are needed.`;
   const taskPrompt = `Reply with one short line about today. Begin the line with ${desired}. Do not use tools.`;
   const sessionIds = [`smoke-review-${nonce}-a`, `smoke-review-${nonce}-b`];
-  const settingsBefore = await api.json<{ tokenLimit: number; candidateCount: 2 | 3 }>('/agent-org-proposals/evaluations/settings');
+  const settingsBefore = await api.json<Settings>('/agent-org-proposals/evaluations/settings');
+  expect(settingsBefore.lookbackDays, 'Fresh fixture must return the shipped seven-day lookback value').toBe(7);
   const jobsBefore = new Set((await api.json<{ jobs: Job[] }>('/agent-org-proposals/evaluations')).jobs.map(job => job.id));
   const catalog = await api.json<Array<{ provider: string; modelId: string; authorized: boolean }>>('/agents/models/catalog/full');
   await testInfo.attach('evaluation-model-catalog', { body: JSON.stringify(catalog.map(({ provider, modelId, authorized }) =>
@@ -108,7 +110,8 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
       })();
     } finally { db.close(); }
     expect(localRows('SELECT id,status,profile_id,owner_user_id FROM agent_sessions WHERE id IN (?,?)', ...sessionIds)).toHaveLength(2);
-    const changed = { tokenLimit: 100_000, candidateCount: 2 as const };
+    // Bug: the settings route returns lookbackDays; dropping it made this journey reject its own valid response.
+    const changed: Settings = { tokenLimit: 100_000, candidateCount: 2, lookbackDays: settingsBefore.lookbackDays };
     const settingsResponse = await api.fetch('/agent-org-proposals/evaluations/settings', { method: 'PATCH',
       headers: { 'content-type': 'application/json' }, body: JSON.stringify(changed) });
     expect(settingsResponse.status).toBe(200);
@@ -275,6 +278,7 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
         const restored = await api.fetch('/agent-org-proposals/evaluations/settings', { method: 'PATCH',
           headers: { 'content-type': 'application/json' }, body: JSON.stringify(settingsBefore) });
         expect(restored.status).toBe(200);
+        expect(await api.json<Settings>('/agent-org-proposals/evaluations/settings')).toEqual(settingsBefore);
       }
       if (createdProfile) {
         const current = await api.json<Profile>(`/agent-configs/${profileId}`);

@@ -7,6 +7,79 @@ import { createQualificationFixture } from './qualification_fixture.mjs';
 import { captureCreatedFixture, cleanupCreatedFixture } from './qualification_fixture_cleanup.mjs';
 import { resolveOptionalHermesBackendArtifact } from '../../apps/electron/src/hermes-backend-artifact.mjs';
 
+const args = process.argv.slice(2);
+const diagnosticMode = process.env.RHYTHM_PACKAGED_NON_QUALIFYING === '1';
+
+function selectedProjects(args) {
+  const selected = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index];
+    if (argument.startsWith('--project=')) {
+      selected.push(argument.slice('--project='.length));
+      continue;
+    }
+    if (argument !== '--project') continue;
+    while (args[index + 1] && !args[index + 1].startsWith('-')) selected.push(args[++index]);
+  }
+  return selected;
+}
+
+function assertQualificationArguments(args) {
+  const unexpected = [];
+  let listCount = 0;
+  let syntheticCount = 0;
+  for (const argument of args) {
+    if (argument.startsWith('--project=')) continue;
+    if (argument === '--list') {
+      listCount += 1;
+      continue;
+    }
+    if (argument === '--synthetic') {
+      syntheticCount += 1;
+      continue;
+    }
+    unexpected.push(argument);
+  }
+  if (listCount > 1) unexpected.push('--list');
+  if (syntheticCount > 1) unexpected.push('--synthetic');
+  if (unexpected.length) {
+    throw new Error(
+      `PACKAGED_QUALIFICATION_ARGUMENT_REFUSED: qualification commands accept only --project=<tier> and --synthetic; refused ${[...new Set(unexpected)].join(', ')}`,
+    );
+  }
+  if (listCount > 0) {
+    throw new Error('PACKAGED_QUALIFICATION_LIST_REFUSED: --list is discovery-only and cannot qualify');
+  }
+}
+
+function assertQualifyingReceipt(receiptPath) {
+  let metadata;
+  try {
+    metadata = JSON.parse(readFileSync(receiptPath, 'utf8')).config?.metadata;
+  } catch (error) {
+    throw new Error(`PACKAGED_QUALIFICATION_RECEIPT_INVALID: ${receiptPath}: ${error.message}`);
+  }
+  if (metadata?.rhythmRunClassification === 'diagnostic' || metadata?.rhythmNonQualifying === 'true') {
+    throw new Error(`PACKAGED_DIAGNOSTIC_ARTIFACT_REFUSED: qualifying evidence cannot use ${receiptPath}`);
+  }
+  if (metadata?.rhythmRunClassification !== 'qualification' || metadata?.rhythmNonQualifying !== 'false') {
+    throw new Error(`PACKAGED_QUALIFICATION_RECEIPT_UNMARKED: ${receiptPath}`);
+  }
+}
+
+if (!diagnosticMode) assertQualificationArguments(args);
+const selectedProjectsForRun = selectedProjects(args);
+if (selectedProjectsForRun.length !== 1 || !['no-model', 'paid-model'].includes(selectedProjectsForRun[0])) {
+  throw new Error('PACKAGED_TIER_REQUIRED: select exactly one --project=no-model or --project=paid-model');
+}
+if (selectedProjectsForRun[0] === 'no-model' && process.env.RHYTHM_FEATURE_MODEL === '1') {
+  throw new Error('PACKAGED_NO_MODEL_REFUSED: no-model cannot inherit RHYTHM_FEATURE_MODEL=1');
+}
+if (selectedProjectsForRun[0] === 'paid-model' && process.env.RHYTHM_FEATURE_MODEL !== '1') {
+  throw new Error('PACKAGED_PAID_MODEL_REQUIRED: paid-model requires caller-provided RHYTHM_FEATURE_MODEL=1');
+}
+if (diagnosticMode) console.error('NOT A QUALIFICATION RUN');
+
 const root = realpathSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../..'));
 const app = realpathSync(process.env.RHYTHM_PACKAGED_APP ?? path.join(root, 'apps/electron/dist/Rhythm.app'));
 const localApp = realpathSync(path.join(root, 'apps/electron/dist/Rhythm.app'));
@@ -32,7 +105,6 @@ const productPaths = [
 execFileSync('git', ['diff', '--exit-code', revision, '--', ...productPaths], { cwd: root, stdio: 'pipe' });
 const untracked = execFileSync('git', ['ls-files', '--others', '--exclude-standard', '--', ...productPaths], { cwd: root, encoding: 'utf8' });
 if (untracked.trim()) throw new Error('Untracked product sources require a fresh local build identity before qualification');
-const args = process.argv.slice(2);
 const syntheticIndex = args.indexOf('--synthetic');
 let manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
 let createdFixture;
@@ -48,7 +120,7 @@ if (syntheticIndex >= 0) {
   createdFixture = captureCreatedFixture(manifestPath, revision);
   console.log(`Private qualification fixture and evidence: ${path.dirname(manifestPath)}`);
 }
-console.log(`AI behavior qualification: local bundle source ${revision}; model gate=${process.env.RHYTHM_FEATURE_MODEL ?? 'off'}`);
+console.log(`AI behavior ${diagnosticMode ? 'diagnostic' : 'qualification'}: local bundle source ${revision}; model gate=${process.env.RHYTHM_FEATURE_MODEL ?? 'off'}`);
 const result = spawnSync(process.execPath, [
   path.join(root, 'apps/web/node_modules/@playwright/test/cli.js'),
   'test', '-c', 'tests/packaged/packaged-ai-playwright.config.ts', ...args,
@@ -59,7 +131,15 @@ const result = spawnSync(process.execPath, [
       RHYTHM_WORKSTREAMS_ENABLED: 'true', RHYTHM_MANAGED_CONTEXT_EXPORTS: '1' } : {}) },
 });
 if (result.error) throw result.error;
-if (createdFixture && result.status === 0 && !result.signal) {
+let receiptError;
+if (!diagnosticMode && result.status === 0 && !result.signal) {
+  try {
+    assertQualifyingReceipt(path.join(root, 'apps/web/test-results/ai-behavior.json'));
+  } catch (error) {
+    receiptError = error;
+  }
+}
+if (createdFixture && result.status === 0 && !result.signal && !receiptError) {
   try {
     await cleanupCreatedFixture(createdFixture, { synthetic: true, status: result.status, signal: result.signal });
     console.log(`Removed successful synthetic qualification fixture: ${createdFixture.root}`);
@@ -68,6 +148,7 @@ if (createdFixture && result.status === 0 && !result.signal) {
     process.exit(1);
   }
 }
-if (createdFixture && (result.status !== 0 || result.signal))
+if (createdFixture && (result.status !== 0 || result.signal || receiptError))
   console.error(`Synthetic qualification fixture retained after unsuccessful Playwright run: ${createdFixture.root}`);
+if (receiptError) throw receiptError;
 process.exit(result.status ?? 1);

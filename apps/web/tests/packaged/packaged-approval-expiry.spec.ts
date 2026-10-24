@@ -24,7 +24,7 @@ async function observedPendingCards(page: Page, fixture?: OwnedPendingApprovalFi
   return response;
 }
 
-test('[P0] approvals: signed pending snapshot matches real visible cards', async ({ page }) => {
+test('[P0] approvals: signed pending snapshot matches real visible cards @tier:no-model', async ({ page }) => {
   // Catches expired or already-decided cards remaining actionable in the pending queue (#1614).
   const fixture = manifestPath ? new OwnedPendingApprovalFixture(manifestPath, expectedRevision) : undefined;
   try {
@@ -43,7 +43,7 @@ test('[P0] approvals: signed pending snapshot matches real visible cards', async
   } finally { await fixture?.cleanup(); }
 });
 
-test('[P0] approvals: failed refresh is visible, retains cards and recovers', async ({ page }) => {
+test('[P0] approvals: failed refresh is visible, retains cards and recovers @tier:no-model', async ({ page }) => {
   // Catches a failed signed read clearing known pending cards and displaying false empty success.
   const fixture = manifestPath ? new OwnedPendingApprovalFixture(manifestPath, expectedRevision) : undefined;
   const fail = async (route: import('@playwright/test').Route) => route.fulfill({ status: 503, json: { error: { message: '[smoke] approval service unavailable' } } });
@@ -71,7 +71,7 @@ test('[P0] approvals: failed refresh is visible, retains cards and recovers', as
   }
 });
 
-gap('[P0] approvals: UNVERIFIED one-hour expiry, stale signed denial and history retention', () => {
+gap('[P0] approvals: UNVERIFIED one-hour expiry, stale signed denial and history retention @tier:no-model', () => {
   // Would catch TTL drift or an expired signed approval firing a side effect, not merely a hidden queue row.
   throw new Error('UNVERIFIED: controlled private stale-card denial does not prove elapsed one-hour TTL or model-side-effect absence');
 });

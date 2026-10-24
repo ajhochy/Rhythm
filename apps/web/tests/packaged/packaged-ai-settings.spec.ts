@@ -5,7 +5,7 @@ const statusLabel: Record<string, string> = {
   disconnected: 'Disconnected', needs_client_registration: 'Needs client registration', configured: 'Configured',
 };
 
-test('[AI settings] selected MCP inspector agrees with the real server status and tools', async ({ page }) => {
+test('[AI settings] selected MCP inspector agrees with the real server status and tools @tier:no-model', async ({ page }) => {
   // Catches stale/misleading settings UI when real server status or advertised tools change.
   await page.goto('rhythm://app/index.html#/tools/agent-tools');
   const pending = responseFor(page, 'GET', '/opencode/mcp');
@@ -31,7 +31,7 @@ test('[AI settings] selected MCP inspector agrees with the real server status an
   for (const row of servers) await expect(list.getByTestId(`agent-settings-mcp-row-${row.name}`)).toHaveCount(1);
 });
 
-test('[AI settings] model curation reflects real visibility and search clears back to catalog rows', async ({ page }) => {
+test('[AI settings] model curation reflects real visibility and search clears back to catalog rows @tier:no-model', async ({ page }) => {
   // Catches visibility drift from the live catalog and broken search recovery without mutating it.
   await page.goto('rhythm://app/index.html#/tools/agent-settings?settingsSection=models');
   const pending = responseFor(page, 'GET', '/agents/models/catalog/full');
@@ -55,7 +55,7 @@ test('[AI settings] model curation reflects real visibility and search clears ba
   await expect(row.getByRole('switch')).toHaveJSProperty('checked', first!.visible);
 });
 
-test('[AI profiles] live profile rail and selected editor agree with GET /agent-configs', async ({ page }) => {
+test('[AI profiles] live profile rail and selected editor agree with GET /agent-configs @tier:no-model', async ({ page }) => {
   // Catches stale profile rail/editor data; choosing a row is local navigation and performs no save.
   await page.goto('rhythm://app/index.html#/profiles');
   const pending = responseFor(page, 'GET', '/agent-configs');

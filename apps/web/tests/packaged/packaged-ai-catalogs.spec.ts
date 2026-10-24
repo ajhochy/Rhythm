@@ -2,7 +2,7 @@ import { test, expect, reloadJsonFor } from './feature-test';
 import { aiSurfaces, openAiSurface, readAiCollection, assertAiRows } from './ai-surfaces';
 
 for (const surface of aiSurfaces) {
-  test(`[AI catalog:${surface.slug}] real collection renders and survives reload`, async ({ page }) => {
+  test(`[AI catalog:${surface.slug}] real collection renders and survives reload @tier:no-model`, async ({ page }) => {
     // Catches fixture/demo rows replacing the real collection, or a reload losing persisted data.
     const response = await openAiSurface(page, surface);
     await assertAiRows(page, surface, await readAiCollection(response, surface), response);
@@ -15,7 +15,7 @@ for (const surface of aiSurfaces) {
     await assertAiRows(page, surface, rows as import('./ai-surfaces').AiRow[], reloaded);
   });
 
-  test(`[AI catalog:${surface.slug}] unavailable backend is visible and a real reload recovers`, async ({ page }) => {
+  test(`[AI catalog:${surface.slug}] unavailable backend is visible and a real reload recovers @tier:no-model`, async ({ page }) => {
     // Catches outages represented as healthy empty lists, and errors that survive a successful retry.
     const pattern = new RegExp(surface.endpoint.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?:\\?.*)?$');
     let injected = false;

@@ -109,7 +109,7 @@ async function colonyOverview(scene: Page) {
   });
 }
 
-test('[AI CROSS] cold Hermes startup remains usable across immediate Colony inventory', async ({ page }) => {
+test('[AI CROSS] cold Hermes startup remains usable across immediate Colony inventory @tier:no-model', async ({ page }) => {
   // Open the real child, then leave before waiting for its backend. This covers
   // the startup overlap missed by the warm retained-child test below.
   const hermes = await companionPage(page, 'hermes');
@@ -136,7 +136,7 @@ test('[AI CROSS] cold Hermes startup remains usable across immediate Colony inve
   expect(historyCount, 'Hermes saved history fixture is empty').toBeGreaterThan(0);
 });
 
-test('[AI Hermes] real Desktop opens saved history through its actual gateway', async ({ page }) => {
+test('[AI Hermes] real Desktop opens saved history through its actual gateway @tier:no-model', async ({ page }) => {
   // Catches dashboard substitution, a disconnected embedded Desktop and saved history that cannot open.
   const desktop = await companionPage(page, 'hermes');
   await expect(desktop.getByRole('textbox', { name: 'Search sessions', exact: true })).toBeVisible();
@@ -159,7 +159,7 @@ test('[AI Hermes] real Desktop opens saved history through its actual gateway', 
   expect(host!.height).toBeGreaterThan(160);
 });
 
-test('[AI Hermes] an unsent draft survives tab switches without creating a backend session', async ({ page }) => {
+test('[AI Hermes] an unsent draft survives tab switches without creating a backend session @tier:no-model', async ({ page }) => {
   // Catches remount destroying unsent work, and new-chat/draft actions accidentally dispatching paid work.
   const desktop = await companionPage(page, 'hermes');
   await waitForHermesUsable(desktop);
@@ -186,7 +186,7 @@ test('[AI Hermes] an unsent draft survives tab switches without creating a backe
   }
 });
 
-test('[AI Hermes] notification overlay preserves a usable native workspace and restores it', async ({ page }) => {
+test('[AI Hermes] notification overlay preserves a usable native workspace and restores it @tier:no-model', async ({ page }) => {
   // Catches #1579: opening the bell made the embedded app vanish and never recover.
   const desktop = await companionPage(page, 'hermes');
   await waitForHermesUsable(desktop);
@@ -213,7 +213,7 @@ test('[AI Hermes] notification overlay preserves a usable native workspace and r
   await expect(desktop.getByRole('textbox', { name: 'Search sessions', exact: true })).toBeVisible();
 });
 
-test('[AI CROSS] Hermes remains responsive after Colony inventory while hidden beyond the backend timeout', async ({ page }) => {
+test('[AI CROSS] Hermes remains responsive after Colony inventory while hidden beyond the backend timeout @tier:no-model', async ({ page }) => {
   // Keep history identities inside the native renderer so test output contains only counts/status.
   const historySlot = `__rhythmCrossHistory_${randomUUID().replaceAll('-', '')}`;
   const hermes = await companionPage(page, 'hermes');
@@ -270,7 +270,7 @@ test('[AI CROSS] Hermes remains responsive after Colony inventory while hidden b
   }
 });
 
-test('[AI Bot Crossing] actual pinned scene reads paged local inventory', async ({ page }) => {
+test('[AI Bot Crossing] actual pinned scene reads paged local inventory @tier:no-model', async ({ page }) => {
   // Catches a healthy-looking React host with no real scene or disconnected multi-harness inventory service.
   const scene = await companionPage(page, 'colony');
   await waitForColonyReady(scene);
@@ -303,7 +303,7 @@ test('[AI Bot Crossing] actual pinned scene reads paged local inventory', async 
   }
 });
 
-test('[AI Bot Crossing] tab switch preserves one scene and restores usable inventory', async ({ page }) => {
+test('[AI Bot Crossing] tab switch preserves one scene and restores usable inventory @tier:no-model', async ({ page }) => {
   // The native service intentionally suspends the scene on departure; return must restore real data access.
   const old = await companionPage(page, 'colony');
   await waitForColonyReady(old);
@@ -327,7 +327,7 @@ test('[AI Bot Crossing] tab switch preserves one scene and restores usable inven
   }
 });
 
-test('[AI Bot Crossing] no-match search clears back to the retained populated scene and live inventory', async ({ page }) => {
+test('[AI Bot Crossing] no-match search clears back to the retained populated scene and live inventory @tier:no-model', async ({ page }) => {
   const originalScene = await companionPage(page, 'colony');
   await waitForColonyReady(originalScene);
   const before = await colonyOverview(originalScene);
@@ -379,7 +379,7 @@ test('[AI Bot Crossing] no-match search clears back to the retained populated sc
   }
 });
 
-test('[AI Dayflow] advertised native workspace actually attaches', async ({ page }) => {
+test('[AI Dayflow] advertised native workspace actually attaches @tier:no-model', async ({ page }) => {
   // Deliberately fails a build that advertises Dayflow while silently omitting its native module.
   await page.goto('rhythm://app/index.html#/tools/dayflow');
   const host = page.getByTestId('dayflow-native-host');
@@ -391,7 +391,7 @@ test('[AI Dayflow] advertised native workspace actually attaches', async ({ page
   expect(rect!.height).toBeGreaterThan(160);
 });
 
-test('[AI Dayflow] original signed application artifact is ready', async ({ page }) => {
+test('[AI Dayflow] original signed application artifact is ready @tier:no-model', async ({ page }) => {
   // Catches invalid/missing Dayflow inputs before an Open button can promise a working application.
   const status = await page.evaluate(async () => (window as any).rhythmShell.dayflowDesktop.getDayflowDesktopStatus());
   expect(status, 'Dayflow artifact validation rejected this local candidate').toMatchObject({ status: 'ready', version: expect.any(String), identifier: expect.any(String) });

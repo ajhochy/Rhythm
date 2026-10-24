@@ -7,7 +7,7 @@ import { OwnedMemoryFixture } from './private-memory-fixture';
 import { aiSurfaces, openAiSurface, readAiCollection } from './ai-surfaces';
 
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const title = '[AI memory] private source and created/updated metadata agree in API, SQLite, vault, and selected Details';
+const title = '[AI memory] private source and created/updated metadata agree in API, SQLite, vault, and selected Details @tier:no-model';
 
 if (!manifestPath) {
   unverified(title, () => { throw new Error('UNVERIFIED: exact disposable synthetic actor manifest required'); });

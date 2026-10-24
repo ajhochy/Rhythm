@@ -16,7 +16,7 @@ type Profile = { id: string; label: string; enabled: boolean; isAgent: boolean;
 const allowedTools = ['rhythm_read_org_review_context', 'rhythm_read_org_review_session',
   'rhythm_read_org_review_catalog', 'rhythm_submit_org_review_proposal'];
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const title = '[AI Org Reviewer] private canonical entry shows exact review policy and an available manual trigger';
+const title = '[AI Org Reviewer] private canonical entry shows exact review policy and an available manual trigger @tier:no-model';
 
 if (!manifestPath) {
   unverified(title, () => { throw new Error('UNVERIFIED: exact disposable synthetic actor manifest required'); });

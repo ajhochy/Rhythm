@@ -50,7 +50,7 @@ test.afterEach(async ({ packaged }) => {
   if (packaged) expect(packaged.pageErrors, 'uncaught renderer errors').toEqual([]);
 });
 
-test('runtime: packaged app starts its own healthy runtime and signs in', async ({ page, packaged }) => {
+test('runtime: packaged app starts its own healthy runtime and signs in @tier:no-model', async ({ page, packaged }) => {
   const expected = process.env.RHYTHM_EXPECTED_VERSION;
   if (expected) expect(bundleVersion(packaged.appPath)).toBe(expected);
   await waitForSignedIn(page);
@@ -69,7 +69,7 @@ test('runtime: packaged app starts its own healthy runtime and signs in', async 
   expect(await page.evaluate(() => document.visibilityState)).toBe('visible');
 });
 
-test('navigation: every page renders without errors', async ({ page }) => {
+test('navigation: every page renders without errors @tier:no-model', async ({ page }) => {
   for (const { key, marker } of PAGES) {
     await test.step(key, async () => {
       expect(await openNav(page, key), `nav-${key} missing from the shell`).toBe(true);
@@ -92,7 +92,7 @@ test('navigation: every page renders without errors', async ({ page }) => {
   });
 });
 
-test('tasks: create, edit, complete and delete a [smoke] task', async ({ page }) => {
+test('tasks: create, edit, complete and delete a [smoke] task @tier:no-model', async ({ page }) => {
   const records = new OwnedRecords(page, 'tasks', 'packaged');
   const title = records.prefix;
   let taskId = '';
@@ -126,7 +126,7 @@ test('tasks: create, edit, complete and delete a [smoke] task', async ({ page })
   }
 });
 
-test('agents: a new session gets a real model reply, then is deleted', async ({ page }) => {
+test('agents: a new session gets a real model reply, then is deleted @tier:paid-model', async ({ page }) => {
   test.setTimeout(240_000);
   expect(process.env.RHYTHM_FEATURE_MODEL, 'UNVERIFIED: real-model tests require RHYTHM_FEATURE_MODEL=1').toBe('1');
   const records = new OwnedRecords(page, 'sessions', 'packaged');
@@ -142,7 +142,7 @@ test('agents: a new session gets a real model reply, then is deleted', async ({ 
   }
 });
 
-test('quit: app exits cleanly and leaves no runtime behind', async ({ packaged }) => {
+test('quit: app exits cleanly and leaves no runtime behind @tier:no-model', async ({ packaged }) => {
   const exit = await packaged.quit();
   expect(exit.signal, `needed SIGKILL to stop\n${packaged.output().slice(-2000)}`).not.toBe('SIGKILL');
   await expect.poll(() => RUNTIME_PORTS.filter((port) => listeningPid(port)), { timeout: 15_000, message: 'api_server/engine still listening after quit' }).toEqual([]);

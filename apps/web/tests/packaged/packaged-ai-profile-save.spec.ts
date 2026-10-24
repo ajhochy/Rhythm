@@ -5,7 +5,7 @@ import { readQualificationFixture } from '../../../../tools/testing/qualificatio
 
 type Profile = { id: string; label: string; revision: number; updatedAt: string };
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const title = '[AI profiles] owned draft survives a failed save, then revisioned retry persists across reload';
+const title = '[AI profiles] owned draft survives a failed save, then revisioned retry persists across reload @tier:no-model';
 
 if (!manifestPath) {
   unverified(title, () => { throw new Error('UNVERIFIED: explicit disposable synthetic actor manifest required'); });
@@ -90,7 +90,7 @@ if (!manifestPath) {
   }
 });
 
-const staleTitle = '[AI profiles] stale UI save keeps its draft and preserves the newer API revision';
+const staleTitle = '[AI profiles] stale UI save keeps its draft and preserves the newer API revision @tier:no-model';
 if (!manifestPath) {
   unverified(staleTitle, () => { throw new Error('UNVERIFIED: explicit disposable synthetic actor manifest required'); });
 } else test(staleTitle, async ({ page }) => {

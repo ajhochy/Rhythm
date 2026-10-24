@@ -7,8 +7,8 @@ import { test, expect, ObservedApi, assertResponse, reloadJsonFor, expectedRevis
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
 
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const inspectorTitle = '[AI MCP] private inspector advertises the bundled tools';
-const stdioTitle = '[AI MCP] bundled stdio tools list and ping through the observed local API';
+const inspectorTitle = '[AI MCP] private inspector advertises the bundled tools @tier:no-model';
+const stdioTitle = '[AI MCP] bundled stdio tools list and ping through the observed local API @tier:no-model';
 const requireMcp = createRequire(new URL('../../../mcp_server/package.json', import.meta.url));
 const bounded = async <T>(pending: Promise<T>, label: string): Promise<T> => {
   let timer: ReturnType<typeof setTimeout> | undefined;

@@ -5,7 +5,7 @@ import { readQualificationFixture } from '../../../../tools/testing/qualificatio
 
 type Retention = { mode: string; source: string; setting: string | null };
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const title = '[AI settings] private retention On cancel writes nothing and Off persists until owned restore';
+const title = '[AI settings] private retention On cancel writes nothing and Off persists until owned restore @tier:no-model';
 const requireApi = createRequire(new URL('../../../api_server/package.json', import.meta.url));
 type WritableDb = { prepare(sql: string): { run(...args: unknown[]): { changes: number } }; close(): void };
 

@@ -2,7 +2,7 @@ import { test as gap } from '@playwright/test';
 import { test, expect, responseFor, assertResponse, localRows } from './feature-test';
 import { ensurePrimaryForPrivateActor, existingPrimary, openExistingPrimary, openRuns } from './primary-read';
 
-test('[P0] primary: permanent entry reopens the server-designated root and canonical history', async ({ page, sessions }) => {
+test('[P0] primary: permanent entry reopens the server-designated root and canonical history @tier:no-model', async ({ page, sessions }) => {
   // Catches an ordinary SDK fallback, wrong primary identity or a Ready composer backed by a different conversation.
   await sessions.open();
   await ensurePrimaryForPrivateActor(page, sessions.api!);
@@ -19,7 +19,7 @@ test('[P0] primary: permanent entry reopens the server-designated root and canon
   await expect(page.getByTestId(`session-${root.id}`)).toHaveAttribute('aria-current', 'true');
 });
 
-test('[P0] primary: failed resolve preserves the ordinary session and visibly retries', async ({ page, sessions }) => {
+test('[P0] primary: failed resolve preserves the ordinary session and visibly retries @tier:no-model', async ({ page, sessions }) => {
   // Catches failed primary entry replacing an ordinary chat with an unrelated empty SDK session.
   await sessions.open();
   const root = await ensurePrimaryForPrivateActor(page, sessions.api!);
@@ -38,7 +38,7 @@ test('[P0] primary: failed resolve preserves the ordinary session and visibly re
   expect((await openExistingPrimary(page)).root.id).toBe(root.id);
 });
 
-test('[P0] primary: rapid entry and reload keep one canonical root', async ({ page, sessions }) => {
+test('[P0] primary: rapid entry and reload keep one canonical root @tier:no-model', async ({ page, sessions }) => {
   // Catches duplicate primary allocation and stale selected-session hydration winning over the resolved root.
   await sessions.open();
   const root = await ensurePrimaryForPrivateActor(page, sessions.api!);
@@ -58,7 +58,7 @@ test('[P0] primary: rapid entry and reload keep one canonical root', async ({ pa
 // Private first-use profile choice, dismissal, and retry are exercised in
 // packaged-ai-000-primary-first-use.spec.ts against a fresh synthetic actor.
 
-gap('[P0] primary: UNVERIFIED scoped message persists once on the canonical Coordinator root', () => {
+gap('[P0] primary: UNVERIFIED scoped message persists once on the canonical Coordinator root @tier:no-model', () => {
   // Would catch a primary composer sending through the ordinary SDK path or replaying the scoped message twice.
   throw new Error('UNVERIFIED: a model message writes the real permanent primary journal and cannot be deleted by this nonce — requires a disposable signed-in primary/database and canonical API/engine/history readback after retry and reload');
 });

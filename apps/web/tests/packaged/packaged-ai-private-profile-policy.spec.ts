@@ -8,7 +8,7 @@ import { test, expect, API, ENGINE, ObservedApi, assertResponse, responseFor, re
 type ProfileDto = Record<string, any> & { id: string; label: string; revision?: number };
 type SessionDto = Record<string, any> & { id: string; name: string; profileId: string; sdkSessionId: string };
 type ApiClient = InstanceType<typeof ObservedApi>;
-const title = '[AI profile policy] saved model, permissions, skills and tools survive reload and bind a new session';
+const title = '[AI profile policy] saved model, permissions, skills and tools survive reload and bind a new session @tier:paid-model';
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
 const explicitlyBound = Boolean(manifestPath && process.env.RHYTHM_FEATURE_MODEL === '1');
 

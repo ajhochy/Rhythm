@@ -8,8 +8,8 @@ import { OwnedPendingApprovalFixture, type OwnedApproval } from './owned-approva
 
 type Approval = OwnedApproval;
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const rejectTitle = '[AI approvals] private native Reject clears an inert owned card without a continuation';
-const staleTitle = '[AI approvals] controlled stale card denies Approve and leaves the owned decision unconsumed';
+const rejectTitle = '[AI approvals] private native Reject clears an inert owned card without a continuation @tier:no-model';
+const staleTitle = '[AI approvals] controlled stale card denies Approve and leaves the owned decision unconsumed @tier:no-model';
 const requireApi = createRequire(new URL('../../../api_server/package.json', import.meta.url));
 type WritableDb = { prepare(sql: string): { run(...args: unknown[]): { changes: number } }; close(): void };
 

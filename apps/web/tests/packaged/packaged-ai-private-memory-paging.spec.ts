@@ -9,7 +9,7 @@ type MemoryRow = { id: string; content: string; source: string; source_id: strin
 type MemoryPage = { items: Array<{ id: string; content: string; sourceId: string }>; total: number; offset: number; limit: number };
 
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const title = '[AI memory] 51 private vault notes page into the inspector and deleting the selected last-page note clears it';
+const title = '[AI memory] 51 private vault notes page into the inspector and deleting the selected last-page note clears it @tier:no-model';
 const crockford = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
 function ulid(): string {

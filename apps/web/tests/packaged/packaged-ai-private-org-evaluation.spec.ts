@@ -8,7 +8,7 @@ import { readQualificationFixture } from '../../../../tools/testing/qualificatio
 type Settings = { tokenLimit: number; candidateCount: 2 | 3; lookbackDays: 7 | 14 };
 type EvaluationList = { jobs: unknown[] };
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const title = '[AI Org Reviewer] private evaluation settings persist and empty activity is honest';
+const title = '[AI Org Reviewer] private evaluation settings persist and empty activity is honest @tier:no-model';
 
 if (!manifestPath) {
   unverified(title, () => { throw new Error('UNVERIFIED: exact disposable synthetic actor manifest required'); });

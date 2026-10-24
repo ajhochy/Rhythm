@@ -7,7 +7,7 @@ import { test, expect, API, ObservedApi, assertResponse, expectedRevision, expec
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
 
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const title = '[AI live artifacts] private HTML import, sandboxed render, revisioned edit and picker use one owned artifact';
+const title = '[AI live artifacts] private HTML import, sandboxed render, revisioned edit and picker use one owned artifact @tier:no-model';
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 const requireApi = createRequire(new URL('../../../api_server/package.json', import.meta.url));
 

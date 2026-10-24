@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { test, expect, ObservedApi, responseFor } from './feature-test';
 import { aiSurfaces, openAiSurface, readAiCollection, type AiRow } from './ai-surfaces';
 
-test('[AI schedules] history belongs to the selected schedule and survives reopening', async ({ page }) => {
+test('[AI schedules] history belongs to the selected schedule and survives reopening @tier:no-model', async ({ page }) => {
   // Catches one schedule's cached history appearing under another schedule.
   const surface = aiSurfaces.find(item => item.slug === 'tasks')!;
   const response = await openAiSurface(page, surface);
@@ -24,7 +24,7 @@ test('[AI schedules] history belongs to the selected schedule and survives reope
   }
 });
 
-test('[AI schedules] blank validation and cancelling a new schedule schedule no work', async ({ page }) => {
+test('[AI schedules] blank validation and cancelling a new schedule schedule no work @tier:no-model', async ({ page }) => {
   // Catches scheduling on editor open/cancel or an empty Save that bypasses required fields.
   const surface = aiSurfaces.find(item => item.slug === 'tasks')!;
   const response = await openAiSurface(page, surface);

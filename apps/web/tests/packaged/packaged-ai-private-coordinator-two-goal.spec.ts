@@ -17,7 +17,7 @@ type Run = { goalId: string; objective: string; repoPath: string | null; delegat
   status: string; reported: boolean; usage: { totalTokens: number } };
 type Runs = { kind: 'runs'; runs: Run[] };
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const title = '[P0] Coordinator two owned goals finish with overlapping SDK work and one marked report each';
+const title = '[P0] Coordinator two owned goals finish with overlapping SDK work and one marked report each @tier:paid-model';
 const safeRun = (cwd: string, args: string[]) => execFileSync('git', ['-C', cwd, ...args],
   { encoding: 'utf8', timeout: 10_000, env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' } }).trim();

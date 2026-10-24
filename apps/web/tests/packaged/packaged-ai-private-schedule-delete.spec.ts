@@ -18,7 +18,7 @@ type Schedule = {
 };
 
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const title = '[AI schedules] private disabled schedule Cancel retains and Confirm deletes';
+const title = '[AI schedules] private disabled schedule Cancel retains and Confirm deletes @tier:no-model';
 if (!manifestPath) {
   unverified(title, () => { throw new Error('UNVERIFIED: exact disposable synthetic actor manifest required'); });
 } else test(title, async ({ page }) => {

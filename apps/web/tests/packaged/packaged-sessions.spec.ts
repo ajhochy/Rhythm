@@ -1,7 +1,7 @@
 import { test, expect, responseFor, assertResponse, localRows } from './feature-test';
 import { test as gap } from '@playwright/test';
 
-test('[P0] sessions: named session persists correct cwd/profile and deletes from API, DB and engine', async ({ page, sessions }) => {
+test('[P0] sessions: named session persists correct cwd/profile and deletes from API, DB and engine @tier:no-model', async ({ page, sessions }) => {
   // Catches fixture-backed creation, lost profile/cwd association, stale reload selection and soft-delete masquerading as permanent deletion.
   await sessions.open();
   const row = await sessions.create(' café "quoted" 😀');
@@ -28,12 +28,12 @@ test('[P0] sessions: named session persists correct cwd/profile and deletes from
   }
 });
 
-gap('[P0] sessions: UNVERIFIED child pagination keeps owned ancestry and project scope', () => {
+gap('[P0] sessions: UNVERIFIED child pagination keeps owned ancestry and project scope @tier:no-model', () => {
   // Would catch a later child page dropping its parent or appearing under another project.
   throw new Error('UNVERIFIED: collapsed owned groups do not exercise child cursor/ancestor boundaries — requires a disposable app-matched database with nonce-owned parent/child pages; production DB seeding and unremovable automatically named children are forbidden');
 });
 
-test('[P0] sessions: blank names, cancel and reload cannot allocate an unnamed session', async ({ page, sessions }) => {
+test('[P0] sessions: blank names, cancel and reload cannot allocate an unnamed session @tier:no-model', async ({ page, sessions }) => {
   // Catches validation/cancel paths allocating a durable session before the user chooses Start.
   await sessions.open();
   const writes: string[] = [];
@@ -52,7 +52,7 @@ test('[P0] sessions: blank names, cancel and reload cannot allocate an unnamed s
   expect(writes).toEqual([]);
 });
 
-test('[P0] sessions: failed creation keeps the name and permits recovery', async ({ page, sessions }) => {
+test('[P0] sessions: failed creation keeps the name and permits recovery @tier:no-model', async ({ page, sessions }) => {
   // Catches a rejected create closing the form, losing the draft, or adding an optimistic orphan to the rail.
   await sessions.open();
   await sessions.prepare();
@@ -74,7 +74,7 @@ test('[P0] sessions: failed creation keeps the name and permits recovery', async
   expect(await sessions.read(row.id)).toMatchObject({ name: row.name });
 });
 
-test('[P0] sessions: long Unicode name persists without truncating stored identity', async ({ page, sessions }) => {
+test('[P0] sessions: long Unicode name persists without truncating stored identity @tier:no-model', async ({ page, sessions }) => {
   // Catches UI or API truncation changing the identity/name after a reload.
   await sessions.open();
   const suffix = ` ${'long café 😀 '.repeat(60)}`.trimEnd();
@@ -86,7 +86,7 @@ test('[P0] sessions: long Unicode name persists without truncating stored identi
   expect(await sessions.read(row.id)).toMatchObject({ name: sessions.prefix + suffix });
 });
 
-test('[P0] sessions: cancel permanent deletion leaves the owned session intact', async ({ page, sessions }) => {
+test('[P0] sessions: cancel permanent deletion leaves the owned session intact @tier:no-model', async ({ page, sessions }) => {
   // Catches deleting on menu activation rather than on deliberate confirmation.
   await sessions.open();
   const row = await sessions.create();

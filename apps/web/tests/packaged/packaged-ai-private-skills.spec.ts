@@ -8,7 +8,7 @@ import { readQualificationFixture } from '../../../../tools/testing/qualificatio
 type Skill = { name: string; description: string; location: string; managed?: boolean;
   source?: string; content?: string };
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const title = '[AI skills] private managed SKILL.md create, edit, reload, and delete reach both primed engine catalogs';
+const title = '[AI skills] private managed SKILL.md create, edit, reload, and delete reach both primed engine catalogs @tier:no-model';
 
 if (!manifestPath) {
   unverified(title, () => { throw new Error('UNVERIFIED: exact disposable synthetic actor manifest required'); });

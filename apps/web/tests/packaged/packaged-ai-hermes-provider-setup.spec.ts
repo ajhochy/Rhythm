@@ -4,7 +4,7 @@ import { test as base, expect, expectedRevision } from './feature-test';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
 
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const title = '[AI Hermes] private bundled native provider setup cards match backend fields';
+const title = '[AI Hermes] private bundled native provider setup cards match backend fields @tier:no-model';
 
 const test = base.extend<{ guestAudit: string[] }>({
   guestAudit: [async ({ page }, use) => {

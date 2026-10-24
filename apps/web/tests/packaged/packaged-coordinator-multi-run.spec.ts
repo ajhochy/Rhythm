@@ -2,7 +2,7 @@ import { test as gap } from '@playwright/test';
 import { test, expect, responseFor, assertResponse } from './feature-test';
 import { openExistingPrimary, openRuns } from './primary-read';
 
-test('[P0] coordinator: Runs rows agree with the authoritative run list', async ({ page, sessions }) => {
+test('[P0] coordinator: Runs rows agree with the authoritative run list @tier:no-model', async ({ page, sessions }) => {
   // Catches a fabricated/obsolete bounded-coding card, stale status or a run from a foreign Coordinator.
   await sessions.open();
   const pending = responseFor(page, 'POST', '/coordinator-conversations/runs');
@@ -24,17 +24,17 @@ test('[P0] coordinator: Runs rows agree with the authoritative run list', async 
   expect((await sessions.api!.json<{ session: { id: string } }>(`/agent-sessions/${root.id}`)).session.id).toBe(root.id);
 });
 
-gap('[P0] coordinator: UNVERIFIED two simultaneous repo goals, confined branches and once-only reports', () => {
+gap('[P0] coordinator: UNVERIFIED two simultaneous repo goals, confined branches and once-only reports @tier:no-model', () => {
   // Would catch orphaned concurrent starts, edits in the original repo and duplicate/stale completion claims.
   throw new Error('UNVERIFIED: real-model opt-in is authorized, but goal admission writes the existing permanent primary and its non-deletable journal — requires a disposable signed-in primary/database plus two nonce-owned git fixtures and app-matched model credentials');
 });
 
-gap('[P0] coordinator: UNVERIFIED needs-you, open-run and confirmed Stop cancel the whole run tree', () => {
+gap('[P0] coordinator: UNVERIFIED needs-you, open-run and confirmed Stop cancel the whole run tree @tier:no-model', () => {
   // Would catch stopping only the root while specialists keep running or stale question/approval cards remain actionable.
   throw new Error('UNVERIFIED: no nonce-owned active Coordinator run can be created and removed from the real primary safely — requires the disposable run fixture, deterministic pending question and assertion of withdrawn requests/no completion report');
 });
 
-gap('[P0] coordinator: UNVERIFIED restart preserves runs and emits no duplicate report', () => {
+gap('[P0] coordinator: UNVERIFIED restart preserves runs and emits no duplicate report @tier:no-model', () => {
   // Would catch losing durable membership or replaying notifications after restart.
   throw new Error('UNVERIFIED: restarting the real runtime with existing user jobs is not a disposable test fixture — requires the synthetic primary/run database and a full owned app restart against this exact mega bundle');
 });

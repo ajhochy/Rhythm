@@ -4,7 +4,7 @@ import { test, expect, expectedRevision } from './feature-test';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
 
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const title = '[AI tools] private owner pins Dayflow, reloads, and resets only its preference';
+const title = '[AI tools] private owner pins Dayflow, reloads, and resets only its preference @tier:no-model';
 
 if (!manifestPath) {
   unverified(title, () => { throw new Error('UNVERIFIED: explicit disposable synthetic actor manifest required'); });

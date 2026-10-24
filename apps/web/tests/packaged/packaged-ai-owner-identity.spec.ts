@@ -4,7 +4,7 @@ import { readQualificationFixture } from '../../../../tools/testing/qualificatio
 import { test as unverified } from '@playwright/test';
 
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const title = '[P0] synthetic signed-in identity appears in the shell account and Agents rail';
+const title = '[P0] synthetic signed-in identity appears in the shell account and Agents rail @tier:no-model';
 if (!manifestPath) {
   // No extended fixture here: it would launch the operator's real saved profile before failing.
   unverified(title, () => { throw new Error('UNVERIFIED: explicit disposable synthetic actor manifest required'); });

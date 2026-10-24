@@ -12,7 +12,7 @@ type Schedule = { id: string; name: string; prompt: string; scheduleType: Kind; 
   createdByUserId: number | null; lastRunAt: string | null; lastRunStatus: string | null };
 
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
-const title = '[AI schedules] private editor creates future due schedules and preserves timing through edit and reload';
+const title = '[AI schedules] private editor creates future due schedules and preserves timing through edit and reload @tier:no-model';
 
 if (!manifestPath) {
   unverified(title, () => { throw new Error('UNVERIFIED: exact disposable synthetic actor manifest required'); });

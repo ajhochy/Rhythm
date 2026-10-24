@@ -12,7 +12,8 @@
     "preview": "vite preview",
     "test": "npm run build && playwright test && playwright test --config tests/bucket-a-rendered-repair-playwright.config.ts && npm run test:electron-slices && npm run test:session-opening",
     "test:list": "playwright test --list && playwright test --config tests/bucket-a-rendered-repair-playwright.config.ts --list && npm run test:electron-slices -- --list && npm run test:session-opening -- --list",
-    "test:unit": "node --experimental-vm-modules --test --test-concurrency=1 tests/*.test.mjs",
+    "test:unit": "node --experimental-vm-modules --test --test-concurrency=1 tests/*.test.mjs && npm run test:qualification-command",
+    "test:qualification-command": "node --experimental-vm-modules --test --test-concurrency=1 --test-name-pattern='^E6: (?!Review Queue)' tests/packaged/packaged-qualification-command.test.mjs",
     "test:session-opening": "playwright test --config tests/gateway/session-opening-playwright.config.ts",
     "test:electron-slices": "node tests/run-electron-slices.mjs",
     "test:external:chrome": "playwright test --config tests/external-host-playwright.config.ts",
@@ -21,8 +22,13 @@
     "test:fixture": "playwright test tests/gateway/gateway.spec.ts tests/gateway/receipt.spec.ts tests/gateway/tasks-gateway.spec.ts tests/gateway/sessions-gateway.spec.ts --workers=1 && playwright test --config tests/gateway/invalid-live-playwright.config.ts",
     "test:live": "playwright test --config tests/gateway/live-playwright.config.ts",
     "test:ui": "playwright test --ui",
-    "test:packaged": "playwright test -c tests/packaged/packaged-playwright.config.ts",
-    "test:packaged:login": "RHYTHM_SMOKE_LOGIN=1 playwright test -c tests/packaged/packaged-playwright.config.ts -g runtime"
+    "test:packaged": "echo 'REFUSED: select exactly one tier with test:packaged:no-model or RHYTHM_FEATURE_MODEL=1 test:packaged:paid' >&2; exit 2",
+    "test:packaged:no-model": "RHYTHM_PACKAGED_NON_QUALIFYING=0 node ../../tools/testing/run_packaged_tier.mjs --tier=no-model",
+    "test:packaged:paid": "RHYTHM_PACKAGED_NON_QUALIFYING=0 node ../../tools/testing/run_packaged_tier.mjs --tier=paid-model",
+    "test:packaged:diagnostic": "RHYTHM_PACKAGED_NON_QUALIFYING=1 node ../../tools/testing/run_packaged_tier.mjs",
+    "test:packaged:ai": "RHYTHM_PACKAGED_NON_QUALIFYING=0 node ../../tools/testing/run_packaged_ai.mjs",
+    "test:packaged:ai:diagnostic": "RHYTHM_PACKAGED_NON_QUALIFYING=1 node ../../tools/testing/run_packaged_ai.mjs",
+    "test:packaged:login": "RHYTHM_SMOKE_LOGIN=1 npm run test:packaged:diagnostic -- --tier=no-model -g runtime"
   },
   "dependencies": {
     "@xterm/xterm": "^6.0.0",
