@@ -287,6 +287,17 @@ function anthropicTerminalUsage(body: string, contentType: string): { usage: Org
     cacheReadTokens: Number(cacheRead), reasoningTokens: null }, complete: !maxTokens };
 }
 
+async function settleProviderTokens(repository: OrgEvaluationRepository,
+  input: { jobId: string; reservationKey: string; usage: OrgEvaluationTokenUsage | null }): Promise<void> {
+  try {
+    await repository.settleTokensAsync(input);
+  } catch {
+    // Settlement is idempotent. A connection can fail after the durable write,
+    // so retry the exact same receipt once rather than leaving it reserved.
+    await repository.settleTokensAsync(input);
+  }
+}
+
 export class OrgEvaluationProviderGate {
   constructor(private readonly deps: {
     repository: OrgEvaluationRepository;
@@ -315,12 +326,15 @@ export class OrgEvaluationProviderGate {
       jobId: input.jobId, reservationKey: input.requestKey,
       stage: input.stage, maxTokens: bounded.reservedTokens,
     });
-    if (!admission.reservation) throw new Error('Whole-run evaluation token budget limit reached');
+    if (!admission.reservation) {
+      await this.deps.repository.failBudgetRootAsync(input.jobId, 'Whole-run evaluation token budget limit reached');
+      throw new Error('Whole-run evaluation token budget limit reached');
+    }
     if (!admission.created) throw new Error('Evaluation request reservation already used');
     let response: Response;
     let contentType: string;
     let body: string;
-    let usage: OrgEvaluationTokenUsage;
+    let usage: OrgEvaluationTokenUsage | null = null;
     let complete: boolean;
     try {
       response = await (this.deps.fetchImpl ?? fetch)(upstream.url, {
@@ -333,14 +347,41 @@ export class OrgEvaluationProviderGate {
       const terminal = upstream.protocol === 'anthropic-messages-v1'
         ? anthropicTerminalUsage(body, contentType) : terminalUsage(body, contentType);
       usage = terminal.usage; complete = terminal.complete;
-      if (usage.outputTokens! > Number(upstream.protocol === 'anthropic-messages-v1'
+      if (terminal.usage.outputTokens! > Number(upstream.protocol === 'anthropic-messages-v1'
         ? bounded.body.max_tokens : bounded.body.max_output_tokens))
         throw new Error('Provider ignored output token ceiling; usage cannot qualify');
     } catch (error) {
-      await this.deps.repository.settleTokensAsync({ jobId: input.jobId, reservationKey: input.requestKey, usage: null });
+      const settlement = { jobId: input.jobId, reservationKey: input.requestKey, usage };
+      const failureReason = usage ? 'Provider response was rejected after known token usage' : 'Provider token usage unavailable';
+      try {
+        await settleProviderTokens(this.deps.repository, settlement);
+      } catch {
+        try {
+          // A receipt write can fail after commit. Make one bounded recovery
+          // attempt before closing the whole run around the held reservation.
+          await settleProviderTokens(this.deps.repository, settlement);
+        } finally {
+          await this.deps.repository.failBudgetRootAsync(input.jobId, failureReason);
+        }
+        throw error;
+      }
+      await this.deps.repository.failBudgetRootAsync(input.jobId, failureReason);
       throw error;
     }
-    await this.deps.repository.settleTokensAsync({ jobId: input.jobId, reservationKey: input.requestKey, usage });
+    if (!usage) throw new Error('Terminal provider usage unavailable');
+    try {
+      await settleProviderTokens(this.deps.repository, { jobId: input.jobId, reservationKey: input.requestKey, usage });
+    } catch (error) {
+      try {
+        // Known usage cannot be silently refunded if its durable receipt is
+        // unavailable. Hold the full reservation as unknown instead.
+        await settleProviderTokens(this.deps.repository, { jobId: input.jobId, reservationKey: input.requestKey, usage: null });
+      } finally {
+        await this.deps.repository.failBudgetRootAsync(input.jobId, 'Provider token accounting settlement failed');
+      }
+      throw error;
+    }
+    if (!complete) await this.deps.repository.failBudgetRootAsync(input.jobId, 'Provider output was incomplete');
     const dispatchTool = Array.isArray(bounded.body.tools)
       ? bounded.body.tools.filter((tool) => (tool as Record<string, unknown>).name === 'mcp_dispatch') : [];
     const deferredCatalog = dispatchTool.length === 1

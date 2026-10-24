@@ -38,15 +38,27 @@ afterEach(() => { setDb(previous); db.close(); });
 
 function harness(options: { finalScore?: number; mutateDuring?: boolean; unknownUsage?: boolean;
   publishFailure?: boolean; singletonPublication?: boolean;
+  alternativeChanges?: Array<Record<string, unknown>>; failVariantExecution?: boolean; scopeAlternatives?: boolean;
+  createAgentAlternatives?: boolean;
+  requireHeldOutCapability?: boolean;
+  compositionChange?: Record<string, unknown>;
   fencedStage?: 'diagnosis' | 'alternatives' | 'composition' } = {}) {
   const modelReply = (stage: 'diagnosis' | 'alternatives' | 'composition', value: unknown) => {
     const json = JSON.stringify(value);
     return options.fencedStage === stage ? `\n\`\`\`${stage === 'composition' ? '' : 'json'}\n${json}\n\`\`\`\n` : json;
   };
-  const calls: Array<{ type: string; phase?: string; role?: string; prompt?: string }> = [];
+  const calls: Array<{ type: string; phase?: string; role?: string; prompt?: string;
+    validationCapability?: { server: string; tool: string; taskKey: string } }> = [];
   const selectedDiagnosis: OrgEvaluationDiagnosis = options.singletonPublication ? {
     ...diagnosis, kind: 'publish-skill-to-org', targetRef: 'skill:reviewed-skill', targetRevision: '1',
     change: { skillName: 'Reviewed Skill', action: 'unpublish' },
+  } : options.createAgentAlternatives ? {
+    ...diagnosis, kind: 'create-agent', targetRef: 'agent_config:actions-helper', targetRevision: 'absent',
+    change: { agentSlug: 'actions-helper', label: 'Actions Helper', systemPrompt: 'Use requested headings.',
+      allowedMcpsJson: '[]', allowedSkillsJson: '[]' },
+  } : options.scopeAlternatives ? {
+    ...diagnosis, kind: 'broaden-scope', change: { agentConfigId: 'evaluation-target', field: 'allowedMcpsJson',
+      add: ['Calendar', 'Gmail'] }, securityNote: 'Only the reviewed fixture capabilities are in scope.',
   } : diagnosis;
   const publicationSnapshot = {
     schemaVersion: 1 as const, kind: 'publish-skill-to-org' as const,
@@ -57,23 +69,55 @@ function harness(options: { finalScore?: number; mutateDuring?: boolean; unknown
     skills: [{ id: 'reviewed-skill', title: 'Reviewed Skill', body: 'Reviewed body',
       description: null, whenToUse: null, version: 1 }],
   };
+  const createAgentSnapshot = {
+    schemaVersion: 1 as const, kind: 'create-agent' as const,
+    targetRef: selectedDiagnosis.targetRef, targetRevision: selectedDiagnosis.targetRevision,
+    effectiveModel: { providerID: 'anthropic' as const, modelID: 'claude-sonnet-4-6',
+      source: 'hardcoded-default' as const },
+    profiles: [], skills: [], schedules: [], recipes: [], managedSkillFiles: [],
+  };
   const runtime: OrgEvaluationRuntimePort = {
     async prepare(input) {
       const manifestJson = evaluationCanonicalJson({ snapshot: input.snapshot, change: JSON.parse(input.changeJson) });
       return { manifestJson, manifestHash: evaluationDigest(manifestJson) };
     },
     async execute(input) {
-      calls.push({ type: 'execute', phase: input.phase, role: input.candidate.role, prompt: input.task.prompt });
+      calls.push({ type: 'execute', phase: input.phase, role: input.candidate.role, prompt: input.task.prompt,
+        validationCapability: input.validationCapability });
+      if (options.requireHeldOutCapability && input.phase === 'validation' &&
+          (input.validationCapability?.server !== 'evaluation-heldout' ||
+            input.validationCapability.tool !== 'read_heldout' ||
+            input.validationCapability.taskKey !== input.task.key)) {
+        throw Error('Controlled validation executor rejected a missing held-out capability');
+      }
+      if (options.requireHeldOutCapability && input.phase === 'probe' && input.validationCapability !== undefined) {
+        throw Error('Controlled probe executor rejected a held-out capability');
+      }
+      if (options.failVariantExecution && input.candidate.role === 'variant') {
+        throw Error('Whole-run evaluation token budget limit reached');
+      }
       if (options.mutateDuring && input.phase === 'validation') db.prepare("UPDATE agent_configs SET system_prompt='Human edit'").run();
       const usage = { totalTokens: 5, inputTokens: 3, outputTokens: 2, cacheReadTokens: null, reasoningTokens: null };
+      const taskFixtureHash = evaluationDigest(JSON.stringify({ key: input.task.key, prompt: input.task.prompt }));
+      const fixtureOutputHash = 'e'.repeat(64);
+      const heldOutArgumentsHash = evaluationDigest(JSON.stringify({ key: input.task.key }));
       await repository.reserveTokensAsync({ jobId: input.jobId, stage: input.stage, reservationKey: `${input.candidate.id}:${input.task.key}`, maxTokens: 10 });
       await repository.settleTokensAsync({ jobId: input.jobId, reservationKey: `${input.candidate.id}:${input.task.key}`,
         usage: options.unknownUsage ? null : usage });
       return { status: 'pass', score: input.candidate.role === 'original' ? .25 : options.finalScore ?? 1,
         tokenUsage: usage, failureReason: null, receiptJson: evaluationCanonicalJson({
           sessionId: `controlled-${input.candidate.id}-${input.task.key}`, engineVersion: 'controlled-test-executor',
-          taskFixtureHash: evaluationDigest(evaluationCanonicalJson(input.task)), effectiveConfigHash: input.candidate.configHash,
-          toolEvents: [], effectProof: { manifestHash: input.candidate.configHash, negativeGuardsPassed: true,
+          taskFixtureHash, effectiveConfigHash: input.candidate.configHash,
+          toolEvents: input.phase === 'validation' ? [{ type: 'tool', name: 'mcp_dispatch', status: 'completed',
+            callId: 'controlled-heldout-read', outputHash: null, resultContentHashes: [fixtureOutputHash],
+            turnId: 'controlled-validation-turn', partIndex: 1,
+            evidenceHash: 'f'.repeat(64), dispatch: { family: 'mcp', action: 'execute',
+              name: 'evaluation-heldout_read_heldout', argumentsHash: heldOutArgumentsHash } }] : [],
+          fixtureToolEvents: input.phase === 'validation' ? [{ server: 'evaluation-heldout', tool: 'read_heldout',
+            callId: 'controlled-heldout-read', argumentsHash: heldOutArgumentsHash, outputHash: fixtureOutputHash }] : [],
+          ...(input.phase === 'validation' ? { outputHash: fixtureOutputHash,
+            scoredAnswer: { turnId: 'controlled-validation-turn', partIndex: 2, outputHash: fixtureOutputHash } } : {}),
+          effectProof: { manifestHash: input.candidate.configHash, negativeGuardsPassed: true,
             workerId: 'controlled-worker', workerRootHash: 'a'.repeat(64), engineBootId: 'controlled-engine',
             events: [{ kind: 'profile-projected', source: 'worker-file', subject: input.candidate.targetRef,
               evidenceHash: 'b'.repeat(64), observedAt: new Date().toISOString() },
@@ -88,6 +132,7 @@ function harness(options: { finalScore?: number; mutateDuring?: boolean; unknown
   let generated = false;
   const coordinator = new OrgEvaluationCoordinator({ repository, runtime,
     capture: (item, ownerUserId) => options.singletonPublication ? Promise.resolve(publicationSnapshot)
+      : options.createAgentAlternatives ? Promise.resolve(createAgentSnapshot)
       : captureOrgEvaluationTargetAsync({
         kind: item.kind, targetRef: item.targetRef, expectedRevision: item.targetRevision, ownerUserId,
       }),
@@ -100,9 +145,22 @@ function harness(options: { finalScore?: number; mutateDuring?: boolean; unknown
       await repository.settleTokensAsync({ jobId: input.jobId, reservationKey: `model-${calls.length}`,
         usage: { totalTokens: 8, inputTokens: 5, outputTokens: 3, cacheReadTokens: null, reasoningTokens: null } });
       if (!generated) { generated = true; return modelReply('diagnosis', { diagnoses: [selectedDiagnosis] }); }
-      if (input.stage === 'generator') return modelReply('alternatives', { candidates: [patch('Use Actions heading'), patch('Always show Actions heading')] });
+      if (input.stage === 'generator') return modelReply('alternatives', {
+        candidates: options.alternativeChanges ?? [patch('Use Actions heading'), patch('Always show Actions heading')],
+      });
       const data = JSON.parse(input.prompt.split('Untrusted frozen data: ')[1]);
-      return modelReply('composition', { change: patch('Use Actions heading; preserve facts'), parts: data.variants.map((candidate: { id: string }, index: number) => ({
+      if (options.createAgentAlternatives) {
+        const changes = options.alternativeChanges!;
+        const changedKey = ['label', 'systemPrompt', 'allowedMcpsJson', 'allowedSkillsJson']
+          .find((key) => changes.some((change) => change[key] !== changes[0][key])) ?? 'label';
+        return modelReply('composition', { change: changes[0], parts: data.variants.map((candidate: { id: string }, index: number) => ({
+          sourceCandidateId: candidate.id, changePath: `/${changedKey}`, sourceFragment: String(changes[index][changedKey]),
+          retained: index === 0, reason: index === 0 ? 'Passed the task case' : 'No additional supported benefit',
+          evidenceResultIds: data.observations.filter((result: { candidateId: string }) => result.candidateId === candidate.id)
+            .map((result: { id: string }) => result.id),
+        })) });
+      }
+      return modelReply('composition', { change: options.compositionChange ?? patch('Use Actions heading; preserve facts'), parts: data.variants.map((candidate: { id: string }, index: number) => ({
         sourceCandidateId: candidate.id, changePath: '/configPatch/value', sourceFragment: index === 0 ? 'Use Actions heading' : 'Always show Actions heading', retained: index === 0,
         reason: index === 0 ? 'Passed the task case' : 'No additional supported benefit',
         evidenceResultIds: data.observations.filter((result: { candidateId: string }) => result.candidateId === candidate.id)
@@ -131,8 +189,9 @@ describe('pre-review coordinator sequencing and queue boundary', () => {
         .toEqual(['original', 'variant', 'variant', 'composition', 'final']);
     },
   );
+  // Bug: singleton validation arms skipped the code-owned held-out capability.
   it('tests one code-owned publication action without fabricating variants or composition', async () => {
-    const { coordinator, calls } = harness({ singletonPublication: true });
+    const { coordinator, calls } = harness({ singletonPublication: true, requireHeldOutCapability: true });
     const result = await coordinator.run({ ownerUserId: null,
       settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: { trusted: 'fixture' } });
     expect(result.cycle.status, result.cycle.failureReason ?? '').toBe('qualified');
@@ -160,7 +219,7 @@ describe('pre-review coordinator sequencing and queue boundary', () => {
   });
 
   it('stores two tested alternatives and composition, withholds a case, then queues exactly the qualified final', async () => {
-    const { coordinator, calls } = harness();
+    const { coordinator, calls } = harness({ requireHeldOutCapability: true });
     const result = await coordinator.run({ ownerUserId: null, settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: { trusted: 'fixture' } });
     expect(result.cycle.status, result.cycle.failureReason ?? '').toBe('qualified');
     expect(result.proposals, JSON.stringify(result.evaluations.map(job => ({ status: job.status, reason: job.failureReason })))).toHaveLength(1);
@@ -176,12 +235,150 @@ describe('pre-review coordinator sequencing and queue boundary', () => {
     expect(diagnosisPrompt).toContain('outputIncludes:string[],outputExcludes:string[]');
     expect(diagnosisPrompt).toContain('2 to 6 distinct realistic task cases');
     const generation = calls.find((call, index) => call.type === 'generator' && index > 0)!;
+    expect(held.key).not.toBe(diagnosis.cases[0].key);
+    expect(held.outputIncludes).toEqual(['Actions']);
     expect(generation.prompt).not.toContain(held.prompt);
+    expect(generation.prompt).not.toContain(held.key);
+    expect(calls.filter(call => call.type === 'composition' || call.type === 'generator')
+      .every(call => !call.prompt!.includes(held.key))).toBe(true);
+    expect(calls.filter(call => call.type === 'execute' && call.phase === 'validation').map(call => call.prompt))
+      .toEqual([held.prompt, held.prompt]);
     expect(calls.at(-1)?.type).toBe('publish');
     expect(db.prepare('SELECT system_prompt FROM agent_configs WHERE id=?').get('evaluation-target'))
       .toEqual({ system_prompt: 'Original instruction' });
     expect(JSON.parse(result.proposals[0].provenanceJson!).evaluation.finalCandidateHash)
       .toBe(candidates.find(candidate => candidate.role === 'final')?.configHash);
+  });
+
+  it('keeps literal prompt variants distinct instead of erasing their applied bytes', async () => {
+    // Bug: broad prose normalization previously collapsed different system-prompt bytes before execution.
+    const { coordinator } = harness({ alternativeChanges: [
+      patch('Always display the Actions heading.'),
+      patch(' always show actions heading '),
+    ] });
+    const result = await coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(result.evaluations[0].status).toBe('inconclusive');
+    expect(result.evaluations[0].failureReason).not.toContain('semantically distinct');
+    expect(result.proposals).toEqual([]);
+    expect((await repository.listCandidatesAsync(result.evaluations[0].id)).map(candidate => candidate.role))
+      .toEqual(['original', 'variant', 'variant']);
+  });
+
+  it('withholds reordered capability lists instead of treating their order as distinct alternatives', async () => {
+    // Bug: reordered allowlists previously padded create-agent alternatives.
+    const { coordinator } = harness({ createAgentAlternatives: true, alternativeChanges: [
+      { agentSlug: 'actions-helper', label: 'Actions Helper', systemPrompt: 'Use requested headings.',
+        allowedMcpsJson: '[]', allowedSkillsJson: '["Agenda","Calendar"]' },
+      { agentSlug: 'actions-helper', label: 'Actions Helper', systemPrompt: 'Use requested headings.',
+        allowedMcpsJson: '[]', allowedSkillsJson: '["Calendar","Agenda"]' },
+    ] });
+    const result = await coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(result.evaluations[0].status).toBe('inconclusive');
+    expect(result.evaluations[0].failureReason).toContain('semantically distinct');
+    expect(result.proposals).toEqual([]);
+  });
+
+  it('withholds reordered scope additions instead of counting a set twice', async () => {
+    // Bug: scope add arrays with identical membership previously padded alternatives by ordering alone.
+    const { coordinator } = harness({ scopeAlternatives: true, alternativeChanges: [
+      { agentConfigId: 'evaluation-target', field: 'allowedMcpsJson', add: ['Calendar', 'Gmail'] },
+      { agentConfigId: 'evaluation-target', field: 'allowedMcpsJson', add: ['Gmail', 'Calendar'] },
+    ] });
+    const result = await coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(result.evaluations[0].status).toBe('inconclusive');
+    expect(result.evaluations[0].failureReason).toContain('semantically distinct');
+    expect(result.proposals).toEqual([]);
+    expect((await repository.listCandidatesAsync(result.evaluations[0].id)).map(candidate => candidate.role))
+      .toEqual(['original']);
+  });
+
+  it('keeps visible create-agent labels distinct instead of erasing their applied bytes', async () => {
+    // Bug: broad prose normalization previously collapsed distinct labels before execution.
+    const { coordinator } = harness({ createAgentAlternatives: true, alternativeChanges: [
+      { agentSlug: 'actions-helper', label: 'Actions Helper', systemPrompt: 'Use requested headings.',
+        allowedMcpsJson: '[]', allowedSkillsJson: '[]' },
+      { agentSlug: 'actions-helper', label: ' actions helper ', systemPrompt: 'Use requested headings.',
+        allowedMcpsJson: '[]', allowedSkillsJson: '[]' },
+    ] });
+    const result = await coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(result.evaluations[0].status, result.evaluations[0].failureReason ?? '').toBe('qualified');
+    expect(result.proposals).toHaveLength(1);
+  });
+
+  it('withholds inert create-agent fields instead of counting them as alternatives', async () => {
+    // Bug: ignored payload fields previously padded a pair of otherwise identical create-agent actions.
+    const { coordinator } = harness({ createAgentAlternatives: true, alternativeChanges: [
+      { agentSlug: 'actions-helper', label: 'Actions Helper', systemPrompt: 'Use requested headings.',
+        allowedMcpsJson: '[]', allowedSkillsJson: '[]', padding: 'first' },
+      { agentSlug: 'actions-helper', label: 'Actions Helper', systemPrompt: 'Use requested headings.',
+        allowedMcpsJson: '[]', allowedSkillsJson: '[]', padding: 'second' },
+    ] });
+    const result = await coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(result.evaluations[0].status).toBe('inconclusive');
+    expect(result.evaluations[0].failureReason).toContain('semantically distinct');
+    expect(result.proposals).toEqual([]);
+    expect((await repository.listCandidatesAsync(result.evaluations[0].id)).map(candidate => candidate.role))
+      .toEqual(['original']);
+  });
+
+  it('withholds a composition that reintroduces an ignored payload field', async () => {
+    // Bug: composition could smuggle an ignored field after variant admission had rejected padding.
+    const { coordinator } = harness({ compositionChange: {
+      ...patch('Use Actions heading; preserve facts'), padding: 'ignored',
+    } });
+    const result = await coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(result.evaluations[0].status).toBe('inconclusive');
+    expect(result.evaluations[0].failureReason).toContain("Candidate refine-config contains unsupported field 'padding'");
+    expect(result.proposals).toEqual([]);
+    expect((await repository.listCandidatesAsync(result.evaluations[0].id)).map(candidate => candidate.role))
+      .toEqual(['original', 'variant', 'variant']);
+  });
+
+  it('withholds malformed allowlists instead of coercing them into a distinct alternative', async () => {
+    // Bug: non-string entries were silently filtered by the apply path and could pad a candidate set.
+    const { coordinator, calls } = harness({ createAgentAlternatives: true, alternativeChanges: [
+      { agentSlug: 'actions-helper', label: 'Actions Helper', systemPrompt: 'Use requested headings.',
+        allowedMcpsJson: '[]', allowedSkillsJson: '[]' },
+      { agentSlug: 'actions-helper', label: 'Actions Helper Two', systemPrompt: 'Use requested headings.',
+        allowedMcpsJson: '[]', allowedSkillsJson: '[7]' },
+    ] });
+    const result = await coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(result.evaluations[0].status).toBe('inconclusive');
+    expect(result.evaluations[0].failureReason).toContain('allowedSkillsJson must be a string array');
+    expect(result.proposals).toEqual([]);
+    expect(calls.filter(call => call.type === 'execute' && call.role === 'variant')).toEqual([]);
+  });
+
+  it('keeps template-bearing instructions as distinct candidate actions', async () => {
+    // Bug: punctuation normalization treated a literal template reference as ordinary prose.
+    const { coordinator } = harness({ createAgentAlternatives: true, alternativeChanges: [
+      { agentSlug: 'actions-helper', label: 'Actions Helper', systemPrompt: 'Use {{payload}}.',
+        allowedMcpsJson: '[]', allowedSkillsJson: '[]' },
+      { agentSlug: 'actions-helper', label: 'Actions Helper', systemPrompt: 'Use payload.',
+        allowedMcpsJson: '[]', allowedSkillsJson: '[]' },
+    ] });
+    const result = await coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(result.evaluations[0].status, result.evaluations[0].failureReason ?? '').toBe('qualified');
+    expect(result.proposals).toHaveLength(1);
+  });
+
+  it('withholds the whole review when a child exhausts the shared cap before a variant can run', async () => {
+    // Bug: a child cap rejection used to leave the root cycle qualified with no proposal.
+    const { coordinator } = harness({ failVariantExecution: true });
+    const result = await coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(result.cycle.status).toBe('inconclusive');
+    expect(result.cycle.failureReason).toContain('Whole-run evaluation token budget limit reached');
+    expect(result.proposals).toEqual([]);
+    expect((await repository.getBudgetAsync(result.cycle.id)).outstandingTokens).toBe(0);
   });
 
   it.each([{ finalScore: .25 }, { finalScore: .75 }, { mutateDuring: true }, { unknownUsage: true }])('does not queue an unproved or stale result: %j', async options => {
@@ -226,5 +423,25 @@ describe('pre-review coordinator sequencing and queue boundary', () => {
     expect(result.cycle.failureReason).toContain('proposal insert failure');
     expect(result.proposals).toEqual([]);
     expect((await repository.getBudgetAsync(result.cycle.id)).outstandingTokens).toBe(0);
+  });
+
+  // Bug: a re-evaluation of a proposal revision reused the ordinary evaluated-proposal dedup key and was withheld.
+  it('namespaces evaluated proposal deduplication by the optional revision proposal identity', async () => {
+    const input = { ownerUserId: null, settings: { tokenLimit: 10000, candidateCount: 2 as const, lookbackDays: 7 as const },
+      context: { trusted: 'fixture' } };
+    const first = await harness().coordinator.run(input);
+    expect(first.proposals).toHaveLength(1);
+    expect((await harness().coordinator.run(input)).proposals).toEqual([]);
+
+    const revisionInput = { ...input, revisionOfProposalId: first.proposals[0].id };
+    const revision = await harness().coordinator.run(revisionInput);
+    expect(revision.proposals).toHaveLength(1);
+    expect(revision.proposals[0].id).not.toBe(first.proposals[0].id);
+    const proposals = db.prepare(`SELECT id,dedup_key FROM agent_org_proposals ORDER BY created_at,id`).all() as Array<{ id: string; dedup_key: string }>;
+    expect(proposals).toHaveLength(2);
+    expect(proposals.map(proposal => proposal.dedup_key)).toEqual(expect.arrayContaining([
+      expect.stringContaining(first.proposals[0].id),
+    ]));
+    expect((await harness().coordinator.run(revisionInput)).proposals).toEqual([]);
   });
 });

@@ -1,5 +1,6 @@
 import path from "path"
 import { pathToFileURL } from "url"
+import { createHash } from "node:crypto"
 import { Effect, Schema } from "effect"
 import * as Stream from "effect/Stream"
 import { Ripgrep } from "../file/ripgrep"
@@ -53,6 +54,8 @@ export const SkillTool = Tool.define(
 
           const dir = path.dirname(info.location)
           const base = pathToFileURL(dir).href
+          const content = info.content.trim()
+          const skillContentSha256 = createHash("sha256").update(content).digest("hex")
           const limit = 10
           const files = yield* rg.files({ cwd: dir, follow: false, hidden: true, signal: ctx.abort }).pipe(
             Stream.filter((file) => !file.includes("SKILL.md")),
@@ -68,7 +71,7 @@ export const SkillTool = Tool.define(
               `<skill_content name="${info.name}">`,
               `# Skill: ${info.name}`,
               "",
-              info.content.trim(),
+              content,
               "",
               `Base directory for this skill: ${base}`,
               "Relative paths in this skill (e.g., scripts/, reference/) are relative to this base directory.",
@@ -82,6 +85,7 @@ export const SkillTool = Tool.define(
             metadata: {
               name: info.name,
               dir,
+              skillContentSha256,
             },
           }
         }).pipe(Effect.orDie),

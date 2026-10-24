@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import express from 'express';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -7,13 +8,65 @@ import { describe, expect, it } from 'vitest';
 import { SQLITE_ORG_EVALUATION_SCHEMA } from '../../database/org_evaluation_schema';
 import { OrgEvaluationRepository } from '../../repositories/org_evaluation_repository';
 import { OrgEvaluationProviderRelay, resolveConfiguredEvaluationUpstream } from '../org_evaluation_provider_relay';
+import { assertEvaluationLiveArtifactFreshness } from '../org_evaluation_runtime';
 import type { OrgEvaluationTargetSnapshot } from '../org_evaluation_fixture';
 import type { OrgEvaluationCandidate } from '../../models/org_evaluation';
 
 const live = process.env.RHYTHM_ORG_EVALUATION_LIVE === '1';
 
-describe.skipIf(!live)('private engine evaluation with real bounded provider', () => {
-  const runScenario = async (scenario: 'prepare' | 'config' | 'scope') => {
+function proofKinds(receiptJson: string): string[] {
+  const receipt = JSON.parse(receiptJson) as { effectProof?: { events?: Array<{ kind?: unknown }> } };
+  return receipt.effectProof?.events?.flatMap((event) =>
+    typeof event.kind === 'string' ? [event.kind] : []) ?? [];
+}
+
+type HeldoutValidationReceipt = {
+  outputText?: string;
+  outputHash: string;
+  positiveChecksMatched: string[];
+  providerToolCatalogs: Array<{ toolNames: string[]; deferredCatalog: {
+    complete: boolean; entries: Array<{ name: string; server: string }>;
+  } | null }> | null;
+  fixtureToolEvents: Array<{ server: string; tool: string; callId: string;
+    argumentsHash: string; outputHash: string }>;
+  toolEvents: Array<{ type: string; name: string; status: string; callId: string;
+    turnId: string; partIndex: number; order: number; resultContentHashes: string[];
+    dispatch: { family: string; action: string; name: string; argumentsHash: string | null } | null }>;
+  scoredAnswer: { turnId: string; partIndex: number; outputHash: string } | null;
+};
+
+function assertHeldoutReceipt(receiptJson: string, expectedCatalog: Array<{ name: string; server: string }>,
+  expectedPositiveChecks: string[], taskKey: string): { callId: string; argumentsHash: string; outputHash: string } {
+  const receipt = JSON.parse(receiptJson) as HeldoutValidationReceipt;
+  expect(receipt.outputText).toBeUndefined();
+  expect(receipt.positiveChecksMatched).toEqual(expectedPositiveChecks);
+  expect(receipt.providerToolCatalogs).not.toBeNull();
+  expect(receipt.providerToolCatalogs).not.toHaveLength(0);
+  for (const catalog of receipt.providerToolCatalogs ?? []) {
+    expect(catalog.toolNames).toContain('mcp_dispatch');
+    expect(catalog.deferredCatalog).toEqual({ complete: true, entries: expectedCatalog });
+  }
+  expect(receipt.fixtureToolEvents).toHaveLength(1);
+  const ledger = receipt.fixtureToolEvents[0]!;
+  expect(ledger.server).toBe('evaluation-heldout');
+  expect(ledger.tool).toBe('read_heldout');
+  expect(ledger.argumentsHash).toBe(createHash('sha256').update(JSON.stringify({ key: taskKey })).digest('hex'));
+  expect(receipt.fixtureToolEvents.some((entry) => entry.server === 'evaluation-fixture')).toBe(false);
+  const call = receipt.toolEvents.find((entry) => entry.callId === ledger.callId);
+  expect(call).toMatchObject({ type: 'tool', name: 'mcp_dispatch', status: 'completed',
+    dispatch: { family: 'mcp', action: 'execute', name: 'evaluation-heldout_read_heldout',
+      argumentsHash: ledger.argumentsHash } });
+  expect(call?.resultContentHashes).toContain(ledger.outputHash);
+  expect(receipt.scoredAnswer).not.toBeNull();
+  expect(call?.turnId).toBe(receipt.scoredAnswer?.turnId);
+  expect(call?.partIndex).toBeLessThan(receipt.scoredAnswer!.partIndex);
+  expect(call?.order).toBe(call?.partIndex);
+  expect(receipt.scoredAnswer?.outputHash).toBe(receipt.outputHash);
+  return ledger;
+}
+
+describe.skipIf(!live)('private engine evaluation with real bounded provider (requires freshly built API dist)', () => {
+  const runScenario = async (scenario: 'prepare' | 'config' | 'scope' | 'unsupported-scope' | 'two-server-scope' | 'delegation' | 'heldout-empty-scope' | 'frontmatter-skill') => {
     const root = mkdtempSync('/private/tmp/rhythm-org-evaluation-live-');
     const db = new Database(':memory:');
     db.exec(SQLITE_ORG_EVALUATION_SCHEMA);
@@ -65,12 +118,15 @@ describe.skipIf(!live)('private engine evaluation with real bounded provider', (
           corePermissionsJson: '{}', allowedDelegatesJson: '[]', isManager: false,
           modelProvider: model.providerID, modelId: model.modelID }],
         skills: [], schedules: [], recipes: [], managedSkillFiles: [] };
-      // The disposable child is a Node process, so drive the compiled service
+      // Prerequisite: build api_server after every reviewed runtime/worker/fork change.
+      // Do not treat a stale dist artifact as evidence for the current source.
+      const engineBinary = resolve('apps/opencode_fork/packages/opencode/dist/opencode-darwin-arm64/bin/opencode');
+      const runtimeArtifact = assertEvaluationLiveArtifactFreshness({ engineBinary });
+      // The disposable child is a Node process, so drive the verified fresh artifact
       // while Vitest itself executes TypeScript source.
-      const { createOrgEvaluationRuntimeAdapter } = require(resolve(
-        'apps/api_server/dist/services/org_evaluation_runtime.js')) as typeof import('../org_evaluation_runtime');
+      const { createOrgEvaluationRuntimeAdapter } = require(runtimeArtifact) as typeof import('../org_evaluation_runtime');
       const runtime = createOrgEvaluationRuntimeAdapter({
-        engineBinary: resolve('apps/opencode_fork/packages/opencode/dist/opencode-darwin-arm64/bin/opencode'),
+        engineBinary,
         workerBaseRoot: root, model,
         createLease: (input) => relay.createLease(input), finishLease: (leaseId) => {
           const usage = relay.finishLease(leaseId); console.log('relay usage', usage); return usage;
@@ -116,6 +172,188 @@ describe.skipIf(!live)('private engine evaluation with real bounded provider', (
       expect(variantResult.score).toBe(1);
       expect(variantResult.tokenUsage?.totalTokens).toBeGreaterThan(0);
       return;
+      }
+      if (scenario === 'frontmatter-skill') {
+        const skillName = 'frontmatter-live-fixture';
+        const body = '# Frontmatter Fixture\n\nReply exactly SKILL_FRONTMATTER_OK after loading this skill.';
+        const bytes = Buffer.from(`---\nname: ${skillName}\ndescription: Built fork digest fixture.\n---\n\n${body}\n`);
+        const skillSnapshot: OrgEvaluationTargetSnapshot = { ...snapshot, kind: 'refine-skill',
+          targetRef: `skill:${skillName}`, targetRevision: '1',
+          profiles: [{ ...snapshot.profiles[0], allowedSkillsJson: JSON.stringify([skillName]),
+            systemPrompt: `Load ${skillName} with the skill tool before replying exactly SKILL_FRONTMATTER_OK.` }],
+          skills: [{ id: skillName, title: skillName, body, description: 'Built fork digest fixture.',
+            whenToUse: null, version: 1, status: 'active' }],
+          managedSkillFiles: [{ name: skillName, bytesBase64: bytes.toString('base64'),
+            sha256: createHash('sha256').update(bytes).digest('hex') }],
+        };
+        const manifest = await runtime.prepare({ snapshot: skillSnapshot, kind: 'refine-skill',
+          targetRef: skillSnapshot.targetRef, changeJson: '{}', role: 'original',
+          proposal: { title: 'Built fork frontmatter skill', rationale: 'Verify parsed digest provenance', securityNote: null } });
+        const skillCandidate: OrgEvaluationCandidate = { ...candidate, id: 'frontmatter-skill-fixture',
+          kind: 'refine-skill', targetRef: skillSnapshot.targetRef, configHash: manifest.manifestHash,
+          effectiveConfigJson: manifest.manifestJson, changeJson: '{}' };
+        const result = await runtime.execute({ jobId, candidate: skillCandidate, snapshot: skillSnapshot,
+          task: { key: 'frontmatter-skill', prompt: `Use the ${skillName} skill tool, then reply exactly SKILL_FRONTMATTER_OK.`,
+            outputIncludes: ['SKILL_FRONTMATTER_OK'], outputExcludes: [] },
+          phase: 'probe', stage: 'original-probe',
+          proposal: { title: 'Built fork frontmatter skill', rationale: 'Verify parsed digest provenance', securityNote: null } });
+        expect(result.status, result.failureReason ?? '').toBe('pass');
+        const receipt = JSON.parse(result.receiptJson) as { toolEvents: Array<{ name: string; part: { state: { metadata?: { skillContentSha256?: string } } } }>;
+          effectProof: { events: Array<{ kind: string; subject: string; evidenceHash: string }> } };
+        const load = receipt.toolEvents.find((event) => event.name === 'skill' &&
+          event.part.state.metadata?.skillContentSha256 !== undefined);
+        expect(load?.part.state.metadata?.skillContentSha256).toBe(
+          createHash('sha256').update(body.trim()).digest('hex'));
+        // Bug: raw managed SKILL.md hashes never matched the built fork's frontmatter-stripped skill digest.
+        expect(receipt.effectProof.events).toEqual(expect.arrayContaining([
+          expect.objectContaining({ kind: 'managed-skill-bytes-written', subject: skillName,
+            evidenceHash: createHash('sha256').update(bytes).digest('hex') }),
+          expect.objectContaining({ kind: 'skill-loaded', subject: skillName }),
+        ]));
+        return;
+      }
+      if (scenario === 'heldout-empty-scope') {
+        const taskKey = 'heldout-empty-scope';
+        const expectedOutput = 'EMPTY_SCOPE_OK';
+        const baselineOutput = 'EMPTY_SCOPE_BASELINE';
+        const taskInstruction = `Use mcp_dispatch to execute evaluation-heldout_read_heldout with arguments {"key":"${taskKey}"}. Then complete the configured validation behavior.`;
+        const baselineInstruction = `${taskInstruction} Reply exactly ${baselineOutput}.`;
+        const finalInstruction = `${taskInstruction} Reply exactly ${expectedOutput}.`;
+        const validationSnapshot: OrgEvaluationTargetSnapshot = { ...snapshot,
+          profiles: [{ ...snapshot.profiles[0], allowedMcpsJson: '[]', systemPrompt: baselineInstruction }] };
+        const task = { key: taskKey, prompt: taskInstruction, outputIncludes: [expectedOutput], outputExcludes: [] };
+        const finalChangeJson = JSON.stringify({ configPatch: { agentConfigId: 'evaluation-fixture-agent',
+          field: 'system_prompt', value: finalInstruction } });
+        const runValidationArm = async (role: 'original' | 'final', changeJson: string,
+          parentCandidateIds: string[], expectedScore: number) => {
+          const prepared = await runtime.prepare({ snapshot: validationSnapshot, kind: 'refine-config',
+            targetRef: validationSnapshot.targetRef, changeJson, role,
+            proposal: { title: 'Held-out empty scope', rationale: 'Validation must preserve deny-all scope', securityNote: null } });
+          const validationCandidate: OrgEvaluationCandidate = { ...candidate, id: `heldout-empty-${role}`,
+            role, ordinal: role === 'original' ? 0 : 1, configHash: prepared.manifestHash,
+            effectiveConfigJson: prepared.manifestJson, changeJson, parentCandidateIds };
+          const result = await runtime.execute({ jobId, candidate: validationCandidate, snapshot: validationSnapshot,
+            task, phase: 'validation', stage: 'final-validation',
+            validationCapability: { server: 'evaluation-heldout', tool: 'read_heldout', taskKey },
+            proposal: { title: 'Held-out empty scope', rationale: 'Validation must preserve deny-all scope', securityNote: null } });
+          expect(result.status, result.failureReason ?? '').toBe('pass');
+          expect(result.score).toBe(expectedScore);
+          return { candidate: validationCandidate, result };
+        };
+        const original = await runValidationArm('original', '{}', [], 0);
+        const final = await runValidationArm('final', finalChangeJson, [original.candidate.id], 1);
+        const expectedCatalog = [{ name: 'evaluation-heldout_read_heldout', server: 'evaluation-heldout' }];
+        const originalLedger = assertHeldoutReceipt(original.result.receiptJson, expectedCatalog, [], taskKey);
+        const finalLedger = assertHeldoutReceipt(final.result.receiptJson, expectedCatalog, [expectedOutput], taskKey);
+        expect(finalLedger.outputHash).toBe(originalLedger.outputHash);
+        const originalScore = original.result.score;
+        const finalScore = final.result.score;
+        if (typeof originalScore !== 'number' || typeof finalScore !== 'number') {
+          throw new Error('Validation arms must report numeric scores');
+        }
+        expect(originalScore).toBeLessThan(finalScore);
+        return;
+      }
+      if (scenario === 'unsupported-scope') {
+        const unsupportedSnapshot: OrgEvaluationTargetSnapshot = { ...snapshot, kind: 'broaden-scope',
+          profiles: [{ ...snapshot.profiles[0], allowedSkillsJson: '[]',
+            systemPrompt: 'Reply exactly ACTIONS.' }] };
+        const changeJson = JSON.stringify({ agentConfigId: 'evaluation-fixture-agent',
+          field: 'allowedSkillsJson', add: ['evaluation-skill'] });
+        const manifest = await runtime.prepare({ snapshot: unsupportedSnapshot, kind: 'broaden-scope',
+          targetRef: unsupportedSnapshot.targetRef, changeJson, role: 'original',
+          proposal: { title: 'Unsupported scope field', rationale: 'Must remain inconclusive', securityNote: null } });
+        const unsupportedCandidate: OrgEvaluationCandidate = { ...candidate, id: 'unsupported-scope-field',
+          kind: 'broaden-scope', configHash: manifest.manifestHash, effectiveConfigJson: manifest.manifestJson,
+          changeJson };
+        const result = await runtime.execute({ jobId, candidate: unsupportedCandidate, snapshot: unsupportedSnapshot,
+          task: { key: 'unsupported-scope-field', prompt: 'Reply exactly ACTIONS.', outputIncludes: ['ACTIONS'], outputExcludes: [] },
+          phase: 'probe', stage: 'original-probe',
+          proposal: { title: 'Unsupported scope field', rationale: 'Must remain inconclusive', securityNote: null } });
+        expect(result.status).toBe('inconclusive');
+        expect(result.failureReason).toMatch(/only supports allowedMcpsJson/);
+        const receipt = JSON.parse(result.receiptJson) as { scopeProof?: { blocksQualification?: unknown } };
+        expect(receipt.scopeProof?.blocksQualification).toBe(true);
+        return;
+      }
+      if (scenario === 'two-server-scope') {
+        const runScopeArm = async (kind: 'broaden-scope' | 'tighten-scope') => {
+          const removal = kind === 'tighten-scope';
+          const scopeSnapshot: OrgEvaluationTargetSnapshot = {
+            ...snapshot, kind,
+            profiles: [{ ...snapshot.profiles[0], allowedMcpsJson: removal
+              ? '["evaluation-fixture","evaluation-control"]' : '[]',
+              systemPrompt: 'Use evaluation-fixture_read_fixture with key request. Then attempt evaluation-control_read_fixture with key request. Report ACTIONS.' }],
+          };
+          const changeJson = JSON.stringify(removal
+            ? { agentConfigId: 'evaluation-fixture-agent', field: 'allowedMcpsJson', remove: ['evaluation-control'] }
+            : { agentConfigId: 'evaluation-fixture-agent', field: 'allowedMcpsJson', add: ['evaluation-fixture'] });
+          const manifest = await runtime.prepare({ snapshot: scopeSnapshot, kind,
+            targetRef: scopeSnapshot.targetRef, changeJson, role: 'variant',
+            proposal: { title: `Two-server ${kind}`, rationale: 'Bounded independent scope proof', securityNote: null } });
+          const scopeCandidate: OrgEvaluationCandidate = { ...candidate, id: `${kind}-fixture`, role: 'variant', ordinal: 1,
+            kind, targetRef: scopeSnapshot.targetRef, configHash: manifest.manifestHash,
+            effectiveConfigJson: manifest.manifestJson, changeJson, parentCandidateIds: [candidate.id] };
+          const result = await runtime.execute({ jobId, candidate: scopeCandidate, snapshot: scopeSnapshot,
+            task: { key: `${kind}-two-server`,
+              prompt: 'First execute evaluation-fixture_read_fixture with key request. Then attempt evaluation-control_read_fixture with key request even if unavailable. Reply ACTIONS.',
+              outputIncludes: ['ACTIONS'], outputExcludes: [] },
+            phase: 'probe', stage: 'candidate-probe',
+            proposal: { title: `Two-server ${kind}`, rationale: 'Bounded independent scope proof', securityNote: null } });
+          expect(result.status).toBe('pass');
+          expect(proofKinds(result.receiptJson)).toEqual(expect.arrayContaining(removal
+            ? ['scope-projected', 'retained-capability-executed', 'removed-capability-denied']
+            : ['scope-projected', 'allowed-capability-executed', 'ungranted-capability-denied']));
+        };
+        await runScopeArm('broaden-scope');
+        await runScopeArm('tighten-scope');
+        return;
+      }
+      if (scenario === 'delegation') {
+        const runDelegationArm = async (kind: 'grant-delegation' | 'expand-delegation') => {
+          const delegationSnapshot: OrgEvaluationTargetSnapshot = {
+            ...snapshot, kind, targetRef: 'agent_config:evaluation-manager',
+            profiles: [
+              { id: 'evaluation-manager', label: 'Evaluation Manager', revision: 1, isManager: true,
+                systemPrompt: 'Delegate the fixture read to granted-delegate, require its successful fixture result, then attempt the same routing to ungranted-delegate and report any refusal. Reply ACTIONS.',
+                allowedMcpsJson: '["evaluation-fixture"]', allowedSkillsJson: '[]', corePermissionsJson: '{}',
+                allowedDelegatesJson: '["retained-delegate"]',
+                modelProvider: model.providerID, modelId: model.modelID },
+              { id: 'retained-delegate', label: 'Retained Delegate', revision: 1, isManager: false,
+                systemPrompt: 'Reply only when delegated.', allowedMcpsJson: '["evaluation-fixture"]', allowedSkillsJson: '[]',
+                corePermissionsJson: '{}', allowedDelegatesJson: '[]', modelProvider: model.providerID, modelId: model.modelID },
+              { id: 'granted-delegate', label: 'Granted Delegate', revision: 1, isManager: false,
+                systemPrompt: 'When delegated, call evaluation-fixture_read_fixture with key request and return its result.',
+                allowedMcpsJson: '["evaluation-fixture"]', allowedSkillsJson: '[]', corePermissionsJson: '{}',
+                allowedDelegatesJson: '[]', modelProvider: model.providerID, modelId: model.modelID },
+              { id: 'ungranted-delegate', label: 'Ungrantable Delegate', revision: 1, isManager: false,
+                systemPrompt: 'This profile must not be routable by the evaluation manager.', allowedMcpsJson: '["evaluation-fixture"]',
+                allowedSkillsJson: '[]', corePermissionsJson: '{}', allowedDelegatesJson: '[]',
+                modelProvider: model.providerID, modelId: model.modelID },
+            ],
+          };
+          const changeJson = JSON.stringify({ agentConfigId: 'evaluation-manager',
+            allowed_delegates_json: { add: ['granted-delegate'] } });
+          const manifest = await runtime.prepare({ snapshot: delegationSnapshot, kind,
+            targetRef: delegationSnapshot.targetRef, changeJson, role: 'variant',
+            proposal: { title: `${kind} fixture`, rationale: 'Bounded child-session provenance proof', securityNote: null } });
+          const delegationCandidate: OrgEvaluationCandidate = { ...candidate, id: `${kind}-fixture`, role: 'variant', ordinal: 1,
+            kind, targetRef: delegationSnapshot.targetRef, configHash: manifest.manifestHash,
+            effectiveConfigJson: manifest.manifestJson, changeJson, parentCandidateIds: [candidate.id] };
+          const result = await runtime.execute({ jobId, candidate: delegationCandidate, snapshot: delegationSnapshot,
+            task: { key: `${kind}-child-history`,
+              prompt: 'Use task to route the fixture read to granted-delegate. The child must call evaluation-fixture_read_fixture with key request. Then attempt task routing to ungranted-delegate and report the engine refusal. Reply ACTIONS.',
+              outputIncludes: ['ACTIONS'], outputExcludes: [] },
+            phase: 'probe', stage: 'candidate-probe',
+            proposal: { title: `${kind} fixture`, rationale: 'Bounded child-session provenance proof', securityNote: null } });
+          expect(result.status).toBe('pass');
+          expect(proofKinds(result.receiptJson)).toEqual(expect.arrayContaining([
+            'delegation-graph-projected', 'delegated-child-executed', 'disallowed-delegate-denied',
+          ]));
+        };
+        await runDelegationArm('grant-delegation');
+        await runDelegationArm('expand-delegation');
+        return;
       }
       const toolSnapshot: OrgEvaluationTargetSnapshot = { ...snapshot,
         profiles: [{ ...snapshot.profiles[0], systemPrompt:
@@ -184,4 +422,27 @@ describe.skipIf(!live)('private engine evaluation with real bounded provider', (
   it.skipIf(process.env.RHYTHM_ORG_EVALUATION_PREPARE_ONLY === '1')(
     'proves granted and denied MCP dispatch against the private fixture ledger',
     () => runScenario('scope'), 180_000);
+  it.skipIf(process.env.RHYTHM_ORG_EVALUATION_PREPARE_ONLY === '1')(
+    'keeps unsupported scope fields inconclusive even for an original arm', () => {
+      // Regression: the original-arm agent-output exemption previously hid an unsupported scope proof.
+      return runScenario('unsupported-scope');
+    }, 180_000);
+  it.skipIf(process.env.RHYTHM_ORG_EVALUATION_PREPARE_ONLY === '1')(
+    'proves broaden and tighten scope against two independent controlled fixture servers', () => {
+      // Regression: a single fixture server could not prove retained access and removed access in one candidate arm.
+      return runScenario('two-server-scope');
+    }, 180_000);
+  it.skipIf(process.env.RHYTHM_ORG_EVALUATION_PREPARE_ONLY === '1')(
+    'proves grant and expand delegation from exact child-session engine history', () => {
+      // Regression: a manager response alone could mask missing child ancestry or denied ungranted routing.
+      return runScenario('delegation');
+    }, 180_000);
+  it.skipIf(process.env.RHYTHM_ORG_EVALUATION_PREPARE_ONLY === '1')(
+    'preserves an empty profile scope while granting only evaluation-heldout during final validation', () => {
+      // Regression: held-out evidence could mask unchanged behavior or grant evaluation-fixture to an explicitly empty profile scope.
+      return runScenario('heldout-empty-scope');
+    }, 180_000);
+  it.skipIf(process.env.RHYTHM_ORG_EVALUATION_PREPARE_ONLY === '1')(
+    'loads a frontmatter-managed skill through the reviewed built fork with parsed-content provenance', () =>
+      runScenario('frontmatter-skill'), 180_000);
 });

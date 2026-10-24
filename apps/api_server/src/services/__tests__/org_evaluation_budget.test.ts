@@ -310,6 +310,9 @@ describe('pre-review durable evaluation contract', () => {
 
   it('org-evaluation-c16: a partial final output cannot qualify even when it improves the original', async () => {
     const manifest = JSON.stringify({ profile: 'frozen' });
+    db.prepare('UPDATE org_evaluation_jobs SET input_json=? WHERE id=?').run(JSON.stringify({
+      candidateStrategy: 'alternatives-composition', probes: [{ key: 'same-task' }],
+    }), JOB_ID);
     const makeCandidate = async (id: string, role: 'original' | 'variant' | 'composition' | 'final',
       parents: string[] = [], parts: Array<{ sourceCandidateId: string; changePath: string;
         retained: boolean; reason: string; evidenceResultIds: string[] }> = []) => repo.addCandidateAsync({

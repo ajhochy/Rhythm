@@ -39,9 +39,11 @@
  * (#825/#828/#829) following the same pattern land without merge conflicts.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 
+import { AppError } from '../../errors/app_error';
 import type { AgentOrgProposal } from '../../models/agent_org_proposal';
 import {
   AgentOrgProposalsRepository,
@@ -52,7 +54,14 @@ import {
 } from '../../repositories/agent_configs_repository';
 import { alignMcpName } from '../mcp_name_alignment';
 import { extractReferencedSkillNames } from '../agent_skill_wiring';
+import {
+  isProjectionSettled,
+  projectAgentProfileAfterWrite,
+  type ProjectionOutcome,
+} from '../agent_profile_projection_service';
+import { loadQualificationFixtureAuthority } from '../qualification_fixture_authority';
 import { opencodeClient } from '../opencode_engine';
+import { scanContextContent } from '../../security/context_scanner';
 import { logger } from '../../utils/logger';
 import type {
   ProposalApplier,
@@ -386,6 +395,217 @@ async function validateCreateAgentChange(
  * unit-testable/callable, so it must not silently "succeed" on a bad payload
  * if invoked outside that wrapper.
  */
+interface CreatedRoleArtifact {
+  path: string;
+  content: string;
+  writeAttempted: boolean;
+  existedBeforeWrite: boolean;
+  previousContent: string | null;
+}
+
+interface CreatedProfileArtifact {
+  path: string;
+  /** The bytes before this apply attempt, if the file was already present. */
+  previousContent: string | null;
+  /** The observed bytes after this attempt, undefined when they could not be read. */
+  projectedContent: string | null | undefined;
+  projectionAttempted: boolean;
+}
+
+/** Mirrors opencode_agent_writer's private file resolution without bypassing its renderer. */
+function agentProfilePath(agentId: string): string {
+  const fixture = loadQualificationFixtureAuthority();
+  const agentsDir = fixture
+    ? path.join(fixture.fixtureRoot, 'opencode-config', 'agents')
+    : path.join(homedir(), '.config', 'opencode', 'agents');
+  return path.join(agentsDir, `${agentId}.md`);
+}
+
+function readArtifactContent(filePath: string): string | null {
+  return existsSync(filePath) ? readFileSync(filePath, 'utf8') : null;
+}
+
+function captureCreatedProfileArtifact(agentId: string): CreatedProfileArtifact {
+  const filePath = agentProfilePath(agentId);
+  return {
+    path: filePath,
+    previousContent: readArtifactContent(filePath),
+    projectedContent: undefined,
+    projectionAttempted: false,
+  };
+}
+
+function captureProjectedProfileContent(profileArtifact: CreatedProfileArtifact): void {
+  try {
+    profileArtifact.projectedContent = readArtifactContent(profileArtifact.path);
+  } catch (error) {
+    logger.warn(
+      `[NewAgentGenerator] could not inspect projected profile for '${profileArtifact.path}': ${String(error)}`,
+    );
+  }
+}
+
+/**
+ * The generic approval service claims `applied` only after this applier
+ * returns. A projection failure must therefore make a durable non-applied
+ * record before it throws, otherwise an approval retry can look like a clean
+ * success despite an engine that never received the new profile.
+ */
+async function throwCreateAgentReconciliationRequired(
+  proposal: AgentOrgProposal,
+  reason: string,
+): Promise<never> {
+  const proposalsRepo = new AgentOrgProposalsRepository();
+  let durable = false;
+  try {
+    let current = await proposalsRepo.findByIdAsync(proposal.id);
+    // `reconciliation-required` is deliberately not reachable directly from
+    // `proposed`; take the same durable human-claim edge first, then fence the
+    // unresolved operation on that exact revision.
+    if (current?.status === 'proposed') {
+      current = await proposalsRepo.updateStatusAtRevisionAsync(
+        current.id,
+        current.revision,
+        'approved',
+      );
+    }
+    // Failed retries cannot be claimed as approved by the lifecycle table, so
+    // use their allowed applied edge solely to reach the durable quarantine.
+    if (current?.status === 'failed') {
+      current = await proposalsRepo.updateStatusAtRevisionAsync(
+        current.id,
+        current.revision,
+        'applied',
+        { reconciliationReason: `pending reconciliation after indeterminate create-agent retry: ${reason}` },
+      );
+    }
+    for (let attempt = 0; attempt < 3 && current && !durable; attempt += 1) {
+      if (current.status === 'reconciliation-required') {
+        durable = true;
+        break;
+      }
+      if (current.status !== 'approved' && current.status !== 'applied') break;
+      durable = (await proposalsRepo.markReconciliationRequiredAsync({
+        proposalId: current.id,
+        expectedStatus: current.status,
+        expectedRevision: current.revision,
+        reason,
+      })) !== null;
+      if (!durable) current = await proposalsRepo.findByIdAsync(proposal.id);
+    }
+  } catch (error) {
+    logger.warn(
+      `[NewAgentGenerator] could not record projection reconciliation for ${proposal.id}: ${String(error)}`,
+    );
+  }
+
+  throw AppError.reconciliationRequired(
+    `create-agent proposal ${proposal.id}: ${reason}; ` +
+      (durable
+        ? "the proposal is recorded as 'reconciliation-required'"
+        : 'the reconciliation record could NOT be persisted'),
+  );
+}
+
+async function rollbackCreatedAgentArtifacts(
+  configsRepo: AgentConfigsRepository,
+  agentId: string,
+  roleArtifact: CreatedRoleArtifact,
+  profileArtifact?: CreatedProfileArtifact,
+): Promise<{ complete: boolean; reason: string }> {
+  let rowCleared = false;
+  try {
+    configsRepo.remove(agentId);
+    rowCleared = configsRepo.getById(agentId) === null;
+  } catch (error) {
+    logger.warn(
+      `[NewAgentGenerator] could not roll back created agent '${agentId}': ${String(error)}`,
+    );
+  }
+
+  let roleCleared = !roleArtifact.writeAttempted;
+  try {
+    if (roleArtifact.writeAttempted) {
+      const currentContent = existsSync(roleArtifact.path)
+        ? readFileSync(roleArtifact.path, 'utf8')
+        : null;
+      if (roleArtifact.existedBeforeWrite) {
+        if (currentContent === roleArtifact.previousContent) {
+          roleCleared = true;
+        } else if (currentContent === roleArtifact.content && roleArtifact.previousContent !== null) {
+          writeFileSync(roleArtifact.path, roleArtifact.previousContent, 'utf8');
+          roleCleared = readFileSync(roleArtifact.path, 'utf8') === roleArtifact.previousContent;
+        }
+      } else if (currentContent === null) {
+        roleCleared = true;
+      } else if (currentContent === roleArtifact.content) {
+        rmSync(roleArtifact.path, { force: true });
+        roleCleared = !existsSync(roleArtifact.path);
+      }
+    }
+  } catch (error) {
+    logger.warn(
+      `[NewAgentGenerator] could not roll back role file for '${agentId}': ${String(error)}`,
+    );
+  }
+
+  let profileCleared = !profileArtifact?.projectionAttempted;
+  let engineReloaded = !profileArtifact?.projectionAttempted;
+  try {
+    if (profileArtifact?.projectionAttempted) {
+      const currentContent = readArtifactContent(profileArtifact.path);
+      if (profileArtifact.previousContent !== null) {
+        if (currentContent === profileArtifact.previousContent) {
+          profileCleared = true;
+        } else if (
+          currentContent === profileArtifact.projectedContent &&
+          profileArtifact.projectedContent !== undefined
+        ) {
+          writeFileSync(profileArtifact.path, profileArtifact.previousContent, 'utf8');
+          profileCleared = readArtifactContent(profileArtifact.path) === profileArtifact.previousContent;
+        }
+      } else if (currentContent === null) {
+        profileCleared = true;
+      } else if (
+        currentContent === profileArtifact.projectedContent &&
+        profileArtifact.projectedContent !== undefined
+      ) {
+        rmSync(profileArtifact.path, { force: true });
+        profileCleared = !existsSync(profileArtifact.path);
+      }
+
+      if (profileCleared) {
+        engineReloaded = await opencodeClient.reloadConfig(process.cwd());
+      }
+    }
+  } catch (error) {
+    logger.warn(
+      `[NewAgentGenerator] could not roll back profile file for '${agentId}': ${String(error)}`,
+    );
+  }
+
+  const incomplete = [
+    rowCleared ? null : 'agent_configs row',
+    roleCleared ? null : 'role file',
+    profileCleared ? null : 'agent profile file',
+    engineReloaded ? null : 'engine config reload',
+  ].filter((value): value is string => value !== null);
+  return {
+    complete: incomplete.length === 0,
+    reason: incomplete.length === 0
+      ? profileArtifact?.projectionAttempted
+        ? 'created database row, role file, and agent profile were rolled back and engine config reloaded'
+        : 'created database row and role file were rolled back'
+      : `created artifacts could not be safely rolled back: ${incomplete.join(', ')}`,
+  };
+}
+
+function projectionDescription(outcome: ProjectionOutcome): string {
+  return outcome.kind === 'stale'
+    ? `stale (requested ${outcome.requestedRevision}, current ${outcome.currentRevision})`
+    : outcome.kind;
+}
+
 async function applyCreateAgentChange(proposal: AgentOrgProposal): Promise<{ measurable: boolean }> {
   const validation = await validateCreateAgentChange(proposal);
   if (!validation.valid) {
@@ -405,7 +625,15 @@ async function applyCreateAgentChange(proposal: AgentOrgProposal): Promise<{ mea
         (candidate) => configsRepo.getById(candidate) !== null,
       )
     : change.agentSlug;
-  configsRepo.insert({
+  const preflight = scanContextContent(change.systemPrompt, `agent profile "${agentId}"`);
+  if (preflight.blocked) {
+    await throwCreateAgentReconciliationRequired(
+      proposal,
+      'profile projection preflight blocked the new agent prompt before any artifacts were created',
+    );
+  }
+
+  const created = configsRepo.insert({
     id: agentId,
     label: change.label,
     icon: 'sparkles',
@@ -419,10 +647,62 @@ async function applyCreateAgentChange(proposal: AgentOrgProposal): Promise<{ mea
   });
 
   const dir = mcpRolesDir();
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   const rolePath = roleFilePath(agentId);
   const roleContent = buildRoleFileContent(agentId, mcpNames);
-  writeFileSync(rolePath, `${JSON.stringify(roleContent, null, 2)}\n`, 'utf8');
+  const roleArtifact: CreatedRoleArtifact = {
+    path: rolePath,
+    content: `${JSON.stringify(roleContent, null, 2)}\n`,
+    writeAttempted: false,
+    existedBeforeWrite: false,
+    previousContent: null,
+  };
+  try {
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    roleArtifact.existedBeforeWrite = existsSync(rolePath);
+    if (roleArtifact.existedBeforeWrite) {
+      roleArtifact.previousContent = readFileSync(rolePath, 'utf8');
+    }
+    roleArtifact.writeAttempted = true;
+    writeFileSync(rolePath, roleArtifact.content, 'utf8');
+  } catch (error) {
+    const rollback = await rollbackCreatedAgentArtifacts(configsRepo, agentId, roleArtifact);
+    await throwCreateAgentReconciliationRequired(
+      proposal,
+      `role-file materialization failed (${String(error)}); ${rollback.reason}`,
+    );
+  }
+
+  let profileArtifact: CreatedProfileArtifact | undefined;
+  let projection: ProjectionOutcome | undefined;
+  try {
+    profileArtifact = captureCreatedProfileArtifact(agentId);
+    profileArtifact.projectionAttempted = true;
+    projection = projectAgentProfileAfterWrite(created, 'config-create');
+    captureProjectedProfileContent(profileArtifact);
+  } catch (error) {
+    if (profileArtifact) captureProjectedProfileContent(profileArtifact);
+    const rollback = await rollbackCreatedAgentArtifacts(configsRepo, agentId, roleArtifact, profileArtifact);
+    return await throwCreateAgentReconciliationRequired(
+      proposal,
+      `profile projection failed (${String(error)}); ${rollback.reason}`,
+    );
+  }
+
+  if (!profileArtifact || !projection) {
+    const rollback = await rollbackCreatedAgentArtifacts(configsRepo, agentId, roleArtifact, profileArtifact);
+    return await throwCreateAgentReconciliationRequired(
+      proposal,
+      `profile projection did not produce a verifiable outcome; ${rollback.reason}`,
+    );
+  }
+
+  if (!isProjectionSettled(projection)) {
+    const rollback = await rollbackCreatedAgentArtifacts(configsRepo, agentId, roleArtifact, profileArtifact);
+    return await throwCreateAgentReconciliationRequired(
+      proposal,
+      `profile projection ${projectionDescription(projection)}; ${rollback.reason}`,
+    );
+  }
 
   logger.info(
     `[NewAgentGenerator] applied create-agent proposal ${proposal.id}: created agent_configs "${agentId}" + role file`,

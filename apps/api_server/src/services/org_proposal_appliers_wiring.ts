@@ -65,6 +65,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import cron from 'node-cron';
 import { logger } from '../utils/logger';
 import { AppError } from '../errors/app_error';
 import {
@@ -101,7 +102,7 @@ import {
 } from './generators/external_discovery_search';
 import { scanContextContent } from '../security/context_scanner';
 import { stripFrontmatterBlock } from './skill_frontmatter';
-import { AgentScheduledTasksRepository } from '../repositories/agent_scheduled_tasks_repository';
+import { AgentScheduledTasksRepository, type AgentScheduledTask } from '../repositories/agent_scheduled_tasks_repository';
 import { projectAgentProfileAfterWrite } from './agent_profile_projection_service';
 import {
   readAgentConfigField,
@@ -142,6 +143,7 @@ import type { ProposalValidationResult } from './org_proposal_apply_service';
 import { resolveKnownMcpServerName } from './mcp_scope_name';
 import { AgentOrgExperimentsRepository } from '../repositories/agent_org_experiments_repository';
 import { validateSystemPromptV1Spec } from '../models/experiment_treatment_adapter';
+import { computeNextRun } from './schedule_next_run';
 
 /** Minimal registry shape every generator's `register*Applier` needs. */
 export interface AppliersRegistry {
@@ -344,8 +346,8 @@ export function buildRealExternalAdoptionDeps(): ExternalAdoptionApplyDeps {
 }
 
 /**
- * Structural (shape-only) re-validation for `grant-delegation` /
- * `expand-delegation`, registered here because `delegation_generator.ts`
+ * Re-validation for `grant-delegation` / `expand-delegation`, registered
+ * here because `delegation_generator.ts`
  * (#825) intentionally re-validates FULL eligibility (target exists,
  * enabled, `isAgent`, not the manager itself, depth cap) INSIDE its own
  * registered applier rather than exporting a separate validator function —
@@ -353,14 +355,44 @@ export function buildRealExternalAdoptionDeps(): ExternalAdoptionApplyDeps {
  * fails closed on any kind with NO registered validator at all, so without
  * this shape check `grant-delegation`/`expand-delegation` proposals could
  * never reach the applier through the shared `applyProposal` entry point.
- * This validator only confirms the payload has the shape
+ * This validator confirms the payload has the shape
  * `{ agentConfigId: string, allowed_delegates_json: { add: string[] } }` the
- * generator's own `parseChangePayload` expects — the FULL eligibility
- * re-check still happens inside the applier itself immediately afterward
- * (defense-in-depth, not a duplicate source of truth for the eligibility
- * rule).
+ * generator's own `parseChangePayload` expects and, on the wired production
+ * path, rejects an expansion whose additions are already all permitted. The
+ * FULL eligibility re-check still happens inside the applier itself
+ * immediately afterward.
  */
-export function validateDelegationChangeShape(proposal: AgentOrgProposal): ProposalValidationResult {
+function expandDelegationNoopReason(
+  proposal: AgentOrgProposal,
+  configsRepo: Pick<AgentConfigsRepository, 'getById'>,
+): string | null {
+  if (proposal.kind !== 'expand-delegation' || !proposal.changeJson) return null;
+  try {
+    const parsed: unknown = JSON.parse(proposal.changeJson);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const obj = parsed as Record<string, unknown>;
+    if (typeof obj.agentConfigId !== 'string') return null;
+    const add = (obj.allowed_delegates_json as Record<string, unknown> | undefined)?.add;
+    if (!Array.isArray(add) || add.length === 0 || add.some((value) => typeof value !== 'string')) {
+      return null;
+    }
+    const manager = configsRepo.getById(obj.agentConfigId);
+    if (!manager) return null;
+    const existing = manager.allowedDelegatesJson ? JSON.parse(manager.allowedDelegatesJson) : [];
+    if (!Array.isArray(existing) || existing.some((value) => typeof value !== 'string')) return null;
+    const permitted = new Set(existing);
+    return (add as string[]).every((delegateId) => permitted.has(delegateId))
+      ? 'expand-delegation adds no delegates that are not already permitted'
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function validateDelegationChangeShape(
+  proposal: AgentOrgProposal,
+  configsRepo?: Pick<AgentConfigsRepository, 'getById'>,
+): ProposalValidationResult {
   if (!proposal.changeJson) {
     return { valid: false, reason: 'delegation proposal change_json is missing' };
   }
@@ -401,6 +433,8 @@ export function validateDelegationChangeShape(proposal: AgentOrgProposal): Propo
         reason: 'delegation proposal change_json.allowed_delegates_json.add must be a non-empty string[]',
       };
     }
+    const noopReason = configsRepo ? expandDelegationNoopReason(proposal, configsRepo) : null;
+    if (noopReason) return { valid: false, reason: noopReason };
     return { valid: true };
   } catch {
     return { valid: false, reason: 'delegation proposal change_json is not valid JSON' };
@@ -1475,11 +1509,40 @@ function validateRefineTask(proposal: AgentOrgProposal): Promise<ProposalValidat
         'refine-task requires a machine-applyable taskPatch {scheduledTaskId, field, value}; a prose-only diagnosis cannot be auto-applied',
     };
   }
-  return new AgentScheduledTasksRepository().findByIdAsync(patch.scheduledTaskId).then((task) =>
-    task
-      ? { valid: true }
-      : { valid: false, reason: `refine-task target scheduled task '${patch.scheduledTaskId}' no longer exists` },
-  );
+  return new AgentScheduledTasksRepository().findByIdAsync(patch.scheduledTaskId).then((task) => {
+    if (!task) {
+      return { valid: false, reason: `refine-task target scheduled task '${patch.scheduledTaskId}' no longer exists` };
+    }
+    if (patch.field === 'scheduledTime' && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(patch.value)) {
+      return { valid: false, reason: 'refine-task scheduledTime must use HH:mm' };
+    }
+    if (patch.field === 'cronExpression' && !cron.validate(patch.value)) {
+      return { valid: false, reason: 'refine-task cronExpression must be a valid cron expression' };
+    }
+    const timing = timingUpdate(task, patch);
+    if (timing?.nextRunAt === null) {
+      return { valid: false, reason: 'refine-task timing change does not produce a future run' };
+    }
+    return { valid: true };
+  });
+}
+
+function timingUpdate(task: AgentScheduledTask, patch: TaskPatch): {
+  nextRunAt: string | null;
+  timingAppliedAt: string;
+} | null {
+  if (patch.field !== 'cronExpression' && patch.field !== 'scheduledTime') return null;
+  const appliedAt = new Date();
+  const nextRunAt = computeNextRun({
+    scheduleType: task.scheduleType,
+    scheduledTime: patch.field === 'scheduledTime' ? patch.value : task.scheduledTime,
+    scheduledDay: task.scheduledDay,
+    cronExpression: patch.field === 'cronExpression' ? patch.value : task.cronExpression,
+    runAt: task.runAt,
+    timezone: task.timezone,
+    after: appliedAt,
+  });
+  return { nextRunAt, timingAppliedAt: appliedAt.toISOString() };
 }
 
 const refineTaskApplier: ProposalApplier = async (proposal): Promise<ProposalApplyResult> => {
@@ -1491,10 +1554,16 @@ const refineTaskApplier: ProposalApplier = async (proposal): Promise<ProposalApp
   const evaluationSnapshot = assertOrgEvaluationApplyFenceSync(proposal);
 
   const priorValue = readScheduledTaskField(task, patch.field);
+  const timing = priorValue === patch.value ? null : timingUpdate(task, patch);
+  if (timing?.nextRunAt === null) {
+    throw AppError.badRequest('refine-task timing change does not produce a future run');
+  }
   const beforeSnapshotJson = JSON.stringify({
     scheduledTaskId: patch.scheduledTaskId,
     field: patch.field,
     priorValue,
+    expectedAppliedValue: patch.value,
+    ...(timing ? { timingAppliedAt: timing.timingAppliedAt } : {}),
   });
 
   if (evaluationSnapshot) {
@@ -1517,19 +1586,36 @@ const refineTaskApplier: ProposalApplier = async (proposal): Promise<ProposalApp
       prompt: 'prompt', description: 'description', cronExpression: 'cron_expression',
       scheduledTime: 'scheduled_time', agentConfigId: 'agent_config_id',
     }[patch.field];
-    const stamp = new Date().toISOString();
+    const stamp = timing?.timingAppliedAt ?? new Date().toISOString();
     const changed = env.dbClient === 'postgres'
-      ? (await getPostgresPool().query(
-        `UPDATE agent_scheduled_tasks SET ${column}=$1, updated_at=$2
-         WHERE id=$3 AND updated_at=$4::timestamptz AND ${column} IS NOT DISTINCT FROM $5 RETURNING id`,
-        [patch.value, stamp, patch.scheduledTaskId, evaluationSnapshot.targetRevision, priorValue],
-      )).rowCount
-      : getDb().prepare(`UPDATE agent_scheduled_tasks SET ${column}=?, updated_at=?
-          WHERE id=? AND updated_at=? AND ${column} IS ?`)
-        .run(patch.value, stamp, patch.scheduledTaskId, evaluationSnapshot.targetRevision, priorValue).changes;
+      ? timing
+        ? (await getPostgresPool().query(
+          `UPDATE agent_scheduled_tasks SET ${column}=$1, next_run_at=$2, updated_at=$3
+           WHERE id=$4 AND updated_at=$5::timestamptz AND ${column} IS NOT DISTINCT FROM $6 RETURNING id`,
+          [patch.value, timing.nextRunAt, stamp, patch.scheduledTaskId, evaluationSnapshot.targetRevision, priorValue],
+        )).rowCount
+        : (await getPostgresPool().query(
+          `UPDATE agent_scheduled_tasks SET ${column}=$1, updated_at=$2
+           WHERE id=$3 AND updated_at=$4::timestamptz AND ${column} IS NOT DISTINCT FROM $5 RETURNING id`,
+          [patch.value, stamp, patch.scheduledTaskId, evaluationSnapshot.targetRevision, priorValue],
+        )).rowCount
+      : timing
+        ? getDb().prepare(`UPDATE agent_scheduled_tasks SET ${column}=?, next_run_at=?, updated_at=?
+            WHERE id=? AND updated_at=? AND ${column} IS ?`)
+          .run(patch.value, timing.nextRunAt, stamp, patch.scheduledTaskId,
+            evaluationSnapshot.targetRevision, priorValue).changes
+        : getDb().prepare(`UPDATE agent_scheduled_tasks SET ${column}=?, updated_at=?
+            WHERE id=? AND updated_at=? AND ${column} IS ?`)
+          .run(patch.value, stamp, patch.scheduledTaskId, evaluationSnapshot.targetRevision, priorValue).changes;
     if (changed !== 1) throw AppError.conflict('Evaluated scheduled task changed before the fenced write');
   } else {
-    await tasksRepo.updateAsync(patch.scheduledTaskId, scheduledTaskFieldPatch(patch.field, patch.value));
+    const updated = await tasksRepo.updateIfScheduleUnchangedAsync(patch.scheduledTaskId, task, {
+      ...scheduledTaskFieldPatch(patch.field, patch.value),
+      ...(timing ? { nextRunAt: timing.nextRunAt } : {}),
+    });
+    if (!updated) {
+      throw AppError.conflict('refine-task target changed or was deleted before the fenced write');
+    }
   }
 
   const result: ProposalApplyResult = { measurable: true, beforeSnapshotJson };
@@ -1700,6 +1786,36 @@ export function registerAllProposalAppliers(registry: AppliersRegistry = {
 }): void {
   registerOrgEvaluationBodyAppliers(registry);
   const configsRepo = new AgentConfigsRepository();
+  let activeDelegationProposal: AgentOrgProposal | null = null;
+  const updateDelegationManager = configsRepo.update.bind(configsRepo);
+  const fencedDelegationConfigsRepo = new Proxy(configsRepo, {
+    get(target, property, receiver) {
+      if (property === 'update') {
+        return (...args: Parameters<AgentConfigsRepository['update']>) => {
+          const [id, patch, expectedRevision] = args;
+          const proposal = activeDelegationProposal;
+          if (!proposal) return updateDelegationManager(id, patch, expectedRevision);
+
+          const snapshot = assertOrgEvaluationApplyFenceSync(proposal);
+          if (!snapshot) return updateDelegationManager(id, patch, expectedRevision);
+          if (proposal.targetRef !== `agent_config:${id}`) {
+            throw AppError.conflict('Evaluated delegation manager does not match the frozen proposal target');
+          }
+          const frozenManager = snapshot.profiles.find((profile) => profile.id === id);
+          if (!frozenManager) {
+            throw AppError.conflict('Evaluated delegation manager is missing from the frozen profile snapshot');
+          }
+          const updated = updateDelegationManager(id, patch, frozenManager.revision);
+          if (!updated) {
+            throw AppError.conflict('Evaluated delegation manager changed immediately before the fenced write');
+          }
+          return updated;
+        };
+      }
+      const value = Reflect.get(target, property, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  }) as AgentConfigsRepository;
 
   try {
     registerNewAgentApplier(registry);
@@ -1708,13 +1824,40 @@ export function registerAllProposalAppliers(registry: AppliersRegistry = {
   }
 
   try {
-    registerDelegationApplier(registry, { configsRepo });
-    // See validateDelegationChangeShape's doc comment: the generator's own
-    // applier does the FULL eligibility re-check; this only satisfies
-    // applyProposal's fail-closed "a kind with no registered validator is
-    // refused" gate with a structural shape check.
+    registerDelegationApplier({
+      registerProposalApplier(kind, applier) {
+        registry.registerProposalApplier(
+          kind,
+          (proposal) => {
+            const priorProposal = activeDelegationProposal;
+            activeDelegationProposal = proposal;
+            try {
+              if (kind === 'expand-delegation') {
+                const noopReason = expandDelegationNoopReason(proposal, configsRepo);
+                if (noopReason) throw AppError.conflict(noopReason);
+              }
+              // The generator is synchronous; an async conversion must fail closed
+              // rather than separating the evaluated fence from its config write.
+              const result = applier(proposal);
+              if (result instanceof Promise) {
+                throw AppError.conflict('Delegation applier must remain synchronous for evaluated write fencing');
+              }
+              return result;
+            } finally {
+              activeDelegationProposal = priorProposal;
+            }
+          },
+        );
+      },
+    }, { configsRepo: fencedDelegationConfigsRepo });
+    // The generator's applier does the full eligibility re-check. These
+    // validators add fail-closed payload validation and reject no-op expands
+    // before the proposal can be claimed.
     registry.registerProposalValidator('grant-delegation', validateDelegationChangeShape);
-    registry.registerProposalValidator('expand-delegation', validateDelegationChangeShape);
+    registry.registerProposalValidator(
+      'expand-delegation',
+      (proposal) => validateDelegationChangeShape(proposal, configsRepo),
+    );
   } catch (err) {
     logger.warn(`[org-proposal-appliers-wiring] failed to register delegation applier (non-fatal): ${String(err)}`);
   }

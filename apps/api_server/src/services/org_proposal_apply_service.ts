@@ -32,12 +32,17 @@
  *     without touching this file's control flow.
  */
 
-import type { AgentOrgProposal, RevisionedAgentOrgProposal } from '../models/agent_org_proposal';
+import type {
+  AgentOrgProposal,
+  AgentOrgProposalInput,
+  RevisionedAgentOrgProposal,
+} from '../models/agent_org_proposal';
 import { AgentOrgProposalsRepository } from '../repositories/agent_org_proposals_repository';
 import { containsScopeBearingPayload, parseScopeMutation } from './scope_mutation_contract';
 import { parseStrictJson } from './strict_json';
 import { CONFIG_PATCH_FIELDS } from './org_diagnosis_types';
 import type { PostApplyTarget } from './post_apply_lifecycle';
+import { carryOrgEvaluationApplyFence } from './org_evaluation_apply_fence';
 import { validateToolInstallChange } from './tool_install_proposal_validator';
 import {
   evaluateToolInstallSafetyAsync,
@@ -47,6 +52,7 @@ import {
 import { applyApprovedScopeProposal } from './org_proposal_scope_lifecycle';
 import { approveVettedToolInstallProposalAsync } from './tool_install_proposal_lifecycle';
 import { logger } from '../utils/logger';
+import { AppError } from '../errors/app_error';
 
 export interface ProposalValidationResult {
   valid: boolean;
@@ -480,6 +486,87 @@ export type ApprovedProposalApplyOutcome =
   | { kind: 'conflict'; reason: string }
   | { kind: 'reconciliation-required'; reason: string; durable: boolean };
 
+/**
+ * An experiment may stamp outcome_status while a claimed non-scope applier is
+ * running. That write intentionally preserves status='approved' but advances
+ * revision, so terminal lifecycle writes must rebase on its fresh CAS token.
+ */
+async function completeClaimedProposalAtFreshRevisionAsync(
+  proposalsRepo: AgentOrgProposalsRepository,
+  claimedProposal: RevisionedAgentOrgProposal,
+  terminalStatus: 'applied' | 'failed',
+  patch?: Partial<AgentOrgProposalInput>,
+): Promise<RevisionedAgentOrgProposal | null> {
+  let current: RevisionedAgentOrgProposal | null = claimedProposal;
+  for (let attempt = 0; attempt < 2 && current?.status === 'approved'; attempt += 1) {
+    try {
+      const completed = await proposalsRepo.updateStatusAtRevisionAsync(
+        current.id,
+        current.revision,
+        terminalStatus,
+        patch,
+      );
+      if (completed) return completed;
+    } catch {
+      // An outcome-status write is not a competing lifecycle transition; reload its revision below.
+    }
+    current = await proposalsRepo.findByIdAsync(claimedProposal.id);
+  }
+  return null;
+}
+
+/**
+ * An unresolved target operation must never become retryable merely because
+ * outcome evidence advanced its revision while the applier was failing. This
+ * mirrors terminalization's rebase loop, but only permits the durable
+ * reconciliation-required edge. Failed create-agent retries have no approved
+ * claim, so bridge their allowed failed -> applied edge before fencing them.
+ */
+async function markUnresolvedProposalReconciliationRequiredAtFreshRevisionAsync(
+  proposalsRepo: AgentOrgProposalsRepository,
+  claimedProposal: RevisionedAgentOrgProposal,
+  reason: string,
+): Promise<RevisionedAgentOrgProposal | null> {
+  let current: RevisionedAgentOrgProposal | null = claimedProposal.status === 'failed'
+    ? await proposalsRepo.findByIdAsync(claimedProposal.id)
+    : claimedProposal;
+  for (let attempt = 0; attempt < 3 && current; attempt += 1) {
+    if (current.status === 'reconciliation-required') return current;
+    if (current.status === 'failed') {
+      try {
+        const fenced = await proposalsRepo.updateStatusAtRevisionAsync(
+          current.id,
+          current.revision,
+          'applied',
+          { reconciliationReason: `pending reconciliation after indeterminate failed retry: ${reason}` },
+        );
+        if (fenced) {
+          current = fenced;
+          continue;
+        }
+      } catch {
+        // A concurrent evidence write may have advanced only the revision; reload below.
+      }
+      current = await proposalsRepo.findByIdAsync(claimedProposal.id);
+      continue;
+    }
+    if (current.status !== 'approved' && current.status !== 'applied') return null;
+    try {
+      const marked = await proposalsRepo.markReconciliationRequiredAsync({
+        proposalId: current.id,
+        expectedStatus: current.status,
+        expectedRevision: current.revision,
+        reason,
+      });
+      if (marked) return marked;
+    } catch {
+      // A concurrent outcome write is not a competing lifecycle transition; reload below.
+    }
+    current = await proposalsRepo.findByIdAsync(claimedProposal.id);
+  }
+  return current?.status === 'reconciliation-required' ? current : null;
+}
+
 export async function applyApprovedProposalAsync(input: {
   proposal: RevisionedAgentOrgProposal;
   decidedByUserId: number;
@@ -491,11 +578,11 @@ export async function applyApprovedProposalAsync(input: {
   requirePostApplyEnrollment?: boolean;
 }): Promise<ApprovedProposalApplyOutcome> {
   const proposalsRepo = input.proposalsRepo ?? new AgentOrgProposalsRepository();
-  const proposal = input.proposal;
+  const requestedProposal = input.proposal;
 
-  if (proposal.kind === 'tool-install') {
+  if (requestedProposal.kind === 'tool-install') {
     const applied = await approveVettedToolInstallProposalAsync(
-      proposal.id,
+      requestedProposal.id,
       input.decidedByUserId,
       input.explicitHumanConfirmation === true,
     );
@@ -506,7 +593,7 @@ export async function applyApprovedProposalAsync(input: {
         (await import('./post_apply_lifecycle')).finalizePostApplyLifecycleAsync;
       const enrolled = await finalizePostApplyLifecycleAsync(applied, target);
       if (enrolled) {
-        return { kind: 'applied', proposal: (await proposalsRepo.findByIdAsync(proposal.id)) ?? applied };
+        return { kind: 'applied', proposal: (await proposalsRepo.findByIdAsync(requestedProposal.id)) ?? applied };
       }
       if (input.requirePostApplyEnrollment && target) {
         return { kind: 'enrollment-pending', proposal: applied };
@@ -514,13 +601,21 @@ export async function applyApprovedProposalAsync(input: {
       return { kind: 'applied', proposal: applied };
     } catch {
       logger.warn(
-        `[org-proposals] post-apply enrollment failed proposal=${proposal.id} outcome=committed-success-preserved`,
+        `[org-proposals] post-apply enrollment failed proposal=${requestedProposal.id} outcome=committed-success-preserved`,
       );
       return input.requirePostApplyEnrollment && target
         ? { kind: 'enrollment-pending', proposal: applied }
         : { kind: 'applied', proposal: applied };
     }
   }
+
+  // The controller's row is only a request token. Reload it before validation
+  // and claim a proposed non-scope row before its applier can touch a target.
+  // Otherwise /revise could retire that row while an already-started approval
+  // mutates the target and discovers the conflict only afterwards.
+  const proposal = await proposalsRepo.findByIdAsync(requestedProposal.id);
+  if (!proposal) return { kind: 'conflict', reason: 'proposal no longer exists' };
+  carryOrgEvaluationApplyFence(requestedProposal, proposal);
 
   if (proposal.status !== 'proposed' && proposal.status !== 'failed') {
     return { kind: 'conflict', reason: `proposal is '${proposal.status}', not re-approvable` };
@@ -531,16 +626,82 @@ export async function applyApprovedProposalAsync(input: {
   const validation = await validateProposalChange(proposal);
   if (!validation.valid) return { kind: 'conflict', reason: validation.reason ?? 'proposal failed re-validation' };
 
-  const applyResult = await applyProposal(proposal, {
-    explicitHumanConfirmation: input.explicitHumanConfirmation === true,
-  });
-  const exactChangeJson = applyResult.changeJson ?? proposal.changeJson;
+  // Scope appliers only prepare a pair; their lifecycle owns a stronger,
+  // target-paired claim below. Failed rows cannot enter `approved` under the
+  // state machine and cannot be revised, so retain their legacy retry path.
+  let claimedBeforeApply: RevisionedAgentOrgProposal | null = null;
+  if (proposal.status === 'proposed' && !SCOPE_PROPOSAL_KINDS.has(proposal.kind)) {
+    try {
+      claimedBeforeApply = await proposalsRepo.updateStatusAtRevisionAsync(
+        proposal.id,
+        proposal.revision,
+        'approved',
+        { decidedByUserId: input.decidedByUserId },
+      );
+    } catch {
+      return { kind: 'conflict', reason: 'proposal changed before approval could be claimed' };
+    }
+    if (!claimedBeforeApply) {
+      return { kind: 'conflict', reason: 'proposal changed before approval could be claimed' };
+    }
+    carryOrgEvaluationApplyFence(proposal, claimedBeforeApply);
+  }
+
+  const proposalToApply = claimedBeforeApply ?? proposal;
+  let applyResult: ProposalApplyResult;
+  try {
+    applyResult = await applyProposal(proposalToApply, {
+      explicitHumanConfirmation: input.explicitHumanConfirmation === true,
+    });
+  } catch (error) {
+    const unresolvedFailedCreateAgentRetry =
+      proposalToApply.kind === 'create-agent' && proposalToApply.status === 'failed';
+    if ((claimedBeforeApply || unresolvedFailedCreateAgentRetry) &&
+        error instanceof AppError && error.code === 'RECONCILIATION_REQUIRED') {
+      const unresolvedProposal = claimedBeforeApply ?? proposalToApply;
+      try {
+        const reconciled = await markUnresolvedProposalReconciliationRequiredAtFreshRevisionAsync(
+          proposalsRepo,
+          unresolvedProposal,
+          error.message,
+        );
+        if (!reconciled) {
+          logger.warn(`[org-proposals] could not durably mark unresolved proposal=${unresolvedProposal.id}`);
+        }
+      } catch (recoveryError) {
+        logger.warn(
+          `[org-proposals] failed to durably mark unresolved proposal=${unresolvedProposal.id}: ${String(recoveryError)}`,
+        );
+      }
+      throw error;
+    }
+    if (claimedBeforeApply) {
+      try {
+        const released = await completeClaimedProposalAtFreshRevisionAsync(
+          proposalsRepo,
+          claimedBeforeApply,
+          'failed',
+        );
+        if (!released) {
+          logger.warn(
+            `[org-proposals] could not release pre-apply claim proposal=${claimedBeforeApply.id} after a concurrent revision`,
+          );
+        }
+      } catch (recoveryError) {
+        logger.warn(
+          `[org-proposals] failed to release pre-apply claim proposal=${claimedBeforeApply.id}: ${String(recoveryError)}`,
+        );
+      }
+    }
+    throw error;
+  }
+  const exactChangeJson = applyResult.changeJson ?? proposalToApply.changeJson;
   if (applyResult.scopePair) {
     if (!exactChangeJson || !applyResult.beforeSnapshotJson) {
       return { kind: 'conflict', reason: 'scope lifecycle requires exact change and snapshot material' };
     }
     const outcome = await applyApprovedScopeProposal({
-      proposal,
+      proposal: proposalToApply,
       decidedByUserId: input.decidedByUserId,
       changeJson: exactChangeJson,
       beforeSnapshotJson: applyResult.beforeSnapshotJson,
@@ -562,18 +723,34 @@ export async function applyApprovedProposalAsync(input: {
       return { kind: 'applied', proposal: outcome.proposal };
     } catch {
       logger.warn(
-        `[org-proposals] post-apply enrollment failed proposal=${proposal.id} outcome=committed-success-preserved`,
+        `[org-proposals] post-apply enrollment failed proposal=${proposalToApply.id} outcome=committed-success-preserved`,
       );
       return { kind: 'enrollment-pending', proposal: outcome.proposal };
     }
   }
 
-  const applied = await proposalsRepo.claimAppliedWithSnapshotAsync(
-    proposal.id,
-    input.decidedByUserId,
-    applyResult.beforeSnapshotJson ?? null,
-    exactChangeJson,
-  );
+  let applied: RevisionedAgentOrgProposal | null;
+  try {
+    applied = claimedBeforeApply
+      ? await completeClaimedProposalAtFreshRevisionAsync(
+        proposalsRepo,
+        claimedBeforeApply,
+        'applied',
+        {
+          decidedByUserId: input.decidedByUserId,
+          beforeSnapshotJson: applyResult.beforeSnapshotJson ?? null,
+          changeJson: exactChangeJson,
+        },
+      )
+      : await proposalsRepo.claimAppliedWithSnapshotAsync(
+        proposalToApply.id,
+        input.decidedByUserId,
+        applyResult.beforeSnapshotJson ?? null,
+        exactChangeJson,
+      );
+  } catch {
+    return { kind: 'conflict', reason: 'proposal changed while completing approval' };
+  }
   if (!applied) return { kind: 'conflict', reason: 'proposal was already claimed by another approval' };
 
   try {
@@ -581,20 +758,20 @@ export async function applyApprovedProposalAsync(input: {
       (await import('./post_apply_lifecycle')).finalizePostApplyLifecycleAsync;
     const enrolled = await finalizePostApplyLifecycleAsync(applied, applyResult.postApplyTarget);
     if (enrolled) {
-      return { kind: 'applied', proposal: (await proposalsRepo.findByIdAsync(proposal.id)) ?? applied };
+      return { kind: 'applied', proposal: (await proposalsRepo.findByIdAsync(proposalToApply.id)) ?? applied };
     }
     if (input.requirePostApplyEnrollment && applyResult.postApplyTarget) {
       return { kind: 'enrollment-pending', proposal: applied };
     }
   } catch {
     logger.warn(
-      `[org-proposals] post-apply enrollment failed proposal=${proposal.id} outcome=committed-success-preserved`,
+      `[org-proposals] post-apply enrollment failed proposal=${proposalToApply.id} outcome=committed-success-preserved`,
     );
-    return { kind: 'enrollment-pending', proposal: (await proposalsRepo.findByIdAsync(proposal.id)) ?? applied };
+    return { kind: 'enrollment-pending', proposal: (await proposalsRepo.findByIdAsync(proposalToApply.id)) ?? applied };
   }
 
   if (!applyResult.measurable) return { kind: 'applied', proposal: applied };
-  const measuring = await proposalsRepo.updateStatusAsync(proposal.id, 'measuring');
+  const measuring = await proposalsRepo.updateStatusAsync(proposalToApply.id, 'measuring');
   if (measuring) {
     const measureProposal = input.measure ?? (await import('./org_proposal_measure')).measureProposal;
     void measureProposal(measuring).catch(() => undefined);

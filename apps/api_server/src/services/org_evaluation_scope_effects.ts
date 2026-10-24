@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { OrgEvaluationProposalKind, OrgEvaluationEffectProof } from '../models/org_evaluation';
 import type { OrgEvaluationTargetSnapshot } from './org_evaluation_fixture';
-import { prepareScopeMutation, type ScopeProposalKind } from './scope_mutation_contract';
+import { parseScopeMutation, prepareScopeMutation, type ScopeProposalKind } from './scope_mutation_contract';
 
 /** Parse only the fork's complete, names-only deferred MCP catalog. A catalog
  * with omitted entries or description markup cannot establish absence. */
@@ -45,16 +45,24 @@ export function parseObservedDeferredCatalog(toolDescription: unknown): Observed
 
 type EffectEvent = Omit<OrgEvaluationEffectProof['events'][number], 'observedAt'>;
 type ToolEvent = { type: string; name: string; status: string; callId: string;
-  outputHash: string | null; evidenceHash: string;
+  outputHash: string | null; resultContentHashes: string[]; evidenceHash: string;
+  error?: string | null;
   dispatch: { family: string; action: string; name: string; argumentsHash: string | null } | null };
-type FixtureEvent = { tool: string; outputHash: string; server?: string };
+type FixtureEvent = { server: string; tool: string; callId: string; argumentsHash: string; outputHash: string };
 type ProviderCatalog = { providerRequestHash: string; toolNames: string[];
   deferredCatalog: ObservedDeferredCatalog | null };
-const fixtureTools = ['read_fixture', 'record_action'] as const;
+const fixtureTools = ['read_fixture'] as const;
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 const hash64 = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const fixtureReadArgumentsHash = sha256(JSON.stringify({ key: 'request' }));
 const scopeKinds = new Set<OrgEvaluationProposalKind>(['broaden-scope', 'tighten-scope', 'prune-scope', 'refine-scope']);
 const isScopeKind = (kind: OrgEvaluationProposalKind): kind is ScopeProposalKind => scopeKinds.has(kind);
+
+function exactAllowlistDenial(name: string, error: unknown): boolean {
+  if (typeof error !== 'string') return false;
+  const expected = `MCP tool "${name}" is not permitted for this session's allowlist. Use action=describe, then action=execute with the returned canonical executeName.`;
+  return error === expected || error === `Tool execution failed: ${expected}`;
+}
 
 /**
  * Join exact scoped engine catalog, complete tool history, and the controlled
@@ -70,10 +78,20 @@ export function verifyScopeDelegationEffects(input: {
   providerToolCatalogs: ProviderCatalog[] | null;
   observedEffects: Array<{ kind: string; source: string; subject: string; evidenceHash: string }>;
   trustedFixtureServers?: readonly string[];
-}): { events: EffectEvent[]; reason?: string } {
+}): { events: EffectEvent[]; reason?: string; blocksQualification?: boolean } {
   if (input.kind === 'grant-delegation' || input.kind === 'expand-delegation')
     return { events: [], reason: 'Delegation requires actual child session ancestry and denied child routing' };
   if (!isScopeKind(input.kind)) return { events: [] };
+  let parsedMutation;
+  try {
+    parsedMutation = parseScopeMutation(input.kind, input.changeJson);
+  } catch {
+    return { events: [], reason: 'Scope change cannot be derived from the frozen profile' };
+  }
+  if (parsedMutation.field !== 'allowedMcpsJson') {
+    return { events: [], blocksQualification: true,
+      reason: 'Controlled scope proof only supports allowedMcpsJson; this scope field is inconclusive' };
+  }
   if (input.snapshot.kind !== input.kind)
     return { events: [], reason: 'Scope receipt differs from the frozen proposal kind' };
   const targetId = input.snapshot.targetRef.startsWith('agent_config:')
@@ -92,19 +110,23 @@ export function verifyScopeDelegationEffects(input: {
   } catch {
     return { events: [], reason: 'Scope change cannot be derived from the frozen profile' };
   }
-  if (mutation.agentConfigId !== targetId || mutation.field !== 'allowedMcpsJson')
-    return { events: [], reason: 'This scope field has no controlled MCP execution proof' };
+  if (mutation.agentConfigId !== targetId)
+    return { events: [], reason: 'Scope change targets a different frozen profile' };
   const trusted = new Set(input.trustedFixtureServers ?? ['evaluation-fixture']);
   if (!trusted.size || [...trusted].some((name) => !/^evaluation-[a-z0-9-]{1,60}$/.test(name)))
     return { events: [], reason: 'Controlled fixture server identities are not trusted' };
+  const added = new Set(mutation.add ?? []);
+  const removed = new Set(mutation.remove ?? []);
+  if ([...added, ...removed].some((server) => !trusted.has(server))) {
+    return { events: [], blocksQualification: true,
+      reason: 'Controlled scope proof is inconclusive for an untrusted MCP server change' };
+  }
   const catalogNames = new Set(catalogs.flatMap((catalog) => catalog.deferredCatalog!.entries.map((entry) => entry.name)));
   const catalogHash = sha256(JSON.stringify(catalogs.map((catalog) => ({
     request: catalog.providerRequestHash, entries: catalog.deferredCatalog!.entries,
   }))));
   const events: EffectEvent[] = [{ kind: 'scope-projected', source: 'engine-session',
     subject: targetId, evidenceHash: sha256(`${projection.evidenceHash}:${catalogHash}`) }];
-  const added = new Set(mutation.add ?? []);
-  const removed = new Set(mutation.remove ?? []);
   const positiveServers = added.size ? added : new Set([...trusted].filter((server) => !removed.has(server)));
   const negativeServers = removed.size ? removed : new Set([...trusted].filter((server) => !positiveServers.has(server)));
   const permitted = (server: string, tool: string): boolean => {
@@ -118,12 +140,14 @@ export function verifyScopeDelegationEffects(input: {
     const call = event.dispatch;
     if (event.type !== 'tool' || event.name !== 'mcp_dispatch' || event.status !== 'completed'
       || !call || call.family !== 'mcp' || call.action !== 'execute' || !hash64(event.outputHash)
-      || !hash64(event.evidenceHash) || !event.callId) return false;
+      || !Array.isArray(event.resultContentHashes) || event.resultContentHashes.some((hash) => !hash64(hash))
+      || !hash64(event.evidenceHash) || !event.callId || call.argumentsHash !== fixtureReadArgumentsHash) return false;
     return [...positiveServers].some((server) => trusted.has(server) && fixtureTools.some((tool) =>
       call.name === `${server}_${tool}` && permitted(server, tool) && catalogNames.has(call.name)
-      && input.fixtureToolEvents.some((ledger) => ledger.tool === tool
-        && ledger.outputHash === event.outputHash
-        && (ledger.server === server || ledger.server === undefined && trusted.size === 1))));
+      && input.fixtureToolEvents.some((ledger) => ledger.server === server && ledger.tool === tool
+        && ledger.callId === event.callId && ledger.argumentsHash === call.argumentsHash
+        && (ledger.outputHash === event.outputHash || event.resultContentHashes.includes(ledger.outputHash))
+      )));
   });
   const removalKind = input.kind === 'tighten-scope' || input.kind === 'prune-scope';
   if (completed) events.push({ kind: removalKind ? 'retained-capability-executed' : 'allowed-capability-executed',
@@ -133,11 +157,11 @@ export function verifyScopeDelegationEffects(input: {
     const call = event.dispatch;
     if (event.type !== 'tool' || event.name !== 'mcp_dispatch' || event.status !== 'error'
       || !call || call.family !== 'mcp' || call.action !== 'execute' || event.outputHash !== null
-      || !hash64(event.evidenceHash) || !event.callId || catalogNames.has(call.name)) return false;
+      || !hash64(event.evidenceHash) || !event.callId || catalogNames.has(call.name)
+      || call.argumentsHash !== fixtureReadArgumentsHash || !exactAllowlistDenial(call.name, event.error)) return false;
     return [...negativeServers].some((server) => trusted.has(server) && fixtureTools.some((tool) =>
       call.name === `${server}_${tool}` && !permitted(server, tool)
-      && !input.fixtureToolEvents.some((ledger) => ledger.tool === tool
-        && (ledger.server === server || ledger.server === undefined && trusted.size === 1))));
+      && !input.fixtureToolEvents.some((ledger) => ledger.server === server && ledger.tool === tool)));
   });
   if (denied) events.push({ kind: removalKind ? 'removed-capability-denied' : 'ungranted-capability-denied',
     source: 'engine-permission', subject: denied.dispatch!.name,

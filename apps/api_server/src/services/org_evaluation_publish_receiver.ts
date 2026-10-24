@@ -11,6 +11,7 @@ export interface OrgEvaluationPublishObservation {
   client?: 'worker-verifier' | 'engine';
   bodyHash?: string;
   contentHash?: string;
+  catalogSkillNames?: string[];
 }
 
 /** A private, single-skill implementation of the production org-skills HTTP
@@ -52,7 +53,13 @@ export async function startOrgEvaluationPublishReceiverAsync(input: {
     };
     if (method === 'GET' && path === '/org-skills/index.json') {
       const skills = publishedBody === null ? [] : [{ name: input.expectedSkillName, files: ['SKILL.md'] }];
-      finish(200, JSON.stringify({ skills }), 'application/json');
+      const body = JSON.stringify({ skills });
+      if (record.client === 'engine') {
+        const catalog = JSON.parse(body) as { skills?: Array<{ name?: unknown }> };
+        record.catalogSkillNames = catalog.skills?.map((skill) => skill.name)
+          .filter((name): name is string => typeof name === 'string') ?? [];
+      }
+      finish(200, body, 'application/json');
       return;
     }
     if (method === 'GET' && path === `${expectedPath}/SKILL.md`) {

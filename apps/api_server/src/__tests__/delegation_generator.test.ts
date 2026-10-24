@@ -84,7 +84,7 @@ describe('issue-825-c1: a redo/abandon signal produces one HIGH-risk grant-deleg
     );
   });
 
-  it('emits expand-delegation when the edge already exists in allowed_delegates_json', async () => {
+  it('skips a no-op expand-delegation when the edge already exists in allowed_delegates_json', async () => {
     const { generateDelegationProposals } = await import(
       '../services/generators/delegation_generator'
     );
@@ -110,9 +110,9 @@ describe('issue-825-c1: a redo/abandon signal produces one HIGH-risk grant-deleg
       repo.list(),
     );
 
-    expect(proposals).toHaveLength(1);
-    expect(proposals[0].kind).toBe('expand-delegation');
-    expect(proposals[0].risk).toBe('high');
+    // Changed 2026-10-23: adding an already-permitted delegate changes nothing, so it cannot be
+    // evaluated or measured; emitting it produced a proposal that could never qualify.
+    expect(proposals).toEqual([]);
   });
 });
 

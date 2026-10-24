@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
+import type { PoolClient } from 'pg';
 import { env } from '../config/env';
 import { getDb, getPostgresPool } from '../database/db';
 import type {
@@ -130,6 +131,137 @@ function budgetFromRows(job: OrgEvaluationJob, reservations: OrgEvaluationTokenR
   };
 }
 
+async function closeBudgetRootPostgres(client: PoolClient, root: OrgEvaluationJob,
+  rootId: string, failureReason: string): Promise<void> {
+  if (['inconclusive', 'failed'].includes(root.status)) {
+    await client.query(`UPDATE org_evaluation_jobs
+      SET status=$1, failure_reason=$2, revision=revision+1, updated_at=$3
+      WHERE budget_root_id=$4 AND status IN ('planning','exploring','validating')`,
+    [root.status, root.failureReason ?? failureReason, now(), rootId]);
+  } else {
+    await client.query(`UPDATE org_evaluation_jobs
+      SET status='inconclusive', failure_reason=$1, revision=revision+1, updated_at=$2
+      WHERE id=$3 OR (budget_root_id=$3 AND status IN ('planning','exploring','validating'))`,
+    [failureReason, now(), rootId]);
+  }
+}
+
+function closeBudgetRootSqlite(db: Database.Database, root: OrgEvaluationJob,
+  rootId: string, failureReason: string): void {
+  if (['inconclusive', 'failed'].includes(root.status)) {
+    db.prepare(`UPDATE org_evaluation_jobs
+      SET status=?, failure_reason=?, revision=revision+1, updated_at=?
+      WHERE budget_root_id=? AND status IN ('planning','exploring','validating')`)
+      .run(root.status, root.failureReason ?? failureReason, now(), rootId);
+  } else {
+    db.prepare(`UPDATE org_evaluation_jobs
+      SET status='inconclusive', failure_reason=?, revision=revision+1, updated_at=?
+      WHERE id=? OR (budget_root_id=? AND status IN ('planning','exploring','validating'))`)
+      .run(failureReason, now(), rootId, rootId);
+  }
+}
+
+async function settleAbandonedReservationsPostgres(client: PoolClient, rootId: string, timestamp: string): Promise<void> {
+  await client.query(`UPDATE org_evaluation_token_reservations AS reservation
+    SET status='unknown', actual_tokens=NULL, settled_at=$1
+    FROM org_evaluation_jobs AS job
+    WHERE reservation.job_id=job.id AND reservation.status='reserved'
+      AND (job.id=$2 OR job.budget_root_id=$2)`, [timestamp, rootId]);
+}
+
+function settleAbandonedReservationsSqlite(db: Database.Database, rootId: string, timestamp: string): void {
+  db.prepare(`UPDATE org_evaluation_token_reservations
+    SET status='unknown', actual_tokens=NULL, settled_at=?
+    WHERE status='reserved' AND job_id IN (
+      SELECT id FROM org_evaluation_jobs WHERE id=? OR budget_root_id=?
+    )`).run(timestamp, rootId, rootId);
+}
+
+function hasHeldOutFixtureRead(receipt: OrgEvaluationExecutionReceipt, taskKey: string): boolean {
+  const fixtureToolEvents = (receipt as unknown as Record<string, unknown>).fixtureToolEvents;
+  const receiptRecord = receipt as unknown as Record<string, unknown>;
+  const scoredAnswer = receiptRecord.scoredAnswer;
+  if (!Array.isArray(fixtureToolEvents) || !Array.isArray(receipt.toolEvents)
+    || !scoredAnswer || typeof scoredAnswer !== 'object' || Array.isArray(scoredAnswer)) return false;
+  const answer = scoredAnswer as Record<string, unknown>;
+  if (typeof answer.turnId !== 'string' || !answer.turnId
+    || !Number.isSafeInteger(answer.partIndex) || (answer.partIndex as number) < 0
+    || typeof answer.outputHash !== 'string' || !/^[a-f0-9]{64}$/.test(answer.outputHash)
+    || receiptRecord.outputHash !== answer.outputHash) return false;
+  const argumentsHash = digest(JSON.stringify({ key: taskKey }));
+  return fixtureToolEvents.some((event) => {
+    if (!event || typeof event !== 'object' || Array.isArray(event)) return false;
+    const ledger = event as Record<string, unknown>;
+    if (ledger.server !== 'evaluation-heldout' || ledger.tool !== 'read_heldout'
+      || typeof ledger.callId !== 'string' || !ledger.callId
+      || ledger.argumentsHash !== argumentsHash
+      || typeof ledger.outputHash !== 'string' || !/^[a-f0-9]{64}$/.test(ledger.outputHash)) return false;
+    return receipt.toolEvents.some((part) => {
+      if (!part || typeof part !== 'object' || Array.isArray(part)) return false;
+      const record = part as Record<string, unknown>;
+      const dispatch = record.dispatch;
+      if (record.type !== 'tool' || record.name !== 'mcp_dispatch' || record.status !== 'completed'
+        || record.callId !== ledger.callId || record.turnId !== answer.turnId
+        || !Number.isSafeInteger(record.partIndex) || (record.partIndex as number) >= (answer.partIndex as number)
+        || !dispatch || typeof dispatch !== 'object' || Array.isArray(dispatch)) return false;
+      const routed = dispatch as Record<string, unknown>;
+      return routed.family === 'mcp' && routed.action === 'execute'
+        && routed.name === 'evaluation-heldout_read_heldout' && routed.argumentsHash === argumentsHash
+        && Array.isArray(record.resultContentHashes)
+        && record.resultContentHashes.some((hash) => hash === ledger.outputHash);
+    });
+  });
+}
+
+function isAbsentRoutedOriginal(candidate: OrgEvaluationCandidate): boolean {
+  return candidate.role === 'original'
+    && (candidate.kind === 'create-recipe' || candidate.kind === 'webhook-wiring');
+}
+
+function isProvenAbsentOriginalValidation(candidate: OrgEvaluationCandidate, result: OrgEvaluationResult): boolean {
+  return isAbsentRoutedOriginal(candidate) && result.status === 'inconclusive' && result.score === 0;
+}
+
+function assertResultExecutionEvidence(candidate: OrgEvaluationCandidate,
+  input: Pick<OrgEvaluationResult, 'receiptHash' | 'receiptJson' | 'status' | 'score' | 'tokenUsage'>): void {
+  if (digest(input.receiptJson) !== input.receiptHash) throw new Error('Evaluation receipt digest mismatch');
+  const parsed = parseJson(input.receiptJson);
+  const receipt = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+    ? parsed as Record<string, unknown> : null;
+  if (!receipt || !receipt.sessionId || !receipt.engineVersion || !receipt.taskFixtureHash
+    || receipt.effectiveConfigHash !== candidate.configHash || !Array.isArray(receipt.toolEvents))
+    throw new Error('Evaluation receipt lacks actual execution proof');
+  const absentOriginal = isAbsentRoutedOriginal(candidate);
+  const proofRequired = input.status === 'pass'
+    || (absentOriginal && input.status === 'inconclusive' && input.score === 0);
+  if (input.status === 'pass' && (!Number.isFinite(input.score) || input.score! < 0 || input.score! > 1))
+    throw new Error('Passing receipt requires bounded score');
+  if (proofRequired && !input.tokenUsage) {
+    throw new Error(absentOriginal
+      ? 'Proven-absent receipt requires measured token usage'
+      : 'Passing receipt requires measured token usage');
+  }
+  if (proofRequired) {
+    const proof = receipt.effectProof as OrgEvaluationExecutionReceipt['effectProof'] | undefined;
+    if (!proof || proof.manifestHash !== candidate.configHash || proof.negativeGuardsPassed !== true
+      || !proof.workerId || !proof.workerRootHash || !proof.engineBootId
+      || !Array.isArray(proof.events) || proof.events.length === 0
+      || proof.events.some((event) => !event.kind || !event.source || !event.subject || !event.evidenceHash))
+      throw new Error('Passing receipt lacks isolated effect proof');
+    const effectKinds = proof.events.map((event) => event.kind);
+    const required = absentOriginal ? ['target-absent'] : candidate.role === 'original'
+      ? candidate.kind === 'tool-install' ? ['agent-output', 'managed-original-absent'] : ['agent-output'] : null;
+    const missing = required ? required.filter((kind) => !effectKinds.includes(kind))
+      : verifyObservedEffects(candidate.kind, effectKinds, candidate.changeJson).missing;
+    if (missing.length) throw new Error('Passing receipt lacks required effect evidence');
+    if (absentOriginal && !proof.events.some((event) => event.kind === 'target-absent'
+      && event.subject === candidate.targetRef)) {
+      throw new Error('Proven-absent receipt lacks target-specific absence proof');
+    }
+  }
+  if (input.tokenUsage && !validUsage(input.tokenUsage)) throw new Error('Invalid evaluation token usage');
+}
+
 function assertQualificationEvidence(
   job: OrgEvaluationJob, budgetRoot: OrgEvaluationJob,
   candidates: OrgEvaluationCandidate[], results: OrgEvaluationResult[],
@@ -210,6 +342,21 @@ function assertQualificationEvidence(
   if (probed.some((candidate) => !results.some((result) => result.candidateId === candidate.id
     && result.phase === 'probe' && result.status === 'pass' && result.score !== null)))
     throw new Error('Every variant and the original need actual probe evidence');
+  if (!singleton && original.kind !== 'tool-install') {
+    const probeKeys = Array.isArray(frozenInput.probes) ? frozenInput.probes.map((task) => task && typeof task === 'object'
+      ? (task as Record<string, unknown>).key : null) : [];
+    if (!probeKeys.length || probeKeys.some((key) => typeof key !== 'string' || !key)
+      || new Set(probeKeys).size !== probeKeys.length)
+      throw new Error('Normal composition probes lack frozen task keys');
+    for (const candidate of probed) {
+      const candidateResults = results.filter((result) => result.phase === 'probe' && result.candidateId === candidate.id);
+      if (candidateResults.length !== probeKeys.length
+        || new Set(candidateResults.map((result) => result.taskKey)).size !== probeKeys.length
+        || candidateResults.some((result) => !probeKeys.includes(result.taskKey)
+          || result.status !== 'pass' || result.score === null))
+        throw new Error('Every normal evaluation arm needs every frozen probe result');
+    }
+  }
   if (original.kind === 'tool-install') {
     const probeKeys = Array.isArray(frozenInput.probes) ? frozenInput.probes.map((task) => task && typeof task === 'object'
       ? (task as Record<string, unknown>).key : null) : [];
@@ -235,22 +382,26 @@ function assertQualificationEvidence(
       }
     }
   }
+  for (const result of results) {
+    const candidate = candidates.find((item) => item.id === result.candidateId);
+    if (!candidate) throw new Error('Evaluation result references a missing candidate');
+    assertResultExecutionEvidence(candidate, result);
+  }
   const baseline = results.filter((r) => r.phase === 'validation' && r.candidateId === original.id);
   const treatment = results.filter((r) => r.phase === 'validation' && r.candidateId === final.id);
-  if (singleton) {
-    const withheldKeys = Array.isArray(frozenInput.validation)
-      ? frozenInput.validation.map((item) => item && typeof item === 'object'
-        ? (item as Record<string, unknown>).key : null) : [];
-    if (!withheldKeys.length || withheldKeys.some((key) => typeof key !== 'string' || !key)
-      || new Set(withheldKeys).size !== withheldKeys.length || baseline.length !== withheldKeys.length
-      || treatment.length !== withheldKeys.length
-      || withheldKeys.some((key) => !baseline.some((result) => result.taskKey === key)
-        || !treatment.some((result) => result.taskKey === key)))
-      throw new Error('Singleton final lacks the frozen independent validation tasks');
-  }
+  const withheldTasks = Array.isArray(frozenInput.validation)
+    ? frozenInput.validation.map((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+      const task = item as Record<string, unknown>;
+      return typeof task.key === 'string' && task.key && typeof task.prompt === 'string'
+        ? { key: task.key, prompt: task.prompt } : null;
+    }) : [];
+  const withheldKeys = withheldTasks.map((task) => task?.key ?? null);
   if (!baseline.length || baseline.length !== treatment.length || baseline.some((b) => {
     const f = treatment.find((r) => r.taskKey === b.taskKey);
-    if (!f || b.status !== 'pass' || f.status !== 'pass' || b.score === null || f.score !== 1 || f.score < b.score)
+    const absentBaseline = isProvenAbsentOriginalValidation(original, b);
+    if (!f || (!absentBaseline && b.status !== 'pass') || f.status !== 'pass' || b.score === null || f.score !== 1
+      || (absentBaseline ? f.score! <= b.score! : f.score! < b.score!))
       return true;
     const originalReceipt = parseJson(b.receiptJson) as OrgEvaluationExecutionReceipt;
     const finalReceipt = parseJson(f.receiptJson) as OrgEvaluationExecutionReceipt;
@@ -261,6 +412,24 @@ function assertQualificationEvidence(
       || finalReceipt.effectiveConfigHash !== final.configHash;
   }) || !baseline.some((b) => treatment.some((f) => f.taskKey === b.taskKey && f.score! > b.score!)))
     throw new Error('Independent final validation has not improved on the original');
+  if (!withheldKeys.length || withheldTasks.some((task) => !task)
+    || new Set(withheldKeys).size !== withheldKeys.length || baseline.length !== withheldKeys.length
+    || treatment.length !== withheldKeys.length
+    || withheldKeys.some((key) => !baseline.some((result) => result.taskKey === key)
+      || !treatment.some((result) => result.taskKey === key)))
+    throw new Error('Final validation lacks frozen independent task keys');
+  for (const task of withheldTasks) {
+    if (!task) throw new Error('Final validation lacks frozen independent task keys');
+    const expectedFixtureHash = digest(JSON.stringify({ key: task.key, prompt: task.prompt }));
+    const originalResult = baseline.find((result) => result.taskKey === task.key)!;
+    const originalReceipt = parseJson(originalResult.receiptJson) as OrgEvaluationExecutionReceipt;
+    const finalReceipt = parseJson(treatment.find((result) => result.taskKey === task.key)!.receiptJson) as OrgEvaluationExecutionReceipt;
+    if (originalReceipt.taskFixtureHash !== expectedFixtureHash || finalReceipt.taskFixtureHash !== expectedFixtureHash)
+      throw new Error('Final validation receipt does not bind the frozen held-out fixture');
+    if ((!isProvenAbsentOriginalValidation(original, originalResult) && !hasHeldOutFixtureRead(originalReceipt, task.key))
+      || !hasHeldOutFixtureRead(finalReceipt, task.key))
+      throw new Error('Final validation receipt lacks held-out fixture read evidence');
+  }
 }
 
 /** All budget admissions lock the parent job row (Postgres) or SQLite writer (BEGIN IMMEDIATE). */
@@ -400,6 +569,122 @@ export class OrgEvaluationRepository {
       const row = this.db!.prepare(`UPDATE org_evaluation_jobs SET status='qualified', revision=revision+1,
         updated_at=? WHERE id=? RETURNING *`).get(now(), id) as Row;
       return jobFromRow(row);
+    })();
+  }
+
+  /** Close an exhausted shared budget without releasing any recorded provider reservation. */
+  async failBudgetRootAsync(jobId: string, failureReason: string): Promise<OrgEvaluationJob> {
+    if (!failureReason) throw new Error('Evaluation failure reason is required');
+    if (this.postgres) {
+      const client = await getPostgresPool().connect();
+      try {
+        await client.query('BEGIN');
+        const jobRow = (await client.query('SELECT * FROM org_evaluation_jobs WHERE id=$1', [jobId])).rows[0];
+        if (!jobRow) throw new Error('Evaluation job missing');
+        const rootId = jobRow.budget_root_id ?? jobId;
+        const rootRow = (await client.query('SELECT * FROM org_evaluation_jobs WHERE id=$1 FOR UPDATE', [rootId])).rows[0];
+        if (!rootRow || rootRow.budget_root_id || rootRow.owner_user_id !== jobRow.owner_user_id)
+          throw new Error('Invalid evaluation budget root');
+        const root = jobFromRow(rootRow);
+        await settleAbandonedReservationsPostgres(client, rootId, now());
+        await closeBudgetRootPostgres(client, root, rootId, failureReason);
+        const result = (await client.query('SELECT * FROM org_evaluation_jobs WHERE id=$1', [rootId])).rows[0];
+        await client.query('COMMIT');
+        return jobFromRow(result);
+      } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+    }
+    return this.db!.transaction(() => {
+      const jobRow = this.db!.prepare('SELECT * FROM org_evaluation_jobs WHERE id=?').get(jobId) as Row | undefined;
+      if (!jobRow) throw new Error('Evaluation job missing');
+      const rootId = (jobRow.budget_root_id as string | null) ?? jobId;
+      const rootRow = this.db!.prepare('SELECT * FROM org_evaluation_jobs WHERE id=?').get(rootId) as Row | undefined;
+      if (!rootRow || rootRow.budget_root_id || rootRow.owner_user_id !== jobRow.owner_user_id)
+        throw new Error('Invalid evaluation budget root');
+      const root = jobFromRow(rootRow);
+      settleAbandonedReservationsSqlite(this.db!, rootId, now());
+      closeBudgetRootSqlite(this.db!, root, rootId, failureReason);
+      return jobFromRow(this.db!.prepare('SELECT * FROM org_evaluation_jobs WHERE id=?').get(rootId) as Row);
+    })();
+  }
+
+  /** Reconcile provider calls whose worker cannot still report durable usage. */
+  async reclaimInterruptedReservationsAsync(input: {
+    createdBefore: string;
+    reclaimedAt: string;
+    reclaimActiveReservations: boolean;
+    failureReason: string;
+  }): Promise<{ reclaimedReservations: number; closedBudgetRootIds: string[] }> {
+    if (!input.failureReason || !Number.isFinite(Date.parse(input.createdBefore))
+      || !Number.isFinite(Date.parse(input.reclaimedAt))) throw new Error('Invalid interrupted reservation reclaim');
+    if (this.postgres) {
+      const client = await getPostgresPool().connect();
+      try {
+        await client.query('BEGIN');
+        const roots = (await client.query(`SELECT DISTINCT COALESCE(job.budget_root_id, job.id) AS root_id
+          FROM org_evaluation_token_reservations AS reservation
+          JOIN org_evaluation_jobs AS job ON job.id=reservation.job_id
+          WHERE reservation.status='reserved' AND ($1 OR reservation.created_at <= $2
+            OR job.status NOT IN ('planning','exploring','validating')) ORDER BY root_id`,
+        [input.reclaimActiveReservations, input.createdBefore])).rows;
+        let reclaimedReservations = 0;
+        const closedBudgetRootIds: string[] = [];
+        for (const row of roots) {
+          const rootId = String(row.root_id);
+          const rootRow = (await client.query('SELECT * FROM org_evaluation_jobs WHERE id=$1 FOR UPDATE', [rootId])).rows[0];
+          if (!rootRow) continue;
+          const reclaimed = await client.query(`UPDATE org_evaluation_token_reservations AS reservation
+            SET status='unknown', actual_tokens=NULL, settled_at=$1
+            FROM org_evaluation_jobs AS job
+            WHERE reservation.job_id=job.id AND reservation.status='reserved'
+              AND (job.id=$2 OR job.budget_root_id=$2)
+              AND ($3 OR reservation.created_at <= $4
+                OR job.status NOT IN ('planning','exploring','validating'))
+            RETURNING reservation.job_id`,
+          [input.reclaimedAt, rootId, input.reclaimActiveReservations, input.createdBefore]);
+          const reclaimedCount = reclaimed.rowCount ?? 0;
+          if (reclaimedCount === 0) continue;
+          reclaimedReservations += reclaimedCount;
+          await closeBudgetRootPostgres(client, jobFromRow(rootRow), rootId, input.failureReason);
+          closedBudgetRootIds.push(rootId);
+        }
+        await client.query('COMMIT');
+        return { reclaimedReservations, closedBudgetRootIds };
+      } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+    }
+    return this.db!.transaction(() => {
+      const roots = this.db!.prepare(`SELECT DISTINCT COALESCE(job.budget_root_id, job.id) AS root_id
+        FROM org_evaluation_token_reservations AS reservation
+        JOIN org_evaluation_jobs AS job ON job.id=reservation.job_id
+        WHERE reservation.status='reserved' AND (? OR reservation.created_at <= ?
+          OR job.status NOT IN ('planning','exploring','validating')) ORDER BY root_id`)
+        .all(input.reclaimActiveReservations ? 1 : 0, input.createdBefore) as Row[];
+      let reclaimedReservations = 0;
+      const closedBudgetRootIds: string[] = [];
+      for (const row of roots) {
+        const rootId = String(row.root_id);
+        const rootRow = this.db!.prepare('SELECT * FROM org_evaluation_jobs WHERE id=?').get(rootId) as Row | undefined;
+        if (!rootRow) continue;
+        const reservations = this.db!.prepare(`SELECT reservation.job_id,reservation.reservation_key
+          FROM org_evaluation_token_reservations AS reservation
+          JOIN org_evaluation_jobs AS job ON job.id=reservation.job_id
+          WHERE reservation.status='reserved' AND (job.id=? OR job.budget_root_id=?)
+            AND (? OR reservation.created_at <= ?
+              OR job.status NOT IN ('planning','exploring','validating'))`)
+          .all(rootId, rootId, input.reclaimActiveReservations ? 1 : 0, input.createdBefore) as Row[];
+        let reclaimed = 0;
+        for (const reservation of reservations) {
+          const result = this.db!.prepare(`UPDATE org_evaluation_token_reservations
+            SET status='unknown', actual_tokens=NULL, settled_at=?
+            WHERE job_id=? AND reservation_key=? AND status='reserved'`)
+            .run(input.reclaimedAt, reservation.job_id, reservation.reservation_key);
+          reclaimed += result.changes;
+        }
+        if (reclaimed === 0) continue;
+        reclaimedReservations += reclaimed;
+        closeBudgetRootSqlite(this.db!, jobFromRow(rootRow), rootId, input.failureReason);
+        closedBudgetRootIds.push(rootId);
+      }
+      return { reclaimedReservations, closedBudgetRootIds };
     })();
   }
 
@@ -557,28 +842,7 @@ export class OrgEvaluationRepository {
     const candidate = (await this.listCandidatesAsync(input.jobId)).find((c) => c.id === input.candidateId);
     if (!candidate || (input.phase === 'validation' && !['original', 'final'].includes(candidate.role))
       || digest(input.receiptJson) !== input.receiptHash || !input.taskKey) throw new Error('Invalid evaluation receipt binding');
-    const receipt = parseJson(input.receiptJson) as Record<string, unknown>;
-    if (!receipt.sessionId || !receipt.engineVersion || !receipt.taskFixtureHash
-      || receipt.effectiveConfigHash !== candidate.configHash || !Array.isArray(receipt.toolEvents))
-      throw new Error('Evaluation receipt lacks actual execution proof');
-    if (input.status === 'pass' && (!Number.isFinite(input.score) || input.score! < 0 || input.score! > 1))
-      throw new Error('Passing receipt requires bounded score');
-    if (input.status === 'pass' && !input.tokenUsage) throw new Error('Passing receipt requires measured token usage');
-    if (input.status === 'pass') {
-      const proof = (receipt as unknown as OrgEvaluationExecutionReceipt).effectProof;
-      if (!proof || proof.manifestHash !== candidate.configHash || proof.negativeGuardsPassed !== true
-        || !proof.workerId || !proof.workerRootHash || !proof.engineBootId
-        || !Array.isArray(proof.events) || proof.events.length === 0
-        || proof.events.some((event) => !event.kind || !event.source || !event.subject || !event.evidenceHash))
-        throw new Error('Passing receipt lacks isolated effect proof');
-      const effectKinds = proof.events.map((event) => event.kind);
-      const required = candidate.role === 'original'
-        ? candidate.kind === 'tool-install' ? ['agent-output', 'managed-original-absent'] : ['agent-output'] : null;
-      const missing = required ? required.filter((kind) => !effectKinds.includes(kind))
-        : verifyObservedEffects(candidate.kind, effectKinds, candidate.changeJson).missing;
-      if (missing.length) throw new Error('Passing receipt lacks required effect evidence');
-    }
-    if (input.tokenUsage && !validUsage(input.tokenUsage)) throw new Error('Invalid evaluation token usage');
+    assertResultExecutionEvidence(candidate, input);
     const timestamp = now();
     const values = [input.id, input.jobId, input.candidateId, input.phase, input.taskKey, input.receiptHash,
       input.receiptJson, input.status, input.score, input.tokenUsage ? JSON.stringify(input.tokenUsage) : null,
@@ -685,19 +949,32 @@ export class OrgEvaluationRepository {
         const old = (await client.query('SELECT * FROM org_evaluation_token_reservations WHERE job_id = $1 AND reservation_key = $2',
           [input.jobId, input.reservationKey])).rows[0];
         if (!old) throw new Error('Reservation missing');
+        if (old.status === 'unknown' && input.usage) {
+          const result = await client.query(`UPDATE org_evaluation_token_reservations
+            SET status='settled', actual_tokens=$1, settled_at=COALESCE(settled_at,$2)
+            WHERE job_id=$3 AND reservation_key=$4 RETURNING *`,
+          [input.usage.totalTokens, now(), input.jobId, input.reservationKey]);
+          await client.query('COMMIT'); return reservationFromRow(result.rows[0]);
+        }
         if (old.status !== 'reserved') {
           if (old.status !== (input.usage ? 'settled' : 'unknown') || (input.usage && Number(old.actual_tokens) !== input.usage.totalTokens))
             throw new Error('Settlement key reused with different usage');
+          if (old.status === 'unknown' || Number(old.actual_tokens) > Number(old.max_tokens)) {
+            await settleAbandonedReservationsPostgres(client, rootId, now());
+            await closeBudgetRootPostgres(client, jobFromRow(rootRow), rootId,
+              old.status === 'unknown' ? 'Provider token usage unavailable' : 'Provider token usage exceeded reservation');
+          }
           await client.query('COMMIT'); return reservationFromRow(old);
         }
         const status = input.usage ? 'settled' : 'unknown'; const actual = input.usage?.totalTokens ?? null;
         const result = await client.query(`UPDATE org_evaluation_token_reservations
           SET status=$1, actual_tokens=$2, settled_at=$3 WHERE job_id=$4 AND reservation_key=$5 RETURNING *`,
         [status, actual, now(), input.jobId, input.reservationKey]);
-        if (!input.usage || actual! > Number(old.max_tokens)) await client.query(`UPDATE org_evaluation_jobs
-          SET status='inconclusive', failure_reason=$1, revision=revision+1, updated_at=$2
-          WHERE id=$3 OR id=$4`,
-        [input.usage ? 'Provider token usage exceeded reservation' : 'Provider token usage unavailable', now(), input.jobId, rootId]);
+        if (!input.usage || actual! > Number(old.max_tokens)) {
+          await settleAbandonedReservationsPostgres(client, rootId, now());
+          await closeBudgetRootPostgres(client, jobFromRow(rootRow), rootId,
+            input.usage ? 'Provider token usage exceeded reservation' : 'Provider token usage unavailable');
+        }
         await client.query('COMMIT'); return reservationFromRow(result.rows[0]);
       } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
     }
@@ -711,18 +988,33 @@ export class OrgEvaluationRepository {
       const old = this.db!.prepare('SELECT * FROM org_evaluation_token_reservations WHERE job_id = ? AND reservation_key = ?')
         .get(input.jobId, input.reservationKey) as Row | undefined;
       if (!old) throw new Error('Reservation missing');
+      if (old.status === 'unknown' && input.usage) {
+        this.db!.prepare(`UPDATE org_evaluation_token_reservations
+          SET status='settled', actual_tokens=?, settled_at=COALESCE(settled_at,?)
+          WHERE job_id=? AND reservation_key=?`)
+          .run(input.usage.totalTokens, now(), input.jobId, input.reservationKey);
+        return reservationFromRow(this.db!.prepare('SELECT * FROM org_evaluation_token_reservations WHERE job_id = ? AND reservation_key = ?')
+          .get(input.jobId, input.reservationKey) as Row);
+      }
       if (old.status !== 'reserved') {
         if (old.status !== (input.usage ? 'settled' : 'unknown') || (input.usage && Number(old.actual_tokens) !== input.usage.totalTokens))
           throw new Error('Settlement key reused with different usage');
+        if (old.status === 'unknown' || Number(old.actual_tokens) > Number(old.max_tokens)) {
+          settleAbandonedReservationsSqlite(this.db!, rootId, now());
+          closeBudgetRootSqlite(this.db!, jobFromRow(rootRow), rootId,
+            old.status === 'unknown' ? 'Provider token usage unavailable' : 'Provider token usage exceeded reservation');
+        }
         return reservationFromRow(old);
       }
       const status = input.usage ? 'settled' : 'unknown'; const actual = input.usage?.totalTokens ?? null;
       const timestamp = now();
       this.db!.prepare(`UPDATE org_evaluation_token_reservations SET status=?, actual_tokens=?, settled_at=?
         WHERE job_id=? AND reservation_key=?`).run(status, actual, timestamp, input.jobId, input.reservationKey);
-      if (!input.usage || actual! > Number(old.max_tokens)) this.db!.prepare(`UPDATE org_evaluation_jobs
-        SET status='inconclusive', failure_reason=?, revision=revision+1, updated_at=? WHERE id=? OR id=?`)
-        .run(input.usage ? 'Provider token usage exceeded reservation' : 'Provider token usage unavailable', timestamp, input.jobId, rootId);
+      if (!input.usage || actual! > Number(old.max_tokens)) {
+        settleAbandonedReservationsSqlite(this.db!, rootId, now());
+        closeBudgetRootSqlite(this.db!, jobFromRow(rootRow), rootId,
+          input.usage ? 'Provider token usage exceeded reservation' : 'Provider token usage unavailable');
+      }
       return reservationFromRow(this.db!.prepare('SELECT * FROM org_evaluation_token_reservations WHERE job_id = ? AND reservation_key = ?')
         .get(input.jobId, input.reservationKey) as Row);
     })();

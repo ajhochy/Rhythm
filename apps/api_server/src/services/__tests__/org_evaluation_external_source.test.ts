@@ -54,6 +54,19 @@ describe('external adoption immutable skill source', () => {
       .toThrow('differs from frozen source or target');
   });
 
+  it('reports a registry MCP candidate as reasoned inconclusive when no confined adapter exists', () => {
+    // Bug this catches: supported MCP adoption was misreported as a missing skill source instead of an explicit inconclusive result.
+    const mcpSnapshot = snapshot();
+    delete mcpSnapshot.externalSkillSource;
+    const reason = 'External adoption is inconclusive: no frozen skill source exists and the registry MCP candidate has no immutable worker-confined adapter; its unpinned installCommand will not be executed.';
+    expect(() => externalSkillReceiverInput({ snapshot: mcpSnapshot, changeJson: '{}', baseline: true }))
+      .toThrow(reason);
+    expect(() => externalSkillReceiverInput({ snapshot: mcpSnapshot, baseline: false,
+      changeJson: JSON.stringify({ candidateKind: 'mcp', serverName: 'candidate-mcp', agentConfigId: 'profile-1' }) }))
+      .toThrow(reason);
+    expect(externalSkillReceiverInput({ snapshot: snapshot(), changeJson: '{}', baseline: true })).toEqual(source);
+  });
+
   it('serves only the exact frozen bytes to the worker downloader', async () => {
     const token = randomBytes(32).toString('hex');
     const receiver = await startExternalSkillReceiverAsync({ source, token });

@@ -184,6 +184,27 @@ async function main() {
   // #1396: abort rather than advertise healthy when the configured mount is unusable.
   await verifyLiveArtifactStorageDir();
   await initDb();
+  // A crash can leave Org evaluation provider reservations 'reserved'. Settle them as
+  // unknown/full-held before any reviewer runs. A failure only leaves budgets blocked
+  // (never qualifying), so log it rather than refusing to start the daily-use server.
+  // Evaluation runs only inside this process's agent runner, so only that role may treat
+  // still-'reserved' rows as orphaned (a relay or non-executing peer must not reclaim them).
+  if (env.agentExecutionEnabled && !env.isRelayRole) {
+    try {
+      await (await import('./services/org_evaluation_reservation_reclaim')).reclaimInterruptedOrgEvaluationReservationsAsync();
+    } catch (error) {
+      logger.error(`[org-evaluation] interrupted reservation reclaim failed: ${String(error)}`);
+    }
+    // A crash between a generic approval's claim and its target mutation leaves the row
+    // 'approved'; quarantine it for reconciliation rather than letting it look retryable.
+    try {
+      const { AgentOrgProposalsRepository } = await import('./repositories/agent_org_proposals_repository');
+      const reconciled = await new AgentOrgProposalsRepository().reconcileStaleNonScopeApprovedClaimsAsync();
+      if (reconciled.length) logger.warn(`[org-proposals] quarantined ${reconciled.length} interrupted approval claim(s) for reconciliation`);
+    } catch (error) {
+      logger.error(`[org-proposals] interrupted approval claim recovery failed: ${String(error)}`);
+    }
+  }
   (await import('./services/qualification_fixture_bootstrap')).bootstrapQualificationFixture();
   let hermesNotifyServiceRef: { stop: () => void } | null = null;
   if (env.agentExecutionEnabled && env.dbClient === 'sqlite' && !env.isRelayRole) {

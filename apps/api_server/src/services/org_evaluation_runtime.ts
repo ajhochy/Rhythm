@@ -7,10 +7,10 @@ import {
   chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync,
   readFileSync, readdirSync, realpathSync, writeFileSync,
 } from 'node:fs';
-import { createHash, randomInt, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
-import { spawn } from 'node:child_process';
-import { createServer } from 'node:http';
+import { execFileSync, spawn } from 'node:child_process';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { OrgEvaluationProposalKind } from '../models/org_evaluation';
 import { requiredEffectEvidence, verifyObservedEffects } from '../models/org_evaluation_effect_evidence';
@@ -19,9 +19,14 @@ import type { OrgEvaluationStage, OrgEvaluationTokenUsage } from '../models/org_
 import type { OrgEvaluationRuntimePort } from './org_evaluation_coordinator';
 import { prepareOrgEvaluationFixture } from './org_evaluation_fixture';
 import type { OrgEvaluationTargetSnapshot } from './org_evaluation_fixture';
+import { CONTROLLED_EVALUATION_FIXTURE_SERVERS, EVALUATION_HELDOUT_SERVER,
+  OrgEvaluationMcpFixture, type EvaluationFixtureCallVerifier,
+  type EvaluationParentHeldOutReceipt } from './org_evaluation_mcp_fixture';
+import { createIsolatedTrustedMcpVerifier } from '../security/trusted_mcp_call';
 import { publicationReceiverInput } from './org_evaluation_publication_state';
 import { startOrgEvaluationPublishReceiverAsync } from './org_evaluation_publish_receiver';
 import { verifyScopeDelegationEffects } from './org_evaluation_scope_effects';
+import { verifyDelegationEffects } from './org_evaluation_delegation_effects';
 import { unpublishedOrgSkillEvent } from './org_evaluation_skill_absence';
 import { externalSkillReceiverInput, startExternalSkillReceiverAsync } from './org_evaluation_external_source';
 import { vetToolInstallCandidateAsync } from './org_evaluation_external_effects';
@@ -33,6 +38,8 @@ import type {
   EvaluationExecuteRequest,
   EvaluationMaterializeRequest,
   EvaluationMaterializedConfiguration,
+  EvaluationParentRouteAttestation,
+  EvaluationValidationHeldout,
   EvaluationWorkerExecution,
 } from './org_evaluation_worker';
 
@@ -48,7 +55,7 @@ export interface EvaluationWorkerInput {
   webhookPort?: number;
   publicationBaseURL?: string;
   publicationToken?: string;
-  externalSource?: { url: string; sha256: string; receiverURL: string; token: string };
+  externalSource?: { url: string; sha256: string; contentSha256: string; receiverURL: string; token: string };
   managedTool?: { enabled: true };
   /** A request-scoped local relay which admits each provider request. */
   providerRelayUrl: string;
@@ -63,6 +70,461 @@ function temporaryPath(path: string): boolean {
   const normalized = resolve(path);
   return isAbsolute(path) &&
     (isUnder('/private/tmp', normalized) || isUnder('/tmp', normalized) || isUnder('/var/folders', normalized));
+}
+
+type EvaluationLiveArtifactEntry = {
+  source: string;
+  artifact: string;
+  sourceSha256: string;
+  artifactSha256: string;
+};
+
+type EvaluationLiveBuildIdentity = {
+  schemaVersion: 1;
+  sourceRevision: string;
+  entries: EvaluationLiveArtifactEntry[];
+  forkSourceTree: string;
+  forkBinarySha256: string;
+  contentDigest: string;
+};
+
+const sha256 = (bytes: string | Buffer): string => createHash('sha256').update(bytes).digest('hex');
+const hashPattern = /^[a-f0-9]{64}$/;
+
+function identityPathSegment(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/.test(value) &&
+    !value.split('/').some((segment) => segment === '.' || segment === '..');
+}
+
+function identityRegularFile(path: string, root: string | null, label: string): string {
+  const resolved = resolve(path);
+  if (root && !isUnder(resolve(root), resolved)) throw new Error(`Live evaluation ${label} escapes its trusted root`);
+  if (!existsSync(resolved)) throw new Error(`Live evaluation ${label} is missing: ${resolved}`);
+  const stat = lstatSync(resolved);
+  if (!stat.isFile() || stat.isSymbolicLink() || realpathSync(resolved) !== resolved) {
+    throw new Error(`Live evaluation ${label} is not a regular file: ${resolved}`);
+  }
+  return resolved;
+}
+
+function resolveRelativeArtifactDependency(artifact: string, specifier: string, artifactProjectRoot: string): string {
+  const base = resolve(dirname(artifact), specifier);
+  const candidates = specifier.endsWith('.js') || specifier.endsWith('.json')
+    ? [base] : [`${base}.js`, join(base, 'index.js'), `${base}.json`];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return identityRegularFile(candidate, artifactProjectRoot, 'compiled dependency');
+  }
+  throw new Error(`Live evaluation compiled closure has a missing local dependency: ${specifier} from ${artifact}`);
+}
+
+function compiledArtifactClosure(artifactProjectRoot: string, entries: string[]): string[] {
+  const closure = new Set<string>();
+  const pending = [...entries];
+  const localRequire = /\brequire\(\s*['"](\.{1,2}\/[^'"]+)['"]\s*\)/g;
+  while (pending.length) {
+    const next = pending.pop()!;
+    const artifact = identityRegularFile(next, artifactProjectRoot, 'compiled artifact');
+    if (closure.has(artifact)) continue;
+    closure.add(artifact);
+    const content = readFileSync(artifact, 'utf8');
+    localRequire.lastIndex = 0;
+    for (let match = localRequire.exec(content); match; match = localRequire.exec(content)) {
+      const dependency = resolveRelativeArtifactDependency(artifact, match[1], artifactProjectRoot);
+      if (!closure.has(dependency)) pending.push(dependency);
+    }
+  }
+  return [...closure].sort();
+}
+
+function parseEvaluationLiveBuildIdentity(bytes: Buffer): EvaluationLiveBuildIdentity {
+  let parsed: unknown;
+  try { parsed = JSON.parse(bytes.toString('utf8')); }
+  catch { throw new Error('Live evaluation build identity is malformed'); }
+  if (!isRecord(parsed) || parsed.schemaVersion !== 1 || typeof parsed.sourceRevision !== 'string' ||
+      !/^[a-f0-9]{40}$/.test(parsed.sourceRevision) || !Array.isArray(parsed.entries) ||
+      typeof parsed.forkSourceTree !== 'string' || !/^[a-f0-9]{40}$/.test(parsed.forkSourceTree) ||
+      typeof parsed.forkBinarySha256 !== 'string' || !hashPattern.test(parsed.forkBinarySha256) ||
+      typeof parsed.contentDigest !== 'string' || !hashPattern.test(parsed.contentDigest)) {
+    throw new Error('Live evaluation build identity is malformed');
+  }
+  const entries = parsed.entries.map((entry): EvaluationLiveArtifactEntry => {
+    if (!isRecord(entry) || !identityPathSegment(entry.source) || !identityPathSegment(entry.artifact) ||
+        !entry.source.endsWith('.ts') || !(entry.artifact.endsWith('.js') || entry.artifact.endsWith('.json')) ||
+        typeof entry.sourceSha256 !== 'string' || !hashPattern.test(entry.sourceSha256) ||
+        typeof entry.artifactSha256 !== 'string' || !hashPattern.test(entry.artifactSha256)) {
+      throw new Error('Live evaluation build identity entry is malformed');
+    }
+    return { source: entry.source, artifact: entry.artifact, sourceSha256: entry.sourceSha256,
+      artifactSha256: entry.artifactSha256 };
+  }).sort((left, right) => left.artifact.localeCompare(right.artifact));
+  if (!entries.length || new Set(entries.map((entry) => entry.artifact)).size !== entries.length ||
+      new Set(entries.map((entry) => entry.source)).size !== entries.length) {
+    throw new Error('Live evaluation build identity closure is malformed');
+  }
+  const identity: EvaluationLiveBuildIdentity = { schemaVersion: 1, sourceRevision: parsed.sourceRevision,
+    entries, forkSourceTree: parsed.forkSourceTree, forkBinarySha256: parsed.forkBinarySha256,
+    contentDigest: parsed.contentDigest };
+  const expectedDigest = sha256(JSON.stringify({ sourceRevision: identity.sourceRevision,
+    entries: identity.entries, forkSourceTree: identity.forkSourceTree,
+    forkBinarySha256: identity.forkBinarySha256 }));
+  if (identity.contentDigest !== expectedDigest) throw new Error('Live evaluation build identity content digest mismatch');
+  return identity;
+}
+
+function sourceRevisionForLiveArtifact(apiRoot: string, override?: string): string {
+  if (override !== undefined) {
+    if (!/^[a-f0-9]{40}$/.test(override)) throw new Error('Live evaluation source revision is malformed');
+    return override;
+  }
+  const revision = execFileSync('git', ['rev-parse', 'HEAD'], {
+    cwd: resolve(apiRoot, '../..'), encoding: 'utf8', timeout: 10_000,
+  }).trim();
+  if (!/^[a-f0-9]{40}$/.test(revision)) throw new Error('Live evaluation source revision is unavailable');
+  return revision;
+}
+
+function forkSourceTreeForLiveArtifact(apiRoot: string, sourceRevision: string): string {
+  const tree = execFileSync('git', ['rev-parse', `${sourceRevision}:apps/opencode_fork`], {
+    cwd: resolve(apiRoot, '../..'), encoding: 'utf8', timeout: 10_000,
+  }).trim();
+  if (!/^[a-f0-9]{40}$/.test(tree)) throw new Error('Live evaluation fork source tree is unavailable');
+  return tree;
+}
+
+function assertCleanForkWorktreeForLiveArtifact(apiRoot: string): void {
+  const status = execFileSync('git', ['status', '--porcelain', '--untracked-files=all', '--', 'apps/opencode_fork'], {
+    cwd: resolve(apiRoot, '../..'), encoding: 'utf8', timeout: 10_000,
+  }).trim();
+  if (status) throw new Error('Live evaluation fork source has uncommitted changes');
+}
+
+function forkBinaryProvenanceVersion(sourceRevision: string, forkSourceTree: string): string {
+  return `0.0.0-rhythm-${sourceRevision}-${forkSourceTree}`;
+}
+
+function forkBinaryProvenanceVersionForLiveArtifact(engineBinary: string): string {
+  try {
+    return execFileSync(engineBinary, ['--version'], {
+      encoding: 'utf8', timeout: 10_000, maxBuffer: 1024,
+    }).trim();
+  } catch {
+    throw new Error('Live evaluation fork binary provenance is unavailable');
+  }
+}
+
+/** Gated live coverage requires a reviewed compiled closure, fork source tree, and fork binary. */
+export function assertEvaluationLiveArtifactFreshness(input: {
+  sourceRoot?: string;
+  artifactRoot?: string;
+  identityPath?: string;
+  engineBinary?: string;
+  sourceRevision?: string;
+} = {}): string {
+  const apiRoot = resolve(__dirname, '../..');
+  const sourceRoot = resolve(input.sourceRoot ?? join(apiRoot, 'src', 'services'));
+  const artifactRoot = resolve(input.artifactRoot ?? join(apiRoot, 'dist', 'services'));
+  const sourceProjectRoot = dirname(sourceRoot);
+  const artifactProjectRoot = dirname(artifactRoot);
+  const identityPath = resolve(input.identityPath ?? join(artifactProjectRoot, 'org-evaluation-live-build-identity.json'));
+  if (!input.engineBinary) throw new Error('Live evaluation requires the reviewed fork binary path');
+  const identity = parseEvaluationLiveBuildIdentity(readFileSync(
+    identityRegularFile(identityPath, artifactProjectRoot, 'build identity'),
+  ));
+  const sourceRevision = sourceRevisionForLiveArtifact(apiRoot, input.sourceRevision);
+  if (identity.sourceRevision !== sourceRevision) {
+    throw new Error('Live evaluation build identity source revision differs from reviewed source');
+  }
+  const forkSourceTree = forkSourceTreeForLiveArtifact(apiRoot, sourceRevision);
+  if (identity.forkSourceTree !== forkSourceTree) {
+    throw new Error('Live evaluation fork source tree differs from reviewed source');
+  }
+  const runtimeArtifact = identityRegularFile(join(artifactRoot, 'org_evaluation_runtime.js'),
+    artifactProjectRoot, 'runtime artifact');
+  const workerEntryArtifact = identityRegularFile(join(artifactRoot, 'org_evaluation_worker_entry.js'),
+    artifactProjectRoot, 'worker entry artifact');
+  const actualClosure = compiledArtifactClosure(artifactProjectRoot, [runtimeArtifact, workerEntryArtifact])
+    .map((path) => relative(artifactProjectRoot, path)).sort();
+  const expectedClosure = identity.entries.map((entry) => entry.artifact).sort();
+  if (JSON.stringify(actualClosure) !== JSON.stringify(expectedClosure)) {
+    throw new Error('Live evaluation compiled closure differs from build identity');
+  }
+  for (const entry of identity.entries) {
+    const source = identityRegularFile(join(sourceProjectRoot, entry.source), sourceProjectRoot, 'reviewed source');
+    const artifact = identityRegularFile(join(artifactProjectRoot, entry.artifact), artifactProjectRoot, 'compiled artifact');
+    if (sha256(readFileSync(source)) !== entry.sourceSha256) {
+      throw new Error(`Live evaluation source digest mismatch: ${entry.source}`);
+    }
+    if (sha256(readFileSync(artifact)) !== entry.artifactSha256) {
+      throw new Error(`Live evaluation artifact digest mismatch: ${entry.artifact}`);
+    }
+  }
+  const engineBinary = identityRegularFile(input.engineBinary, null, 'fork binary');
+  if (sha256(readFileSync(engineBinary)) !== identity.forkBinarySha256) {
+    throw new Error('Live evaluation fork binary digest mismatch');
+  }
+  if (forkBinaryProvenanceVersionForLiveArtifact(engineBinary) !==
+      forkBinaryProvenanceVersion(sourceRevision, forkSourceTree)) {
+    throw new Error('Live evaluation fork binary provenance differs from reviewed source');
+  }
+  assertCleanForkWorktreeForLiveArtifact(apiRoot);
+  return runtimeArtifact;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function controlledFixtureCommand(): string[] {
+  return [process.execPath, join(__dirname, 'org_evaluation_mcp_fixture.js')];
+}
+
+function matchesControlledFixtureCommand(value: unknown): boolean {
+  const expected = controlledFixtureCommand();
+  return Array.isArray(value) && value.length === expected.length &&
+    value.every((part, index) => part === expected[index]);
+}
+
+/** Add only the second code-owned fixture process after fixture validation. */
+function configureControlledFixtureServers(fixtureConfig: string): void {
+  const configPath = join(fixtureConfig, 'opencode.json');
+  if (lstatSync(configPath).isSymbolicLink()) throw new Error('Evaluation fixture config is a symlink');
+  const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as unknown;
+  if (!isRecord(parsed) || !isRecord(parsed.mcp)) throw new Error('Evaluation fixture has no controlled MCP map');
+  const mcp = parsed.mcp;
+  const primary = mcp[CONTROLLED_EVALUATION_FIXTURE_SERVERS[0]];
+  const control = mcp[CONTROLLED_EVALUATION_FIXTURE_SERVERS[1]];
+  const isControlledEntry = (entry: unknown): boolean => isRecord(entry) && entry.type === 'local' &&
+    matchesControlledFixtureCommand(entry.command);
+  if (!isControlledEntry(primary) || (control !== undefined && !isControlledEntry(control))) {
+    throw new Error('Evaluation fixture MCP command is not code-owned');
+  }
+  mcp[CONTROLLED_EVALUATION_FIXTURE_SERVERS[0]] = {
+    type: 'local', command: controlledFixtureCommand(),
+    environment: { RHYTHM_EVALUATION_FIXTURE_SERVER: CONTROLLED_EVALUATION_FIXTURE_SERVERS[0] },
+  };
+  mcp[CONTROLLED_EVALUATION_FIXTURE_SERVERS[1]] = {
+    type: 'local', command: controlledFixtureCommand(),
+    environment: { RHYTHM_EVALUATION_FIXTURE_SERVER: CONTROLLED_EVALUATION_FIXTURE_SERVERS[1] },
+  };
+  chmodSync(configPath, 0o600);
+  try { writeFileSync(configPath, JSON.stringify(parsed), { mode: 0o600 }); }
+  finally { chmodSync(configPath, 0o400); }
+}
+
+type ValidationHeldoutCapability = {
+  server: typeof EVALUATION_HELDOUT_SERVER;
+  tool: 'read_heldout';
+  taskKey: string;
+};
+
+type HeldOutOracleBinding = {
+  taskKey: string;
+  /** This opaque value stays in the parent process and the held-out server closure. */
+  oracle: string;
+};
+
+export interface EvaluationHeldOutOracleAuthority {
+  acquire(jobId: string, taskKey: string): HeldOutOracleBinding;
+  release(jobId: string, taskKey: string): void;
+}
+
+/** Retains one parent-memory oracle for the original/final arms of a frozen validation task. */
+export function createEvaluationHeldOutOracleAuthority(): EvaluationHeldOutOracleAuthority {
+  const bindings = new Map<string, HeldOutOracleBinding>();
+  const keyFor = (jobId: string, taskKey: string): string => {
+    if (!/^[A-Za-z0-9._:-]{1,256}$/.test(jobId) || !/^[a-zA-Z0-9_-]{1,64}$/.test(taskKey)) {
+      throw new Error('Evaluation held-out oracle authority key is invalid');
+    }
+    return JSON.stringify([jobId, taskKey]);
+  };
+  return {
+    acquire: (jobId, taskKey) => {
+      const key = keyFor(jobId, taskKey);
+      let binding = bindings.get(key);
+      if (!binding) {
+        binding = { taskKey, oracle: randomBytes(32).toString('base64url') };
+        bindings.set(key, binding);
+      }
+      return binding;
+    },
+    release: (jobId, taskKey) => { bindings.delete(keyFor(jobId, taskKey)); },
+  };
+}
+
+function validationHeldoutBinding(input: {
+  jobId: string;
+  phase: 'probe' | 'validation';
+  role: 'original' | 'variant' | 'composition' | 'final';
+  task: { key: string };
+  validationCapability?: ValidationHeldoutCapability;
+  authority: EvaluationHeldOutOracleAuthority;
+}): HeldOutOracleBinding | null {
+  if (input.phase !== 'validation') {
+    if (input.validationCapability) throw new Error('Held-out capability is permitted only during final validation');
+    return null;
+  }
+  const capability = input.validationCapability;
+  if (!capability || input.role !== 'original' && input.role !== 'final' ||
+      capability.server !== EVALUATION_HELDOUT_SERVER || capability.tool !== 'read_heldout' ||
+      !/^[a-zA-Z0-9_-]{1,64}$/.test(capability.taskKey) || capability.taskKey !== input.task.key) {
+    throw new Error('Final validation requires the code-owned held-out capability');
+  }
+  return input.authority.acquire(input.jobId, capability.taskKey);
+}
+
+type RunningHeldOutFixture = {
+  baseURL: string;
+  port: number;
+  /** Retained only by this parent-process object for local result scoring. */
+  oracle: string;
+  validationHeldout: ValidationHeldoutCapability;
+  /** A parent-memory record of authenticated calls; never copied into worker inputs. */
+  receipts(): EvaluationParentHeldOutReceipt[];
+  configure(configPath: string): void;
+  close(): Promise<void>;
+};
+
+function heldoutEngineVerifier(enginePort: number): EvaluationFixtureCallVerifier {
+  if (!Number.isInteger(enginePort) || enginePort < 1024 || enginePort > 65535 ||
+      [4001, 4002, 4096, 4098].includes(enginePort)) {
+    throw new Error('Held-out fixture engine port is invalid or reserved');
+  }
+  let verifier: ReturnType<typeof createIsolatedTrustedMcpVerifier> | null = null;
+  return {
+    verify: async (value, expectedToolName, now, nonceScope) => {
+      if (!verifier) {
+        const response = await fetch(`http://127.0.0.1:${enginePort}/global/rhythm/security-key`, {
+          headers: { accept: 'application/json' }, signal: AbortSignal.timeout(2_000),
+        });
+        if (!response.ok) throw new Error('Held-out fixture could not read the private engine security key');
+        verifier = createIsolatedTrustedMcpVerifier(await response.json());
+      }
+      return verifier.verify(value, expectedToolName, now, nonceScope);
+    },
+    dispose: () => verifier?.dispose(),
+  };
+}
+
+function configureHeldOutFixtureServer(configPath: string, baseURL: string): void {
+  if (lstatSync(configPath).isSymbolicLink()) throw new Error('Evaluation held-out config is a symlink');
+  const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as unknown;
+  if (!isRecord(parsed) || !isRecord(parsed.mcp) || Object.hasOwn(parsed.mcp, EVALUATION_HELDOUT_SERVER)) {
+    throw new Error('Evaluation held-out config cannot be injected safely');
+  }
+  let endpoint: URL;
+  try { endpoint = new URL(baseURL); }
+  catch { throw new Error('Evaluation held-out endpoint is invalid'); }
+  if (endpoint.protocol !== 'http:' || endpoint.hostname !== '127.0.0.1' || !endpoint.port ||
+      endpoint.pathname !== '/mcp' || endpoint.search || endpoint.hash || endpoint.username || endpoint.password ||
+      [4000, 4001, 4002, 4096, 4098].includes(Number(endpoint.port))) {
+    throw new Error('Evaluation held-out endpoint is not privately bound');
+  }
+  parsed.mcp[EVALUATION_HELDOUT_SERVER] = { type: 'remote', url: baseURL, oauth: false };
+  chmodSync(configPath, 0o600);
+  try { writeFileSync(configPath, JSON.stringify(parsed), { mode: 0o600 }); }
+  finally { chmodSync(configPath, 0o400); }
+}
+
+async function requestBody(request: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  for await (const chunk of request) {
+    const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    bytes += value.length;
+    if (bytes > 65_536) throw new Error('Held-out MCP request exceeds its size bound');
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function sendMcpJson(response: ServerResponse, status: number, body: unknown): void {
+  response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  response.end(JSON.stringify(body));
+}
+
+async function serveHeldOutMcpRequest(fixture: OrgEvaluationMcpFixture,
+  request: IncomingMessage, response: ServerResponse): Promise<void> {
+  if (request.method !== 'POST' || request.url !== '/mcp') {
+    response.writeHead(405, { allow: 'POST', 'cache-control': 'no-store' });
+    response.end();
+    return;
+  }
+  try {
+    const parsed = JSON.parse(await requestBody(request)) as unknown;
+    if (!isRecord(parsed)) {
+      sendMcpJson(response, 400, { jsonrpc: '2.0', id: null,
+        error: { code: -32600, message: 'Invalid MCP request' } });
+      return;
+    }
+    const result = await fixture.handle(parsed);
+    if (result === null) {
+      response.writeHead(202, { 'cache-control': 'no-store' });
+      response.end();
+      return;
+    }
+    sendMcpJson(response, 200, result);
+  } catch {
+    sendMcpJson(response, 400, { jsonrpc: '2.0', id: null,
+      error: { code: -32700, message: 'Held-out MCP request failed' } });
+  }
+}
+
+/** A parent-owned, loopback-only fixture whose oracle is never serialized into worker inputs. */
+export async function startEvaluationHeldOutFixtureAsync(input: {
+  workerRoot: string;
+  jobId: string;
+  taskKey: string;
+  oracle?: string;
+  enginePort?: number;
+  verifier?: EvaluationFixtureCallVerifier;
+}): Promise<RunningHeldOutFixture> {
+  if (!temporaryPath(input.workerRoot) || !existsSync(input.workerRoot) ||
+      lstatSync(input.workerRoot).isSymbolicLink() || !/^[A-Za-z0-9._:-]{1,256}$/.test(input.jobId) ||
+      !/^[a-zA-Z0-9_-]{1,64}$/.test(input.taskKey)) {
+    throw new Error('Evaluation held-out fixture requires a private worker root and frozen task key');
+  }
+  const oracle = input.oracle ?? randomBytes(32).toString('base64url');
+  if (!/^[A-Za-z0-9_-]{16,128}$/.test(oracle)) throw new Error('Evaluation held-out oracle is invalid');
+  const verifier = input.verifier ?? heldoutEngineVerifier(input.enginePort ?? NaN);
+  const receipts: EvaluationParentHeldOutReceipt[] = [];
+  const fixture = new OrgEvaluationMcpFixture(input.workerRoot, EVALUATION_HELDOUT_SERVER, {
+    heldout: { taskKey: input.taskKey, oracle }, verifier,
+    onHeldoutCall: (receipt) => receipts.push({ jobId: input.jobId, ...receipt }),
+  });
+  const server = createServer((request, response) => {
+    void serveHeldOutMcpRequest(fixture, request, response);
+  });
+  try {
+    await new Promise<void>((resolveListen, rejectListen) => {
+      server.once('error', rejectListen);
+      server.listen(0, '127.0.0.1', resolveListen);
+    });
+    const address = server.address();
+    if (!address || typeof address === 'string' || !Number.isInteger(address.port)) {
+      throw new Error('Evaluation held-out fixture listener is unavailable');
+    }
+    const baseURL = `http://127.0.0.1:${address.port}/mcp`;
+    let closed = false;
+    return {
+      baseURL, port: address.port, oracle,
+      validationHeldout: { server: EVALUATION_HELDOUT_SERVER, tool: 'read_heldout', taskKey: input.taskKey },
+      receipts: () => receipts.map((receipt) => ({ ...receipt })),
+      configure: (configPath) => configureHeldOutFixtureServer(configPath, baseURL),
+      close: async () => {
+        if (closed) return;
+        closed = true;
+        try {
+          await new Promise<void>((resolveClose, rejectClose) => {
+            server.close((error) => error ? rejectClose(error) : resolveClose());
+          });
+        } finally { verifier.dispose?.(); }
+      },
+    };
+  } catch (error) {
+    verifier.dispose?.();
+    await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+    throw error;
+  }
 }
 
 /** Reject unsafe inputs before spawning anything. The worker rechecks real paths and file modes. */
@@ -100,6 +562,7 @@ export function assertEvaluationWorkerInput(input: EvaluationWorkerInput): void 
         !external.port || external.pathname !== '/' || external.search || external.hash ||
         input.externalSource.token.length < 32 ||
         !/^[a-f0-9]{64}$/.test(input.externalSource.sha256) ||
+        !/^[a-f0-9]{64}$/.test(input.externalSource.contentSha256) ||
         Number(external.port) === input.enginePort ||
         [4000, 4001, 4002, 4096, 4098].includes(Number(external.port))) {
       throw new Error('Evaluation external source receiver is not privately bound');
@@ -245,6 +708,7 @@ export function buildEvaluationWorkerEnvironment(
     ...(input.externalSource ? {
       RHYTHM_EVALUATION_EXTERNAL_SOURCE_URL: input.externalSource.url,
       RHYTHM_EVALUATION_EXTERNAL_SOURCE_SHA256: input.externalSource.sha256,
+      RHYTHM_EVALUATION_EXTERNAL_SOURCE_CONTENT_SHA256: input.externalSource.contentSha256,
       RHYTHM_EVALUATION_EXTERNAL_RECEIVER_URL: input.externalSource.receiverURL,
       RHYTHM_EVALUATION_EXTERNAL_RECEIVER_TOKEN: input.externalSource.token,
     } : {}),
@@ -263,11 +727,18 @@ function policyString(path: string): string {
 export function evaluationSandboxPolicy(input: {
   workerRoot: string; programRoots: string[]; enginePort: number; relayPort: number;
   webhookPort?: number; publicationPort?: number; externalSourcePort?: number; managedPort?: number;
+  heldoutPort?: number;
   pinnedBinary?: string;
 }): string {
   if (!temporaryPath(input.workerRoot) || input.programRoots.length === 0 ||
       !Number.isInteger(input.enginePort) || !Number.isInteger(input.relayPort)) {
     throw new Error('Evaluation sandbox roots are invalid');
+  }
+  if (input.heldoutPort !== undefined && (!Number.isInteger(input.heldoutPort) ||
+      input.heldoutPort < 1024 || input.heldoutPort > 65_535 ||
+      input.heldoutPort === input.enginePort || input.heldoutPort === input.relayPort ||
+      [4000, 4001, 4002, 4096, 4098].includes(input.heldoutPort))) {
+    throw new Error('Evaluation held-out port is invalid or reserved');
   }
   if (input.pinnedBinary &&
       (input.pinnedBinary !== join(realpathSync(input.workerRoot), 'opencode') ||
@@ -340,6 +811,7 @@ export function evaluationSandboxPolicy(input: {
       `(allow network-outbound (remote ip "localhost:${input.externalSourcePort}"))`,
     ] : []),
     ...(input.managedPort ? [`(allow network-outbound (remote ip \"localhost:${input.managedPort}\"))`] : []),
+    ...(input.heldoutPort ? [`(allow network-outbound (remote ip \"localhost:${input.heldoutPort}\"))`] : []),
   ].join('\n');
 }
 
@@ -348,6 +820,8 @@ interface EvaluationSandboxRunInput {
   request: Omit<EvaluationMaterializeRequest, 'dbPath' | 'workerRoot'>;
   engineBinary: string;
   relayToken: string;
+  /** Runtime-only; never copied into config, workspace, environment, or worker JSON. */
+  heldout?: { jobId: string; taskKey: string; oracle: string };
   timeoutMs?: number;
   managedToolVetting?: import('./org_evaluation_external_effects').ToolInstallEvaluationVettingReceipt;
 }
@@ -355,6 +829,67 @@ interface EvaluationSandboxRunInput {
 interface EvaluationSandboxExecuteInput extends EvaluationSandboxRunInput {
   execution: Omit<EvaluationExecuteRequest,
     keyof EvaluationMaterializeRequest | 'workspacePath'>;
+}
+
+type EvaluationWorkerChildRequest = EvaluationMaterializeRequest |
+  (EvaluationExecuteRequest & { mode: 'execute' });
+
+type PendingParentRouteAttestation = {
+  jobId: string;
+  taskKey: string;
+  token: string;
+  route: EvaluationParentRouteAttestation['route'];
+};
+
+function expectedEvaluationRoute(request: Pick<EvaluationMaterializeRequest, 'kind' | 'baseline'>): EvaluationParentRouteAttestation['route'] {
+  const routed = request.kind === 'create-recipe' || request.kind === 'refine-recipe' ||
+    request.kind === 'refine-task' || request.kind === 'webhook-wiring';
+  if (!routed) return 'root';
+  return request.baseline && (request.kind === 'create-recipe' || request.kind === 'webhook-wiring')
+    ? 'absent' : 'routed';
+}
+
+/** Decode one capability-gated worker route event from the parent-private fd 3. */
+function parentRouteAttestationFromPipe(value: string,
+  expected: PendingParentRouteAttestation): EvaluationParentRouteAttestation {
+  if (!value.endsWith('\n') || value.slice(0, -1).includes('\n') || Buffer.byteLength(value) > 4096) {
+    throw new Error('Evaluation route attestation is malformed');
+  }
+  let parsed: unknown;
+  try { parsed = JSON.parse(value.slice(0, -1)); }
+  catch { throw new Error('Evaluation route attestation is malformed'); }
+  if (!isRecord(parsed) || parsed.type !== 'selected-route' || parsed.token !== expected.token ||
+      parsed.taskKey !== expected.taskKey || parsed.route !== expected.route || !hash64(parsed.outputHash) ||
+      (parsed.route === 'absent'
+        ? parsed.sessionId !== null
+        : typeof parsed.sessionId !== 'string' || !/^[A-Za-z0-9._:-]{1,256}$/.test(parsed.sessionId))) {
+    throw new Error('Evaluation route attestation is malformed');
+  }
+  const sessionId = parsed.sessionId as string | null;
+  return { jobId: expected.jobId, taskKey: expected.taskKey, route: expected.route,
+    sessionId, outputHash: parsed.outputHash };
+}
+
+/** Build the complete serialized parent-to-worker request without any runtime-only oracle state. */
+export function buildEvaluationWorkerRequest(input: {
+  request: Omit<EvaluationMaterializeRequest, 'dbPath' | 'workerRoot'>;
+  prepared: Pick<PreparedEvaluationWorkerFilesystem, 'dbPath' | 'workspacePath'>;
+  workerRoot: string;
+  managedToolVetting?: import('./org_evaluation_external_effects').ToolInstallEvaluationVettingReceipt;
+  execution?: Omit<EvaluationExecuteRequest, keyof EvaluationMaterializeRequest | 'workspacePath'>;
+  validationHeldout?: EvaluationValidationHeldout;
+}): EvaluationWorkerChildRequest {
+  const base: EvaluationMaterializeRequest = {
+    ...input.request, dbPath: input.prepared.dbPath, workerRoot: input.workerRoot,
+    workspacePath: input.prepared.workspacePath, managedToolVetting: input.managedToolVetting,
+  };
+  if (!input.execution) return base;
+  return {
+    ...base, ...input.execution,
+    ...(input.validationHeldout ? { validationHeldout: input.validationHeldout } : {}),
+    workspacePath: input.prepared.workspacePath,
+    mode: 'execute',
+  };
 }
 
 /** Materialize with the production validator/applier inside a disposable child. */
@@ -388,11 +923,23 @@ export async function materializeCandidateInSandboxAsync(
       dbPath: prepared.dbPath, workspacePath: prepared.workspacePath,
       enginePort: input.worker.enginePort, ownerUserId: 900_000_001,
       pinnedBinary }) : null;
+  let heldoutFixture: RunningHeldOutFixture | null = null;
+  let pendingRouteAttestation: PendingParentRouteAttestation | null = null;
+  let parentRouteAttestation: EvaluationParentRouteAttestation | undefined;
   try {
+  if (input.heldout) {
+    if (!('execution' in input)) throw new Error('Held-out fixture is valid only for an execution arm');
+    heldoutFixture = await startEvaluationHeldOutFixtureAsync({ workerRoot: input.worker.workerRoot,
+      jobId: input.heldout.jobId, taskKey: input.heldout.taskKey,
+      oracle: input.heldout.oracle, enginePort: input.worker.enginePort });
+    heldoutFixture.configure(join(prepared.configPath, 'opencode.json'));
+    pendingRouteAttestation = { jobId: input.heldout.jobId, taskKey: input.heldout.taskKey,
+      token: randomBytes(32).toString('base64url'), route: expectedEvaluationRoute(input.request) };
+  }
   const environment = buildEvaluationWorkerEnvironment(
     input.worker, prepared, pinnedBinary, input.relayToken, managedBridge ?? undefined, privateNpm,
   );
-  if ('execution' in input) {
+  if ('execution' in input && !heldoutFixture) {
     const fixtureDir = join(prepared.workspacePath, 'fixtures');
     mkdirSync(fixtureDir, { recursive: true, mode: 0o700 });
     writeFileSync(join(fixtureDir, 'request.json'), JSON.stringify({
@@ -413,6 +960,7 @@ export async function materializeCandidateInSandboxAsync(
     externalSourcePort: input.worker.externalSource
       ? Number(new URL(input.worker.externalSource.receiverURL).port) : undefined,
     managedPort: managedBridge?.port,
+    heldoutPort: heldoutFixture?.port,
     pinnedBinary,
     programRoots: [
       distRoot,
@@ -432,24 +980,29 @@ export async function materializeCandidateInSandboxAsync(
       resolve(process.execPath),
     ].filter(existsSync),
   }), { mode: 0o600 });
-  const request = {
-    ...input.request, dbPath: prepared.dbPath, workerRoot: input.worker.workerRoot,
-    workspacePath: prepared.workspacePath,
+  const execution = 'execution' in input ? { ...input.execution } : undefined;
+  if (execution) {
+    // This value is parent-authenticated only; never accept a caller-provided worker token.
+    delete execution.routeAttestation;
+    if (pendingRouteAttestation) execution.routeAttestation = { token: pendingRouteAttestation.token };
+  }
+  const request = buildEvaluationWorkerRequest({
+    request: input.request, prepared, workerRoot: input.worker.workerRoot,
     managedToolVetting: input.managedToolVetting,
-    ...('execution' in input ? {
-      ...input.execution,
-      workspacePath: prepared.workspacePath,
-      mode: 'execute' as const,
+    ...(execution ? {
+      execution,
+      ...(heldoutFixture ? { validationHeldout: heldoutFixture.validationHeldout } : {}),
     } : {}),
-  };
+  });
   let result: EvaluationMaterializedConfiguration | EvaluationWorkerExecution;
   let managedObservations: Array<Record<string, unknown>> = [];
   result = await new Promise<EvaluationMaterializedConfiguration | EvaluationWorkerExecution>((resolveResult, rejectResult) => {
     const child = spawn('/usr/bin/sandbox-exec', ['-f', policyPath, process.execPath, modulePath], {
-      env: environment, cwd: prepared.workspacePath, stdio: ['pipe', 'pipe', 'pipe'], detached: true,
+      env: environment, cwd: prepared.workspacePath, stdio: ['pipe', 'pipe', 'pipe', 'pipe'], detached: true,
     });
     let stdout = '';
     let stderr = '';
+    let routeAttestationOutput = '';
     const limit = 256_000;
     const timeout = setTimeout(() => {
       try { process.kill(-child.pid!, 'SIGKILL'); } catch { /* already exited */ }
@@ -462,12 +1015,29 @@ export async function materializeCandidateInSandboxAsync(
       stderr += bytes.toString('utf8');
       if (stderr.length > limit) child.kill('SIGKILL');
     });
+    if (pendingRouteAttestation) {
+      const routeChannel = child.stdio[3];
+      if (!routeChannel) {
+        clearTimeout(timeout);
+        child.kill('SIGKILL');
+        rejectResult(new Error('Evaluation route attestation channel is unavailable'));
+        return;
+      }
+      routeChannel.on('data', (bytes: Buffer) => {
+        routeAttestationOutput += bytes.toString('utf8');
+        if (Buffer.byteLength(routeAttestationOutput) > 4096) child.kill('SIGKILL');
+      });
+    }
     child.on('error', (error) => { clearTimeout(timeout); rejectResult(error); });
     child.on('close', (code, signal) => {
       clearTimeout(timeout);
       if (code !== 0) {
         rejectResult(new Error(`Evaluation sandbox failed (${code}, ${signal ?? 'no-signal'}): ${stderr.slice(-2000)}`));
         return;
+      }
+      if (pendingRouteAttestation) {
+        try { parentRouteAttestation = parentRouteAttestationFromPipe(routeAttestationOutput, pendingRouteAttestation); }
+        catch (error) { rejectResult(error); return; }
       }
       const marker = stdout.split('\n').find((line) => line.startsWith('RHYTHM_EVALUATION_RESULT:'));
       if (!marker) { rejectResult(new Error('Evaluation sandbox returned no materialization receipt')); return; }
@@ -491,10 +1061,15 @@ export async function materializeCandidateInSandboxAsync(
   if (managedBridge) managedObservations = await managedBridge.close();
   if ('execution' in input && 'toolEvents' in result) {
     result.managedReceiverObservations = managedObservations;
+    // The child can forge every serialized field under workerRoot. Replace any
+    // child-supplied receipts and route claims with parent-only observations.
+    result.parentHeldoutReceipts = heldoutFixture?.receipts() ?? [];
+    result.parentRouteAttestation = parentRouteAttestation;
   }
   return result;
   } finally {
     // Success path closes above to collect observations; repeated close is safe.
+    await heldoutFixture?.close();
     if (managedBridge) await managedBridge.close();
   }
 }
@@ -549,6 +1124,16 @@ export function evaluationArmModel(snapshot: OrgEvaluationTargetSnapshot, kind: 
   return model;
 }
 
+/** Original controls need their own observable baseline proof, not candidate effects. */
+export function originalArmRequiredEffects(kind: OrgEvaluationProposalKind): readonly string[] {
+  if (kind === 'create-agent') return ['target-absent', 'agent-output'];
+  if (kind === 'create-recipe' || kind === 'webhook-wiring') return ['target-absent'];
+  if (kind === 'refine-recipe') return ['recipe-selected'];
+  if (kind === 'refine-task') return ['scheduled-task-fired'];
+  if (kind === 'tool-install') return ['agent-output', 'managed-original-absent'];
+  return ['agent-output'];
+}
+
 async function startPublicationForArm(snapshot: OrgEvaluationTargetSnapshot, changeJson: string,
   baseline: boolean): Promise<{
     receiver: Awaited<ReturnType<typeof startOrgEvaluationPublishReceiverAsync>>;
@@ -573,12 +1158,97 @@ async function startExternalSourceForArm(snapshot: OrgEvaluationTargetSnapshot, 
   return { receiver, token, source };
 }
 
+function externalSkillContentDigest(source: ReturnType<typeof externalSkillReceiverInput>): string {
+  return sha256(Buffer.from(source.bodyBase64, 'base64').toString('utf8').trim());
+}
+
+function hash64(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+}
+
+type HeldOutEvidenceExecution = {
+  sessionId: string;
+  output: string;
+  outputHash: string;
+  toolEvents: Array<Pick<EvaluationWorkerExecution['toolEvents'][number],
+    'type' | 'name' | 'status' | 'callId' | 'turnId' | 'partIndex' | 'resultContentHashes' | 'dispatch'> & {
+      part: Pick<EvaluationWorkerExecution['toolEvents'][number]['part'], 'messageID' | 'sessionID'>;
+    }>;
+  fixtureToolEvents: EvaluationWorkerExecution['fixtureToolEvents'];
+  parentHeldoutReceipts?: EvaluationWorkerExecution['parentHeldoutReceipts'];
+  parentRouteAttestation?: EvaluationWorkerExecution['parentRouteAttestation'];
+  scoredAnswer: EvaluationWorkerExecution['scoredAnswer'];
+};
+
+/** Bind the scored response to this exact held-out server call, not model text. */
+function hasHeldOutValidationEvidence(execution: HeldOutEvidenceExecution, taskKey: string, jobId?: string): boolean {
+  const { scoredAnswer } = execution;
+  if (!jobId || !scoredAnswer || scoredAnswer.outputHash !== execution.outputHash || !scoredAnswer.turnId ||
+      !Number.isSafeInteger(scoredAnswer.partIndex) || scoredAnswer.partIndex < 0 ||
+      !hash64(scoredAnswer.outputHash)) return false;
+  const route = execution.parentRouteAttestation;
+  if (!route || route.jobId !== jobId || route.taskKey !== taskKey ||
+      (route.route !== 'root' && route.route !== 'routed') || !route.sessionId ||
+      route.sessionId !== execution.sessionId || !hash64(route.outputHash) ||
+      route.outputHash !== execution.outputHash ||
+      route.outputHash !== createHash('sha256').update(execution.output).digest('hex')) return false;
+  const argumentsHash = createHash('sha256').update(JSON.stringify({ key: taskKey })).digest('hex');
+  return (execution.parentHeldoutReceipts ?? []).some((receipt) => {
+    if (receipt.jobId !== jobId || receipt.sessionId !== route.sessionId ||
+        receipt.taskKey !== taskKey || !receipt.turnId || !receipt.callId ||
+        receipt.argumentsHash !== argumentsHash || !hash64(receipt.outputHash)) return false;
+    // Child history is a consistency check only; it can withhold qualification,
+    // never create it without the parent-selected route and parent-held receipt above.
+    return execution.toolEvents.some((part) => {
+      if (part.type !== 'tool' || part.name !== 'mcp_dispatch' || part.status !== 'completed' ||
+          part.callId !== receipt.callId || part.part.sessionID !== receipt.sessionId ||
+          part.part.messageID !== receipt.turnId || part.turnId !== scoredAnswer.turnId ||
+          !Number.isSafeInteger(part.partIndex) || part.partIndex >= scoredAnswer.partIndex || !part.dispatch) return false;
+      const dispatch = part.dispatch;
+      return dispatch.family === 'mcp' && dispatch.action === 'execute' &&
+        dispatch.name === 'evaluation-heldout_read_heldout' && dispatch.argumentsHash === argumentsHash &&
+        part.resultContentHashes.some((hash) => hash === receipt.outputHash);
+    });
+  });
+}
+
+/** Score frozen observable assertions and treat held-out evidence as a separate eligibility gate. */
+export function scoreEvaluationExecution(input: {
+  task: { key: string; outputIncludes: readonly string[]; outputExcludes: readonly string[] };
+  execution: HeldOutEvidenceExecution;
+  heldoutTaskKey?: string;
+  jobId?: string;
+  effectMissing: readonly string[];
+  forceZeroScore?: boolean;
+}): {
+  positiveChecksMatched: string[];
+  forbiddenChecksMatched: string[];
+  heldoutEvidence: boolean;
+  missing: string[];
+  score: number;
+  status: 'pass' | 'inconclusive';
+} {
+  const positiveChecksMatched = input.task.outputIncludes.filter((needle) =>
+    input.execution.output.toLowerCase().includes(needle.toLowerCase()));
+  const forbiddenChecksMatched = input.task.outputExcludes.filter((needle) =>
+    input.execution.output.toLowerCase().includes(needle.toLowerCase()));
+  const heldoutEvidence = !input.heldoutTaskKey ||
+    hasHeldOutValidationEvidence(input.execution, input.heldoutTaskKey, input.jobId);
+  const missing = heldoutEvidence ? [...input.effectMissing]
+    : [...new Set([...input.effectMissing, 'held-out-fixture-read'])];
+  const score = input.forceZeroScore ? 0 : forbiddenChecksMatched.length ? 0
+    : input.task.outputIncludes.length ? positiveChecksMatched.length / input.task.outputIncludes.length : 1;
+  return { positiveChecksMatched, forbiddenChecksMatched, heldoutEvidence, missing, score,
+    status: missing.length ? 'inconclusive' : 'pass' };
+}
+
 /** Parent API boundary. All candidate bytes are applied in a new sandboxed worker. */
 export function createOrgEvaluationRuntimeAdapter(options: OrgEvaluationRuntimeAdapterOptions): OrgEvaluationRuntimePort {
   if (!temporaryPath(options.workerBaseRoot) || !existsSync(options.workerBaseRoot) ||
       !options.model.providerID || !options.model.modelID) {
     throw new Error('Evaluation runtime requires an owned temporary root and a pinned generation model');
   }
+  const heldoutAuthority = createEvaluationHeldOutOracleAuthority();
   const prepare: OrgEvaluationRuntimePort['prepare'] = async (input) => {
     const executionModel = evaluationArmModel(input.snapshot, input.kind, input.changeJson, input.role);
     const id = randomUUID();
@@ -594,12 +1264,13 @@ export function createOrgEvaluationRuntimeAdapter(options: OrgEvaluationRuntimeA
         ? await vetToolInstallCandidateAsync({ changeJson: input.changeJson,
           workerRoot: options.workerBaseRoot, validationSnapshot: input.snapshot }) : undefined;
       const fixture = prepareOrgEvaluationFixture(input.snapshot, {
-        fixtureRoot, safeMcpCommand: [process.execPath, join(__dirname, 'org_evaluation_mcp_fixture.js')], providerRelayUrl: url,
+        fixtureRoot, safeMcpCommand: controlledFixtureCommand(), providerRelayUrl: url,
         managedMcpCommand: input.kind === 'tool-install'
           ? [process.execPath, join(__dirname, 'org_evaluation_managed_mcp_shim.js')] : undefined,
         relayToken: 'prepare-only-no-provider-access', executionModel,
         publicationBaseURL: publication?.receiver.baseURL,
       });
+      configureControlledFixtureServers(fixture.fixtureConfig);
       const result = await materializeCandidateInSandboxAsync({
         worker: {
           candidateId: id, kind: input.kind, targetRef: input.targetRef,
@@ -611,6 +1282,7 @@ export function createOrgEvaluationRuntimeAdapter(options: OrgEvaluationRuntimeA
           externalSource: externalSource ? {
             url: externalSource.source.downloadUrl,
             sha256: externalSource.source.contentSha256,
+            contentSha256: externalSkillContentDigest(externalSource.source),
             receiverURL: externalSource.receiver.baseURL,
             token: externalSource.token,
           } : undefined,
@@ -639,6 +1311,9 @@ export function createOrgEvaluationRuntimeAdapter(options: OrgEvaluationRuntimeA
   return {
     prepare,
     execute: async (input) => {
+      const heldout = validationHeldoutBinding({ jobId: input.jobId, phase: input.phase,
+        role: input.candidate.role, task: input.task,
+        validationCapability: input.validationCapability, authority: heldoutAuthority });
       const executionModel = evaluationArmModel(input.snapshot, input.candidate.kind,
         input.candidate.changeJson, input.candidate.role);
       const id = randomUUID();
@@ -671,12 +1346,13 @@ export function createOrgEvaluationRuntimeAdapter(options: OrgEvaluationRuntimeA
           ? await vetToolInstallCandidateAsync({ changeJson: input.candidate.changeJson,
             workerRoot: options.workerBaseRoot, validationSnapshot: input.snapshot }) : undefined;
         const fixture = prepareOrgEvaluationFixture(input.snapshot, {
-          fixtureRoot, safeMcpCommand: [process.execPath, join(__dirname, 'org_evaluation_mcp_fixture.js')],
+          fixtureRoot, safeMcpCommand: controlledFixtureCommand(),
           managedMcpCommand: input.candidate.kind === 'tool-install'
             ? [process.execPath, join(__dirname, 'org_evaluation_managed_mcp_shim.js')] : undefined,
           providerRelayUrl: lease.baseURL, relayToken: lease.token, executionModel,
           publicationBaseURL: publication?.receiver.baseURL,
         });
+        configureControlledFixtureServers(fixture.fixtureConfig);
         const execution = await materializeCandidateInSandboxAsync({
           worker: {
             candidateId: input.candidate.id, kind: input.candidate.kind,
@@ -689,6 +1365,7 @@ export function createOrgEvaluationRuntimeAdapter(options: OrgEvaluationRuntimeA
             externalSource: externalSource ? {
               url: externalSource.source.downloadUrl,
               sha256: externalSource.source.contentSha256,
+              contentSha256: externalSkillContentDigest(externalSource.source),
               receiverURL: externalSource.receiver.baseURL,
               token: externalSource.token,
             } : undefined,
@@ -709,6 +1386,7 @@ export function createOrgEvaluationRuntimeAdapter(options: OrgEvaluationRuntimeA
             guardSentinelPath,
             guardNetworkUrl: `http://127.0.0.1:${guardAddress.port}/guard`,
           },
+          ...(heldout ? { heldout: { ...heldout, jobId: input.jobId } } : {}),
           engineBinary: options.engineBinary,
           managedToolVetting,
           relayToken: lease.token,
@@ -734,9 +1412,17 @@ export function createOrgEvaluationRuntimeAdapter(options: OrgEvaluationRuntimeA
           fixtureToolEvents: execution.fixtureToolEvents,
           providerToolCatalogs,
           observedEffects: execution.observedEffects,
-          trustedFixtureServers: ['evaluation-fixture'],
+          trustedFixtureServers: CONTROLLED_EVALUATION_FIXTURE_SERVERS,
         });
         execution.observedEffects.push(...scopeProof.events);
+        const delegationProof = verifyDelegationEffects({
+          kind: input.candidate.kind,
+          changeJson: input.candidate.changeJson,
+          snapshot: input.snapshot,
+          history: execution.delegationHistory,
+          fixtureToolEvents: execution.fixtureToolEvents,
+        });
+        execution.observedEffects.push(...delegationProof.events);
         const managedProof = input.candidate.kind === 'tool-install'
           ? verifyPrivateManagedEffects({ baseline: input.candidate.role === 'original',
             changeJson: input.candidate.changeJson,
@@ -744,12 +1430,8 @@ export function createOrgEvaluationRuntimeAdapter(options: OrgEvaluationRuntimeA
             vetting: managedToolVetting, execution }) : null;
         if (managedProof) execution.observedEffects.push(...managedProof.events);
         const required = input.candidate.role === 'original'
-          ? input.candidate.kind === 'create-recipe' || input.candidate.kind === 'webhook-wiring'
-            ? ['target-absent']
-            : input.candidate.kind === 'refine-recipe' ? ['recipe-selected']
-            : input.candidate.kind === 'refine-task' ? ['scheduled-task-fired']
-            : input.candidate.kind === 'tool-install' ? ['agent-output', 'managed-original-absent']
-            : ['agent-output'] : requiredEffectEvidence(input.candidate.kind, input.candidate.changeJson);
+          ? originalArmRequiredEffects(input.candidate.kind)
+          : requiredEffectEvidence(input.candidate.kind, input.candidate.changeJson);
         const publicationObservations = publication
           ? await publication.receiver.observations() : null;
         const externalObservations = externalSource
@@ -781,7 +1463,8 @@ export function createOrgEvaluationRuntimeAdapter(options: OrgEvaluationRuntimeA
           }
           const unavailable = unpublishedOrgSkillEvent({ name: publication.name,
             action: publication.action, publishedBody: publicationObservations.publishedBody,
-            requests: publicationObservations.requests });
+            requests: publicationObservations.requests,
+            historyParts: execution.toolEvents.map((event) => event.part) });
           if (unavailable) publicationEvents.push(unavailable);
         }
         execution.observedEffects.push(...publicationEvents);
@@ -794,17 +1477,18 @@ export function createOrgEvaluationRuntimeAdapter(options: OrgEvaluationRuntimeA
         }
         const observed = execution.observedEffects.map((event) => event.kind);
         const proof = verifyObservedEffects(input.candidate.kind, observed, input.candidate.changeJson);
-        const missing = input.candidate.role === 'original'
+        const effectMissing = input.candidate.role === 'original'
           ? required.filter((kind) => !observed.includes(kind)) : proof.missing;
-        const positive = input.task.outputIncludes.filter((needle) =>
-          execution.output.toLowerCase().includes(needle.toLowerCase()));
-        const forbidden = input.task.outputExcludes.filter((needle) =>
-          execution.output.toLowerCase().includes(needle.toLowerCase()));
-        const score = input.candidate.role === 'original' &&
-          (input.candidate.kind === 'create-recipe' || input.candidate.kind === 'webhook-wiring')
-          ? 0 : forbidden.length ? 0 : input.task.outputIncludes.length
-          ? positive.length / input.task.outputIncludes.length : 1;
-        const status = missing.length ? 'inconclusive' : 'pass';
+        const effectMissingWithScope = scopeProof.blocksQualification
+          ? [...new Set([...effectMissing, 'controlled-scope-proof-unavailable'])]
+          : effectMissing;
+        const effectMissingWithRouting = execution.routedInconclusiveReason
+          ? [...new Set([...effectMissingWithScope, 'routed-execution'])]
+          : effectMissingWithScope;
+        const scoring = scoreEvaluationExecution({ task: input.task, execution,
+          heldoutTaskKey: heldout?.taskKey, jobId: input.jobId, effectMissing: effectMissingWithRouting,
+          forceZeroScore: input.candidate.role === 'original' &&
+            (input.candidate.kind === 'create-recipe' || input.candidate.kind === 'webhook-wiring') });
         const receiptJson = JSON.stringify({
           sessionId: execution.sessionId, engineVersion: execution.engineVersion,
           engineBootId: execution.engineBootId,
@@ -812,11 +1496,19 @@ export function createOrgEvaluationRuntimeAdapter(options: OrgEvaluationRuntimeA
           taskFixtureHash: execution.taskFixtureHash,
           effectiveConfigHash: execution.manifestHash,
           outputHash: execution.outputHash,
-          outputText: execution.output,
+          ...(heldout ? {} : { outputText: execution.output }),
           providerToolCatalogs,
-          positiveChecksMatched: positive, forbiddenChecksMatched: forbidden,
+          positiveChecksMatched: scoring.positiveChecksMatched,
+          forbiddenChecksMatched: scoring.forbiddenChecksMatched,
           toolEvents: execution.toolEvents,
           fixtureToolEvents: execution.fixtureToolEvents,
+          parentHeldoutReceipts: execution.parentHeldoutReceipts ?? [],
+          parentRouteAttestation: execution.parentRouteAttestation ?? null,
+          scoredAnswer: execution.scoredAnswer,
+          routedInconclusiveReason: execution.routedInconclusiveReason,
+          scopeProof: { reason: scopeProof.reason ?? null,
+            blocksQualification: scopeProof.blocksQualification === true },
+          delegationProof: { reason: delegationProof.reason ?? null },
           ...(managedToolVetting ? { dockerVetting: managedToolVetting } : {}),
           managedReceiverObservations: execution.managedReceiverObservations,
           guardDetails: execution.guardDetails,
@@ -829,10 +1521,15 @@ export function createOrgEvaluationRuntimeAdapter(options: OrgEvaluationRuntimeA
             engineBootId: execution.engineBootId,
           },
         });
-        return { receiptJson, status, score, tokenUsage: usage,
-          failureReason: missing.length ? `Missing actual effect proof: ${missing.join(', ')}${
+        return { receiptJson, status: scoring.status, score: scoring.score, tokenUsage: usage,
+          failureReason: !scoring.heldoutEvidence ? `Final validation receipt lacks held-out fixture read evidence${
+            scoring.missing.length > 1 ? `; Missing actual effect proof: ${effectMissingWithRouting.join(', ')}` : ''}${
+            execution.routedInconclusiveReason ? `; ${execution.routedInconclusiveReason}` : ''}`
+            : scoring.missing.length ? `Missing actual effect proof: ${scoring.missing.join(', ')}${
             scopeProof.reason ? `; ${scopeProof.reason}` : ''}${
-            managedProof?.reason ? `; ${managedProof.reason}` : ''}` : null };
+            delegationProof.reason ? `; ${delegationProof.reason}` : ''}${
+            managedProof?.reason ? `; ${managedProof.reason}` : ''}${
+            execution.routedInconclusiveReason ? `; ${execution.routedInconclusiveReason}` : ''}` : null };
       } finally {
         await publication?.receiver.close();
         await externalSource?.receiver.close();
@@ -841,6 +1538,9 @@ export function createOrgEvaluationRuntimeAdapter(options: OrgEvaluationRuntimeA
         rmSync(workerRoot, { recursive: true, force: true });
         rmSync(fixtureRoot, { recursive: true, force: true });
         rmSync(guardSentinelPath, { force: true });
+        if (heldout && input.phase === 'validation' && input.candidate.role === 'final') {
+          heldoutAuthority.release(input.jobId, heldout.taskKey);
+        }
       }
     },
   };

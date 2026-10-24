@@ -15,6 +15,13 @@ export function armOrgEvaluationApplyFence(proposal: AgentOrgProposal,
   armed.set(proposal, originalSnapshot);
 }
 
+/** A reloaded or claimed row of the same proposal keeps the approval's armed snapshot. */
+export function carryOrgEvaluationApplyFence(from: AgentOrgProposal, to: AgentOrgProposal): void {
+  const snapshot = armed.get(from);
+  if (!snapshot || from.id !== to.id || from.kind !== to.kind || from.targetRef !== to.targetRef) return;
+  armed.set(to, snapshot);
+}
+
 function isEvaluated(proposal: AgentOrgProposal): boolean {
   if (!proposal.provenanceJson) return false;
   try {
@@ -38,7 +45,8 @@ export function assertOrgEvaluationApplyFenceSync(proposal: AgentOrgProposal): O
       || current.allowedMcpsJson !== frozen.allowedMcpsJson
       || current.allowedSkillsJson !== frozen.allowedSkillsJson
       || current.corePermissionsJson !== frozen.corePermissionsJson
-      || current.allowedDelegatesJson !== frozen.allowedDelegatesJson
+      // Delegation snapshots freeze an absent roster as '[]'; both mean "no delegates".
+      || (current.allowedDelegatesJson ?? '[]') !== (frozen.allowedDelegatesJson ?? '[]')
       || current.isManager !== frozen.isManager || current.modelProvider !== frozen.modelProvider
       || current.modelId !== frozen.modelId)
       throw AppError.conflict('Evaluated profile changed after approval validation');

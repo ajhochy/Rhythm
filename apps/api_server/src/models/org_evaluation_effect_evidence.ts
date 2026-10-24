@@ -22,7 +22,22 @@ const EFFECT_EVIDENCE: Record<OrgEvaluationProposalKind, readonly string[]> = {
   'tool-install': ['docker-safety-vetted', 'tool-installed', 'tool-invoked', 'forbidden-tool-effect-denied'],
 };
 
+function hasTimingTaskPatch(changeJson: string | undefined): boolean {
+  if (changeJson === undefined) return false;
+  try {
+    const parsed: unknown = JSON.parse(changeJson);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    const taskPatch = (parsed as Record<string, unknown>).taskPatch;
+    if (!taskPatch || typeof taskPatch !== 'object' || Array.isArray(taskPatch)) return false;
+    const field = (taskPatch as Record<string, unknown>).field;
+    return field === 'cronExpression' || field === 'scheduledTime';
+  } catch { return false; }
+}
+
 export function requiredEffectEvidence(kind: OrgEvaluationProposalKind, changeJson?: string): readonly string[] {
+  if (kind === 'refine-task' && hasTimingTaskPatch(changeJson)) {
+    return [...EFFECT_EVIDENCE[kind], 'schedule-timing-verified'];
+  }
   if (kind === 'publish-skill-to-org' && changeJson !== undefined) {
     try {
       const parsed: unknown = JSON.parse(changeJson);

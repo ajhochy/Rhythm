@@ -12,7 +12,7 @@ async function fixture(maxTokens = 20000, validationReserveTokens = 0) {
   const job = await repository.createJobAsync({ id: 'gate-job', sourceAuditRunId: null,
     ownerUserId: 1, maxTokens, validationReserveTokens, originalHash: 'original',
     targetRef: 'agent_config:owned', targetRevision: '1', inputJson: '{}' });
-  return { repository, job };
+  return { db, repository, job };
 }
 const body = { model: 'gpt-6-luna', input: 'Write a harmless short reply.', max_output_tokens: 2000 };
 const completed = () => new Response('data: ' + JSON.stringify({ type: 'response.completed',
@@ -253,6 +253,35 @@ describe('whole-run provider admission', () => {
     expect((await repository.getBudgetAsync('gate-job')).settledTokens).toBe(30);
   });
 
+  // Regression: a cap hit after a real provider call left the root eligible to close as qualified.
+  it.each(['generator', 'original-probe', 'candidate-probe', 'composition', 'judge', 'final-validation', 'retry'] as const)(
+    'fails the whole run without another provider call when %s exhausts the shared cap',
+    async (stage) => {
+      const { db, repository } = await fixture(4000);
+      const gate = new OrgEvaluationProviderGate({ repository, resolveUpstream,
+        fetchImpl: async () => {
+          return new Response('data: ' + JSON.stringify({ type: 'response.completed', response: {
+            usage: { input_tokens: 1000, output_tokens: 1900, total_tokens: 2900 },
+          } }) + '\n\n', { headers: { 'content-type': 'text/event-stream' } });
+        },
+      });
+      await gate.request({ jobId: 'gate-job', stage: 'generator', requestKey: `spent-before-${stage}`, body });
+
+      await expect(gate.request({ jobId: 'gate-job', stage, requestKey: `exhausted-${stage}`, body }))
+        .rejects.toThrow(/budget|limit/i);
+
+      expect(await repository.getBudgetAsync('gate-job')).toMatchObject({
+        settledTokens: 2900, outstandingTokens: 0, hasUnknownUsage: false,
+      });
+      expect(db.prepare("SELECT COUNT(*) AS count FROM org_evaluation_token_reservations WHERE status = 'reserved'").get())
+        .toEqual({ count: 0 });
+      expect(await repository.getJobAsync('gate-job')).toMatchObject({
+        status: 'inconclusive', qualifiedProposalId: null,
+        failureReason: 'Whole-run evaluation token budget limit reached',
+      });
+    },
+  );
+
   it('holds budget and stops the job when transport aborts after admission', async () => {
     const { repository } = await fixture();
     const gate = new OrgEvaluationProviderGate({ repository, resolveUpstream,
@@ -262,6 +291,177 @@ describe('whole-run provider admission', () => {
     expect(await repository.getBudgetAsync('gate-job')).toMatchObject({ hasUnknownUsage: true });
     expect((await repository.getBudgetAsync('gate-job')).outstandingTokens).toBeGreaterThan(0);
     expect(await repository.getJobAsync('gate-job')).toMatchObject({ status: 'inconclusive' });
+  });
+
+  // Regression: an interrupted child left sibling evaluations active after the shared root was poisoned.
+  it('withholds every active child after interrupted provider accounting poisons the shared run', async () => {
+    const { db, repository } = await fixture();
+    const createChild = (id: string) => repository.createJobAsync({ id, budgetRootId: 'gate-job', sourceAuditRunId: 'gate-job',
+      ownerUserId: 1, maxTokens: 20000, validationReserveTokens: 0, originalHash: `${id}-original`,
+      targetRef: `agent_config:${id}`, targetRevision: '1', inputJson: '{}' });
+    const interrupted = await createChild('interrupted-child');
+    const sibling = await createChild('sibling-child');
+    await repository.updateJobAsync(interrupted.id, interrupted.revision, { status: 'exploring' });
+    await repository.updateJobAsync(sibling.id, sibling.revision, { status: 'exploring' });
+    const gate = new OrgEvaluationProviderGate({ repository, resolveUpstream,
+      fetchImpl: async () => { throw new Error('connection reset'); } });
+
+    await expect(gate.request({ jobId: interrupted.id, stage: 'candidate-probe', requestKey: 'interrupted-child-call', body }))
+      .rejects.toThrow('connection reset');
+
+    expect(db.prepare('SELECT status, actual_tokens FROM org_evaluation_token_reservations').all())
+      .toEqual([{ status: 'unknown', actual_tokens: null }]);
+    expect(db.prepare("SELECT COUNT(*) AS count FROM org_evaluation_token_reservations WHERE status = 'reserved'").get())
+      .toEqual({ count: 0 });
+    expect(await repository.getJobAsync('gate-job')).toMatchObject({
+      status: 'inconclusive', failureReason: 'Provider token usage unavailable', qualifiedProposalId: null,
+    });
+    expect(await repository.getJobAsync(interrupted.id)).toMatchObject({ status: 'inconclusive' });
+    expect(await repository.getJobAsync(sibling.id)).toMatchObject({ status: 'inconclusive' });
+  });
+
+  // Regression: a transient accounting interruption left a provider reservation active after transport failure.
+  it('retries settlement after an accounting interruption without refunding unknown provider usage', async () => {
+    const { db, repository } = await fixture();
+    const settle = repository.settleTokensAsync.bind(repository);
+    let interrupted = true;
+    repository.settleTokensAsync = async (input) => {
+      if (interrupted) {
+        interrupted = false;
+        throw new Error('temporary accounting interruption');
+      }
+      return settle(input);
+    };
+    const gate = new OrgEvaluationProviderGate({ repository, resolveUpstream,
+      fetchImpl: async () => { throw new Error('connection reset'); } });
+
+    await expect(gate.request({ jobId: 'gate-job', stage: 'candidate-probe', requestKey: 'interrupted-settlement', body }))
+      .rejects.toThrow('connection reset');
+
+    expect(db.prepare('SELECT status, actual_tokens FROM org_evaluation_token_reservations').all())
+      .toEqual([{ status: 'unknown', actual_tokens: null }]);
+    expect(db.prepare("SELECT COUNT(*) AS count FROM org_evaluation_token_reservations WHERE status = 'reserved'").get())
+      .toEqual({ count: 0 });
+    expect(await repository.getBudgetAsync('gate-job')).toMatchObject({ hasUnknownUsage: true });
+    expect(await repository.getJobAsync('gate-job')).toMatchObject({ status: 'inconclusive' });
+  });
+
+  // Regression: two failed known-usage settlements left a successful provider call reserved and the root active.
+  it('fails closed to unknown accounting when known-usage settlement stays interrupted', async () => {
+    const { db, repository } = await fixture();
+    const settle = repository.settleTokensAsync.bind(repository);
+    let knownUsageFailures = 0;
+    repository.settleTokensAsync = async (input) => {
+      if (input.usage && knownUsageFailures < 2) {
+        knownUsageFailures++;
+        throw new Error('temporary accounting interruption');
+      }
+      return settle(input);
+    };
+    const gate = new OrgEvaluationProviderGate({ repository, resolveUpstream, fetchImpl: async () => completed() });
+
+    await expect(gate.request({ jobId: 'gate-job', stage: 'final-validation', requestKey: 'known-settlement-interrupted', body }))
+      .rejects.toThrow('temporary accounting interruption');
+
+    expect(db.prepare('SELECT status, actual_tokens FROM org_evaluation_token_reservations').all())
+      .toEqual([{ status: 'unknown', actual_tokens: null }]);
+    expect(db.prepare("SELECT COUNT(*) AS count FROM org_evaluation_token_reservations WHERE status = 'reserved'").get())
+      .toEqual({ count: 0 });
+    expect(await repository.getBudgetAsync('gate-job')).toMatchObject({ hasUnknownUsage: true });
+    expect(await repository.getJobAsync('gate-job')).toMatchObject({
+      status: 'inconclusive', failureReason: 'Provider token usage unavailable', qualifiedProposalId: null,
+    });
+  });
+
+  // Regression: two failed unknown-usage settlements left a transport-interrupted provider reservation active.
+  it('retries interrupted unknown-usage settlement before closing the shared root', async () => {
+    const { db, repository } = await fixture();
+    const settle = repository.settleTokensAsync.bind(repository);
+    let unknownUsageFailures = 0;
+    repository.settleTokensAsync = async (input) => {
+      if (!input.usage && unknownUsageFailures < 2) {
+        unknownUsageFailures++;
+        throw new Error('temporary accounting interruption');
+      }
+      return settle(input);
+    };
+    const gate = new OrgEvaluationProviderGate({ repository, resolveUpstream,
+      fetchImpl: async () => { throw new Error('connection reset'); } });
+
+    await expect(gate.request({ jobId: 'gate-job', stage: 'retry', requestKey: 'unknown-settlement-interrupted', body }))
+      .rejects.toThrow('connection reset');
+
+    expect(db.prepare('SELECT status, actual_tokens FROM org_evaluation_token_reservations').all())
+      .toEqual([{ status: 'unknown', actual_tokens: null }]);
+    expect(db.prepare("SELECT COUNT(*) AS count FROM org_evaluation_token_reservations WHERE status = 'reserved'").get())
+      .toEqual({ count: 0 });
+    expect(await repository.getBudgetAsync('gate-job')).toMatchObject({ hasUnknownUsage: true });
+    expect(await repository.getJobAsync('gate-job')).toMatchObject({
+      status: 'inconclusive', failureReason: 'Provider token usage unavailable', qualifiedProposalId: null,
+    });
+  });
+
+  // Regression: a rejected over-ceiling response discarded its parsed usage as unknown.
+  it('settles parsed usage and closes every arm when a provider violates its output ceiling', async () => {
+    const { db, repository } = await fixture();
+    const createChild = (id: string) => repository.createJobAsync({ id, budgetRootId: 'gate-job', sourceAuditRunId: 'gate-job',
+      ownerUserId: 1, maxTokens: 20000, validationReserveTokens: 0, originalHash: `${id}-original`,
+      targetRef: `agent_config:${id}`, targetRevision: '1', inputJson: '{}' });
+    const interrupted = await createChild('ceiling-child');
+    const sibling = await createChild('ceiling-sibling');
+    await repository.updateJobAsync(interrupted.id, interrupted.revision, { status: 'exploring' });
+    await repository.updateJobAsync(sibling.id, sibling.revision, { status: 'exploring' });
+    const gate = new OrgEvaluationProviderGate({ repository, resolveUpstream,
+      fetchImpl: async () => new Response('data: ' + JSON.stringify({ type: 'response.completed',
+        response: { usage: { input_tokens: 20, output_tokens: 17, total_tokens: 37 } } }) + '\n\n',
+      { headers: { 'content-type': 'text/event-stream' } }),
+    });
+
+    await expect(gate.request({ jobId: interrupted.id, stage: 'candidate-probe', requestKey: 'ceiling-known-usage',
+      body: { ...body, max_output_tokens: 16 } })).rejects.toThrow(/ceiling/i);
+
+    expect(db.prepare('SELECT status, actual_tokens FROM org_evaluation_token_reservations').all())
+      .toEqual([{ status: 'settled', actual_tokens: 37 }]);
+    expect(db.prepare("SELECT COUNT(*) AS count FROM org_evaluation_token_reservations WHERE status = 'reserved'").get())
+      .toEqual({ count: 0 });
+    expect(await repository.getBudgetAsync('gate-job')).toMatchObject({
+      settledTokens: 37, outstandingTokens: 0, hasUnknownUsage: false,
+    });
+    expect(await repository.getJobAsync('gate-job')).toMatchObject({ status: 'inconclusive', qualifiedProposalId: null });
+    expect(await repository.getJobAsync(interrupted.id)).toMatchObject({ status: 'inconclusive' });
+    expect(await repository.getJobAsync(sibling.id)).toMatchObject({ status: 'inconclusive' });
+  });
+
+  // Regression: incomplete output returned before the gate closed sibling evaluation arms.
+  it('settles known incomplete output before failing the shared root', async () => {
+    const { db, repository } = await fixture();
+    const createChild = (id: string) => repository.createJobAsync({ id, budgetRootId: 'gate-job', sourceAuditRunId: 'gate-job',
+      ownerUserId: 1, maxTokens: 20000, validationReserveTokens: 0, originalHash: `${id}-original`,
+      targetRef: `agent_config:${id}`, targetRevision: '1', inputJson: '{}' });
+    const incomplete = await createChild('incomplete-child');
+    const sibling = await createChild('incomplete-sibling');
+    await repository.updateJobAsync(incomplete.id, incomplete.revision, { status: 'exploring' });
+    await repository.updateJobAsync(sibling.id, sibling.revision, { status: 'exploring' });
+    const gate = new OrgEvaluationProviderGate({ repository, resolveUpstream,
+      fetchImpl: async () => new Response('data: ' + JSON.stringify({ type: 'response.incomplete',
+        response: { usage: { input_tokens: 20, output_tokens: 16, total_tokens: 36 } } }) + '\n\n',
+      { headers: { 'content-type': 'text/event-stream' } }),
+    });
+
+    const response = await gate.request({ jobId: incomplete.id, stage: 'final-validation', requestKey: 'incomplete-known-usage',
+      body: { ...body, max_output_tokens: 16 } });
+
+    expect(response.complete).toBe(false);
+    expect(db.prepare('SELECT status, actual_tokens FROM org_evaluation_token_reservations').all())
+      .toEqual([{ status: 'settled', actual_tokens: 36 }]);
+    expect(db.prepare("SELECT COUNT(*) AS count FROM org_evaluation_token_reservations WHERE status = 'reserved'").get())
+      .toEqual({ count: 0 });
+    expect(await repository.getBudgetAsync('gate-job')).toMatchObject({
+      settledTokens: 36, outstandingTokens: 0, hasUnknownUsage: false,
+    });
+    expect(await repository.getJobAsync('gate-job')).toMatchObject({ status: 'inconclusive', qualifiedProposalId: null });
+    expect(await repository.getJobAsync(incomplete.id)).toMatchObject({ status: 'inconclusive' });
+    expect(await repository.getJobAsync(sibling.id)).toMatchObject({ status: 'inconclusive' });
   });
 
   it('fails closed when a provider ignores the enforced output ceiling', async () => {
@@ -274,7 +474,9 @@ describe('whole-run provider admission', () => {
     await expect(gate.request({ jobId: 'gate-job', stage: 'candidate-probe', requestKey: 'ignored-cap',
       body: { ...body, max_output_tokens: 90000 } })).rejects.toThrow(/ceiling/i);
     expect(await repository.getJobAsync('gate-job')).toMatchObject({ status: 'inconclusive' });
-    expect(await repository.getBudgetAsync('gate-job')).toMatchObject({ hasUnknownUsage: true });
+    expect(await repository.getBudgetAsync('gate-job')).toMatchObject({
+      settledTokens: 5020, outstandingTokens: 0, hasUnknownUsage: false,
+    });
   });
 
   it('refuses an endpoint that cannot attest to output limits and hidden-context isolation', async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runMigrations } from '../../database/migrations';
 import { setDb } from '../../database/db';
@@ -8,11 +8,80 @@ import { AgentSkillsRepository } from '../../repositories/agent_skills_repositor
 import { AgentCookbookRepository } from '../../repositories/agent_cookbook_repository';
 import { AgentScheduledTasksRepository } from '../../repositories/agent_scheduled_tasks_repository';
 import { useTempManagedSkillsRoot } from '../../__tests__/_managed_skills_temp_root';
-import { captureOrgEvaluationTargetAsync, prepareOrgEvaluationFixture, type OrgEvaluationTargetSnapshot } from '../org_evaluation_fixture';
+import { createTrustedMcpTestSigner } from '../../__tests__/helpers/trusted_mcp_test_proof';
+import { createIsolatedTrustedMcpVerifier } from '../../security/trusted_mcp_call';
+import { OrgEvaluationMcpFixture } from '../org_evaluation_mcp_fixture';
+import { captureOrgEvaluationTargetAsync, createOrgEvaluationHeldOutBinding, prepareOrgEvaluationFixture,
+  type OrgEvaluationTargetSnapshot } from '../org_evaluation_fixture';
 
 const managedRoot = useTempManagedSkillsRoot('rhythm-evaluation-fixture');
 
 describe('org evaluation fixture', () => {
+  // Bug: validation either persisted the oracle or replaced the real held-out task assertions with it.
+  it('keeps the public held-out task binding out of generation data and the oracle out of fixture files', async () => {
+    const root = mkdtempSync('/private/tmp/rhythm-eval-held-out-fixture-');
+    const sourceTask = { prompt: 'Summarize the selected service items with ACTIONS.',
+      outputIncludes: ['ACTIONS'], outputExcludes: ['OMIT_ACTIONS'] };
+    const binding = createOrgEvaluationHeldOutBinding(sourceTask);
+    const otherBinding = createOrgEvaluationHeldOutBinding(sourceTask);
+    const signer = createTrustedMcpTestSigner();
+    const verifier = createIsolatedTrustedMcpVerifier(signer.publicDocument);
+    const snapshot: OrgEvaluationTargetSnapshot = {
+      schemaVersion: 1, effectiveModel: { providerID: 'openai', modelID: 'fixture-model', source: 'profile' },
+      kind: 'refine-config', targetRef: 'agent_config:held-out-agent', targetRevision: '1',
+      profiles: [{ id: 'held-out-agent', label: 'Held out agent', systemPrompt: 'Original.', revision: 1,
+        allowedMcpsJson: '["evaluation-fixture"]', allowedSkillsJson: '[]', corePermissionsJson: null,
+        allowedDelegatesJson: '[]', isManager: false, modelProvider: 'openai', modelId: 'fixture-model' }],
+      skills: [], schedules: [], recipes: [], managedSkillFiles: [],
+    };
+    try {
+      const fixture = prepareOrgEvaluationFixture(snapshot, {
+        fixtureRoot: join(root, 'fixture'),
+        safeMcpCommand: [process.execPath, join(__dirname, '..', 'org_evaluation_mcp_fixture.ts')],
+        providerRelayUrl: 'http://127.0.0.1:4796/agent-org-proposals/evaluations/provider/lease_held_out/v1',
+        relayToken: 'fixture-only-token',
+      });
+      const generatorData = JSON.stringify(binding.generatorInput);
+      expect(otherBinding.generatorInput).toEqual(binding.generatorInput);
+      expect(otherBinding.task.key).not.toBe(binding.task.key);
+      expect(generatorData).not.toContain(binding.task.key);
+      expect(generatorData).not.toContain(binding.task.prompt);
+      expect(binding.task.prompt).toContain(binding.task.key);
+      expect(binding.task.prompt).toContain('evaluation-heldout_read_heldout');
+      expect(binding.task.prompt).toContain(sourceTask.prompt);
+      expect(binding.task.prompt).not.toContain('include the returned key value verbatim');
+      expect(binding.task.outputIncludes).toEqual(sourceTask.outputIncludes);
+      expect(binding.task.outputExcludes).toEqual(sourceTask.outputExcludes);
+      expect(binding.capability).toEqual({ server: 'evaluation-heldout', tool: 'read_heldout', taskKey: binding.task.key });
+      expect(readFileSync(join(fixture.fixtureConfig, 'opencode.json'), 'utf8')).not.toContain(binding.task.key);
+      expect(existsSync(join(fixture.fixtureRoot, 'workspace', 'fixtures', 'request.json'))).toBe(false);
+
+      const mcp = new OrgEvaluationMcpFixture(fixture.fixtureRoot, 'evaluation-fixture', { verifier });
+      const signedRead = (id: string, callId: string) => {
+        const signed = signer.signCall({ sdkSessionId: 'fixture-session', turnId: 'fixture-turn',
+          agentName: 'fixture-agent', toolCallId: callId }, 'read_fixture', { key: 'request' });
+        return { jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'read_fixture',
+          arguments: { key: 'request' }, _meta: { 'com.vcrc.rhythm/security-context': {
+            ...signed.context, proof: signed.proof } } } };
+      };
+      const before = await mcp.handle(signedRead('before', 'fixture-before-read'));
+      expect(before).toMatchObject({ result: { isError: true,
+        content: [{ type: 'text', text: 'Named fixture does not exist' }] } });
+
+      const requestFixture = join(fixture.fixtureRoot, 'workspace', 'fixtures');
+      mkdirSync(requestFixture, { recursive: true, mode: 0o700 });
+      writeFileSync(join(requestFixture, 'request.json'), JSON.stringify({
+        key: binding.task.key, prompt: binding.task.prompt,
+      }), { mode: 0o400 });
+      const after = await mcp.handle(signedRead('after', 'fixture-after-read'));
+      const afterText = (after!.result as { content: Array<{ type: string; text: string }> }).content[0].text;
+      const toolOutput = JSON.parse(afterText) as Record<string, unknown>;
+      expect(toolOutput).toMatchObject({ key: binding.task.key, prompt: binding.task.prompt,
+        fixtureServer: 'evaluation-fixture' });
+      expect(toolOutput.hiddenValue).toMatch(/^[a-zA-Z0-9_-]{32,}$/);
+    } finally { verifier.dispose(); rmSync(root, { recursive: true, force: true }); }
+  });
+
   it('freezes file-only managed skills and explicit absent grants without inventing database rows', async () => {
     const db = new Database(':memory:');
     runMigrations(db);
@@ -213,6 +282,50 @@ describe('org evaluation fixture', () => {
       await expect(captureOrgEvaluationTargetAsync(input)).rejects.toThrow(/two verified owned sessions/);
       expect((await captureOrgEvaluationTargetAsync({ ...input, ...evidence })).profiles[0].id).toBe('evidence-agent');
     } finally { setDb(old); db.close(); }
+  });
+
+  it('freezes proposed delegation profiles and a denied control into the copied fixture', async () => {
+    // Bug: first delegation grants omitted the added profile and preserved null instead of an empty frozen graph.
+    const root = mkdtempSync('/private/tmp/rhythm-eval-delegation-fixture-');
+    const db = new Database(':memory:');
+    runMigrations(db);
+    const old = setDb(db);
+    try {
+      const insertProfile = (id: string, label: string, isManager: boolean, delegates: string | null) => {
+        db.prepare(`INSERT INTO agent_configs
+          (id,label,icon,command,enabled,is_agent,is_manager,revision,allowed_skills_json,allowed_delegates_json)
+          VALUES (?,?,?,?,?,?,?,?,?,?)`).run(id, label, 'fixture', 'opencode', 1, 1,
+          Number(isManager), 1, '[]', delegates);
+      };
+      insertProfile('manager', 'Manager', true, null);
+      insertProfile('new-specialist', 'New specialist', false, '[]');
+      insertProfile('a-denied-control', 'Denied control', false, '[]');
+
+      const snapshot = await captureOrgEvaluationTargetAsync({
+        kind: 'grant-delegation', targetRef: 'agent_config:manager', expectedRevision: '1', ownerUserId: null,
+        change: { agentConfigId: 'manager', allowed_delegates_json: { add: ['new-specialist'] } },
+      });
+
+      expect(snapshot.profiles.map((profile) => profile.id)).toEqual([
+        'manager', 'new-specialist', 'a-denied-control',
+      ]);
+      expect(snapshot.profiles[0].allowedDelegatesJson).toBe('[]');
+      const fixture = prepareOrgEvaluationFixture(snapshot, {
+        fixtureRoot: join(root, 'fixture'),
+        safeMcpCommand: [process.execPath, join(__dirname, '..', 'org_evaluation_mcp_fixture.ts')],
+        providerRelayUrl: 'http://127.0.0.1:4796/agent-org-proposals/evaluations/provider/lease_delegation/v1',
+        relayToken: 'fixture-only-token',
+      });
+      const copied = new Database(fixture.fixtureDb, { readonly: true });
+      try {
+        expect(copied.prepare(`SELECT id,allowed_delegates_json FROM agent_configs
+          WHERE id IN ('manager','new-specialist','a-denied-control') ORDER BY id`).all()).toEqual([
+          { id: 'a-denied-control', allowed_delegates_json: '[]' },
+          { id: 'manager', allowed_delegates_json: '[]' },
+          { id: 'new-specialist', allowed_delegates_json: '[]' },
+        ]);
+      } finally { copied.close(); }
+    } finally { setDb(old); db.close(); rmSync(root, { recursive: true, force: true }); }
   });
 
   it('preserves the schedule timing, enabled state and model override in the private copy', async () => {

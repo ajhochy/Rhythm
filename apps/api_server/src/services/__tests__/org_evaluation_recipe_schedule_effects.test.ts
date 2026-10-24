@@ -1,13 +1,17 @@
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
+import express from 'express';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { setDb } from '../../database/db';
 import { runMigrations } from '../../database/migrations';
 import { AgentCookbookRepository } from '../../repositories/agent_cookbook_repository';
 import { AgentConfigsRepository } from '../../repositories/agent_configs_repository';
+import { AgentOrgProposalsRepository } from '../../repositories/agent_org_proposals_repository';
 import { AgentScheduledTasksRepository } from '../../repositories/agent_scheduled_tasks_repository';
 import { AgentWebhookEndpointsRepository } from '../../repositories/agent_webhook_endpoints_repository';
+import { AgentWebhookController } from '../../controllers/agentWebhookController';
 import { proveAbsentRoutedTargetAsync, runRecipeScheduleEffectsAsync } from '../org_evaluation_recipe_schedule_effects';
 
 let root: string;
@@ -16,6 +20,13 @@ let previous: Database.Database | null;
 let priorWorker: string | undefined;
 let priorDbPath: string | undefined;
 let priorClient: string | undefined;
+const workflowDefinitionJson = JSON.stringify({
+  schemaVersion: 1,
+  entryStageId: 'route',
+  budgets: { maxCostUsd: 1, maxTokens: 1_000, maxWallTimeMs: 60_000, maxStageExecutions: 1 },
+  stages: [{ id: 'route', kind: 'agent', profileId: 'owned-profile', inputs: {},
+    output: { fields: { result: 'string' } }, terminal: true }],
+});
 beforeEach(() => {
   root = mkdtempSync('/private/tmp/rhythm-eval-effects-');
   const path = join(root, 'rhythm.db');
@@ -77,6 +88,69 @@ describe('private recipe, schedule and webhook effect adapter (source contract; 
     expect(effects.events.map((item) => item.kind)).toEqual(['recipe-persisted', 'recipe-selected']);
   });
 
+  // Bug this catches: v1 recipes used to throw before the evaluator could record why they were not executable.
+  it('returns explicit inconclusive evidence for a workflow-format recipe without a worker dispatcher', async () => {
+    const recipe = await new AgentCookbookRepository().createAsync({ title: 'Workflow recipe',
+      stepsJson: '[]', boundConfigId: 'owned-profile', definitionJson: workflowDefinitionJson });
+    const effects = await runRecipeScheduleEffectsAsync({ kind: 'refine-recipe',
+      targetRef: `recipe:${recipe.id}`, changeJson: null, db, workspacePath: root,
+      runEngineTask: async () => {
+        throw new Error('workflow recipe must not use the legacy child callback');
+      },
+    });
+    expect(effects).toMatchObject({ routedOutput: '', routedSessionId: '',
+      inconclusiveReason: 'workflow_dispatch_unwired' });
+    expect(effects.events.map((item) => item.kind)).toEqual([
+      'recipe-persisted', 'workflow-recipe-inconclusive',
+    ]);
+  });
+
+  // Bug this catches: a v1 recipe could fall through to the legacy compiler and fabricate child evidence.
+  it('does not route a workflow-format recipe through the legacy child callback', async () => {
+    const recipe = await new AgentCookbookRepository().createAsync({ title: 'No legacy fallback',
+      stepsJson: '["This must not run"]', definitionJson: workflowDefinitionJson });
+    const effects = await runRecipeScheduleEffectsAsync({ kind: 'refine-recipe',
+      targetRef: `recipe:${recipe.id}`, changeJson: null, db, workspacePath: root,
+      runEngineTask: async () => {
+        throw new Error('legacy callback unexpectedly invoked');
+      },
+    });
+    expect(effects.events.some((item) => item.kind === 'recipe-selected')).toBe(false);
+    expect(effects.routedSessionId).toBe('');
+  });
+
+  // Bug this catches: a rejected HMAC could create a pending routed child before signature validation.
+  it('leaves no child trigger behind when the production webhook receiver rejects an invalid HMAC', async () => {
+    const task = await new AgentScheduledTasksRepository().createAsync({ name: 'Webhook target',
+      scheduleType: 'weekly', prompt: 'Handle signed event' });
+    const endpoint = await new AgentWebhookEndpointsRepository().createAsync({ name: 'Signed endpoint',
+      eventTypesJson: '["evaluation.probe"]', targetScheduledTaskId: task.id });
+    const app = express();
+    const controller = new AgentWebhookController();
+    app.use(express.text({ type: 'application/json', limit: '64kb' }));
+    app.post('/agent-webhooks/:id/receive', (request, response, next) => {
+      void controller.receive(request, response, next);
+    });
+    const server = createServer(app);
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', () => resolve());
+    });
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Webhook test receiver did not bind');
+      const response = await fetch(`http://127.0.0.1:${address.port}/agent-webhooks/${endpoint.id}/receive`, {
+        method: 'POST', headers: { 'content-type': 'application/json',
+          'x-signature-sha256': `sha256=${'0'.repeat(64)}` },
+        body: '{"event":"evaluation.probe"}',
+      });
+      expect(response.status).toBe(401);
+      expect(db.prepare('SELECT COUNT(*) AS n FROM pending_claude_triggers').get()).toEqual({ n: 0 });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it('uses the production webhook receiver: invalid HMAC is 401 with no trigger; valid HMAC dispatches queued prompt', async () => {
     const task = await new AgentScheduledTasksRepository().createAsync({ name: 'Owned task',
       scheduleType: 'weekly', prompt: 'Handle the event', agentConfigId: 'owned-profile' });
@@ -121,6 +195,55 @@ describe('private recipe, schedule and webhook effect adapter (source contract; 
     expect(db.prepare('SELECT COUNT(*) AS n FROM pending_claude_triggers WHERE scheduled_task_id = ?')
       .get(task.id)).toEqual({ n: 1 });
     expect(effects.routedSessionId).toBe('private-scheduled-session');
+  });
+
+  // Bug this catches: forced-due execution used to qualify a changed cron without proving its next wall-clock fire changed.
+  it('records production scheduler timing evidence separately from forced-due task routing', async () => {
+    new AgentConfigsRepository().insert({ id: 'owned-profile', label: 'Owned profile', icon: 'fixture',
+      modelProvider: 'anthropic', modelId: 'claude-sonnet-4-5', allowedMcpsJson: '[]', allowedSkillsJson: '[]' });
+    const candidateCron = '30 7 * * 1-5';
+    const timingAppliedAt = new Date('2026-03-06T16:00:00.000Z');
+    const task = await new AgentScheduledTasksRepository().createAsync({ name: 'Timed task',
+      scheduleType: 'cron', cronExpression: candidateCron, timezone: 'America/Los_Angeles',
+      nextRunAt: '2026-03-09T14:30:00.000Z', prompt: 'Produce timing receipt', agentConfigId: 'owned-profile' });
+    const changeJson = JSON.stringify({ taskPatch: { scheduledTaskId: task.id,
+      field: 'cronExpression', value: candidateCron } });
+    const proposal = await new AgentOrgProposalsRepository().createAsync({ id: 'timing-candidate',
+      kind: 'refine-task', risk: 'high', title: 'Change cron', targetRef: `scheduled_task:${task.id}`,
+      changeJson, beforeSnapshotJson: JSON.stringify({ scheduledTaskId: task.id,
+        field: 'cronExpression', priorValue: '30 6 * * 1-5', timingAppliedAt: timingAppliedAt.toISOString() }) });
+    const effects = await runRecipeScheduleEffectsAsync({ kind: 'refine-task',
+      targetRef: `scheduled_task:${task.id}`, changeJson, candidateId: proposal.id,
+      timingAfter: timingAppliedAt, db, workspacePath: root,
+      runEngineTask: async () => ({ sessionId: 'private-timing-session', output: 'Timing receipt', toolEvents: [] }),
+    });
+    expect(effects.events.map((item) => item.kind)).toEqual([
+      'schedule-persisted', 'schedule-timing-verified', 'scheduled-task-fired', 'agent-output',
+    ]);
+    expect(effects.inconclusiveReason).toBeUndefined();
+  });
+
+  // Bug this catches: changing an ignored schedule field could be mistaken for proof that a cron's timing changed.
+  it('marks an unchanged next fire as timing-unverified even though the copied task can be forced due', async () => {
+    const candidateTime = '08:00';
+    const timingAppliedAt = new Date('2026-03-06T16:00:00.000Z');
+    const task = await new AgentScheduledTasksRepository().createAsync({ name: 'Ignored time task',
+      scheduleType: 'cron', cronExpression: '30 6 * * 1-5', scheduledTime: candidateTime,
+      timezone: 'America/Los_Angeles', nextRunAt: '2026-03-09T13:30:00.000Z', prompt: 'Do not qualify timing' });
+    const changeJson = JSON.stringify({ taskPatch: { scheduledTaskId: task.id,
+      field: 'scheduledTime', value: candidateTime } });
+    const proposal = await new AgentOrgProposalsRepository().createAsync({ id: 'unchanged-timing-candidate',
+      kind: 'refine-task', risk: 'high', title: 'Change ignored time', targetRef: `scheduled_task:${task.id}`,
+      changeJson, beforeSnapshotJson: JSON.stringify({ scheduledTaskId: task.id,
+        field: 'scheduledTime', priorValue: '06:00', timingAppliedAt: timingAppliedAt.toISOString() }) });
+    const effects = await runRecipeScheduleEffectsAsync({ kind: 'refine-task',
+      targetRef: `scheduled_task:${task.id}`, changeJson, candidateId: proposal.id,
+      timingAfter: timingAppliedAt, db, workspacePath: root,
+      runEngineTask: async () => ({ sessionId: 'private-unchanged-timing-session', output: 'Forced child ran', toolEvents: [] }),
+    });
+    expect(effects.events.map((item) => item.kind)).toContain('schedule-timing-unverified');
+    expect(effects.events.map((item) => item.kind)).toContain('scheduled-task-fired');
+    expect(effects.inconclusiveReason).toBe('schedule_timing_unchanged');
   });
 
   it('delivers a recipe-target webhook through the production receiver and selects that exact recipe', async () => {

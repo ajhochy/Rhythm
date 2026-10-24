@@ -1,0 +1,170 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import Database from 'better-sqlite3';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setDb } from '../../database/db';
+import { runMigrations } from '../../database/migrations';
+import { AgentOrgProposalsRepository } from '../../repositories/agent_org_proposals_repository';
+import { AgentScheduledTasksRepository } from '../../repositories/agent_scheduled_tasks_repository';
+import {
+  applyApprovedProposalAsync,
+  registerProposalApplier,
+  registerProposalValidator,
+  resetProposalPluginsForTests,
+} from '../org_proposal_apply_service';
+import { computeNextRun } from '../agentSchedulerService';
+import { registerAllProposalAppliers } from '../org_proposal_appliers_wiring';
+import { runRecipeScheduleEffectsAsync } from '../org_evaluation_recipe_schedule_effects';
+
+const appliedAt = new Date('2026-01-15T15:00:00.000Z');
+let root: string;
+let db: Database.Database;
+let previous: Database.Database | null;
+let previousWorker: string | undefined;
+let previousDbPath: string | undefined;
+let previousDbClient: string | undefined;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(appliedAt);
+  root = mkdtempSync('/private/tmp/rhythm-evaluation-appliers-');
+  const path = join(root, 'rhythm.db');
+  db = new Database(path);
+  runMigrations(db);
+  previous = setDb(db);
+  previousWorker = process.env.RHYTHM_EVALUATION_WORKER;
+  previousDbPath = process.env.DB_PATH;
+  previousDbClient = process.env.DB_CLIENT;
+  process.env.RHYTHM_EVALUATION_WORKER = '1';
+  process.env.DB_PATH = path;
+  process.env.DB_CLIENT = 'sqlite';
+  resetProposalPluginsForTests();
+  registerAllProposalAppliers({ registerProposalApplier, registerProposalValidator });
+});
+
+afterEach(() => {
+  resetProposalPluginsForTests();
+  setDb(previous);
+  db.close();
+  rmSync(root, { recursive: true, force: true });
+  vi.useRealTimers();
+  if (previousWorker === undefined) delete process.env.RHYTHM_EVALUATION_WORKER;
+  else process.env.RHYTHM_EVALUATION_WORKER = previousWorker;
+  if (previousDbPath === undefined) delete process.env.DB_PATH;
+  else process.env.DB_PATH = previousDbPath;
+  if (previousDbClient === undefined) delete process.env.DB_CLIENT;
+  else process.env.DB_CLIENT = previousDbClient;
+});
+
+describe('evaluated refine-task schedule timing', () => {
+  // Bug this catches: approval changed a daily wall-clock field but left production dispatch at the old next_run_at.
+  it('atomically persists the shared-scheduler next run for an approved Los Angeles time change', async () => {
+    const tasks = new AgentScheduledTasksRepository();
+    const oldNextRunAt = '2026-01-16T14:30:00.000Z';
+    const task = await tasks.createAsync({
+      name: 'Daily evaluation digest',
+      scheduleType: 'daily',
+      scheduledTime: '06:30',
+      timezone: 'America/Los_Angeles',
+      nextRunAt: oldNextRunAt,
+      prompt: 'Produce the digest.',
+    });
+    const changeJson = JSON.stringify({ taskPatch: {
+      scheduledTaskId: task.id,
+      field: 'scheduledTime',
+      value: '07:30',
+    } });
+    const proposals = new AgentOrgProposalsRepository();
+    const proposal = await proposals.createAsync({
+      kind: 'refine-task',
+      risk: 'high',
+      title: 'Move digest to 07:30',
+      targetRef: `scheduled_task:${task.id}`,
+      changeJson,
+    });
+
+    const outcome = await applyApprovedProposalAsync({
+      proposal,
+      decidedByUserId: 0,
+      finalizePostApply: async () => null,
+      measure: async () => 'skipped',
+    });
+
+    expect(outcome.kind).toBe('applied');
+    expect(JSON.parse((await proposals.findByIdAsync(proposal.id))?.beforeSnapshotJson ?? '{}')).toMatchObject({
+      scheduledTaskId: task.id,
+      field: 'scheduledTime',
+      priorValue: '06:30',
+      timingAppliedAt: appliedAt.toISOString(),
+    });
+    const expectedNextRunAt = computeNextRun({
+      scheduleType: task.scheduleType,
+      scheduledTime: '07:30',
+      scheduledDay: task.scheduledDay,
+      cronExpression: task.cronExpression,
+      runAt: task.runAt,
+      timezone: task.timezone,
+      after: appliedAt,
+    });
+    const persisted = await tasks.findByIdAsync(task.id);
+    expect(persisted).toMatchObject({
+      scheduledTime: '07:30',
+      nextRunAt: expectedNextRunAt,
+    });
+    expect(expectedNextRunAt).toBe('2026-01-15T15:30:00.000Z');
+    expect(persisted?.nextRunAt).not.toBe(oldNextRunAt);
+  });
+
+  // Bug this catches: forced-due routing used hypothetical recurrence math to qualify a stale persisted dispatch time.
+  it('marks stale persisted timing unverified even when the copied task can be forced due', async () => {
+    const tasks = new AgentScheduledTasksRepository();
+    const task = await tasks.createAsync({
+      name: 'Stale timed task',
+      scheduleType: 'daily',
+      scheduledTime: '07:30',
+      timezone: 'America/Los_Angeles',
+      nextRunAt: '2026-01-16T14:30:00.000Z',
+      prompt: 'Produce timing evidence.',
+    });
+    const changeJson = JSON.stringify({ taskPatch: {
+      scheduledTaskId: task.id,
+      field: 'scheduledTime',
+      value: '07:30',
+    } });
+    const proposal = await new AgentOrgProposalsRepository().createAsync({
+      id: 'stale-timing-candidate',
+      kind: 'refine-task',
+      risk: 'high',
+      title: 'Move timed task',
+      targetRef: `scheduled_task:${task.id}`,
+      changeJson,
+      beforeSnapshotJson: JSON.stringify({
+        scheduledTaskId: task.id,
+        field: 'scheduledTime',
+        priorValue: '06:30',
+        timingAppliedAt: appliedAt.toISOString(),
+      }),
+    });
+
+    const effects = await runRecipeScheduleEffectsAsync({
+      kind: 'refine-task',
+      targetRef: `scheduled_task:${task.id}`,
+      changeJson,
+      candidateId: proposal.id,
+      timingAfter: appliedAt,
+      db,
+      workspacePath: root,
+      runEngineTask: async () => ({
+        sessionId: 'private-stale-timing-session',
+        output: 'The forced child still ran.',
+        toolEvents: [],
+      }),
+    });
+
+    expect(effects.events.map((event) => event.kind)).toContain('schedule-timing-unverified');
+    expect(effects.events.map((event) => event.kind)).not.toContain('schedule-timing-verified');
+    expect(effects.inconclusiveReason).toBe('schedule_timing_persisted_next_run_mismatch');
+    expect(db.prepare('SELECT COUNT(*) AS n FROM pending_claude_triggers WHERE scheduled_task_id = ?')
+      .get(task.id)).toEqual({ n: 1 });
+  });
+});

@@ -1,6 +1,7 @@
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { Effect, Layer } from "effect"
 import { afterEach, describe, expect } from "bun:test"
+import { createHash } from "node:crypto"
 import path from "path"
 import { pathToFileURL } from "url"
 import type { Permission } from "../../src/permission"
@@ -86,6 +87,10 @@ Use this skill.
           expect(requests[0].patterns).toContain("tool-skill")
           expect(requests[0].always).toContain("tool-skill")
           expect(result.metadata.dir).toBe(skill)
+          // Bug this catches: a skill name alone could qualify unrelated candidate bytes as loaded.
+          expect(result.metadata.skillContentSha256).toBe(
+            createHash("sha256").update("# Tool Skill\n\nUse this skill.").digest("hex"),
+          )
           expect(result.output).toContain(`<skill_content name="tool-skill">`)
           expect(result.output).toContain(`Base directory for this skill: ${pathToFileURL(skill).href}`)
           expect(result.output).toContain(`<file>${file}</file>`)

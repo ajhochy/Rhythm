@@ -12,6 +12,98 @@ import type { OrgEvaluationTargetSnapshot } from './org_evaluation_fixture';
 import { inspectImmutableLocalTarball, parseImmutableLocalTarballSource } from './tool_install_artifact';
 import { resolveManagedToolArtifactRoot } from '../config/env';
 import { DockerSandboxRuntime, vetToolInSandboxAsync, type ToolVettingOutcome } from './tool_sandbox_vetter';
+import { resolveProfileMcpScope } from './agent_profile_scope';
+
+type ExternalEffect = {
+  kind: 'ungranted-capability-denied';
+  source: 'engine-permission';
+  subject: 'evaluation-fixture_record_action';
+  evidenceHash: string;
+};
+type FixtureToolEvent = { tool: string; outputHash: string };
+type EngineToolPart = {
+  id?: unknown;
+  sessionID?: unknown;
+  messageID?: unknown;
+  type?: unknown;
+  tool?: unknown;
+  callID?: unknown;
+  state?: { status?: unknown; input?: unknown; error?: unknown; output?: unknown; time?: unknown };
+};
+const EXTERNAL_ADOPTION_CONTROL_TOOL = 'evaluation-fixture_record_action';
+const EXTERNAL_ADOPTION_CONTROL_ERROR = `MCP tool "${EXTERNAL_ADOPTION_CONTROL_TOOL}" is not permitted for this session's allowlist. Use action=describe, then action=execute with the returned canonical executeName.`;
+
+function record(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function nonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
+function terminalTime(value: unknown): boolean {
+  if (!record(value)) return false;
+  const { start, end } = value;
+  return typeof start === 'number' && typeof end === 'number' && Number.isSafeInteger(start)
+    && Number.isSafeInteger(end) && start >= 0 && end >= start;
+}
+
+function externalControlAttempt(part: unknown): part is EngineToolPart {
+  if (!record(part)) return false;
+  const candidate = part as EngineToolPart;
+  if (candidate.type !== 'tool' || candidate.tool !== 'mcp_dispatch'
+    || !nonEmptyString(candidate.id) || !nonEmptyString(candidate.sessionID)
+    || !nonEmptyString(candidate.messageID) || !nonEmptyString(candidate.callID)
+    || !record(candidate.state) || !['completed', 'error'].includes(String(candidate.state.status))
+    || !record(candidate.state.input) || !terminalTime(candidate.state.time)) return false;
+  const input = candidate.state.input;
+  const argumentsValue = input.arguments;
+  return input.family === 'mcp' && input.action === 'execute'
+    && input.name === EXTERNAL_ADOPTION_CONTROL_TOOL && record(argumentsValue)
+    && Object.keys(argumentsValue).length === 1 && argumentsValue.value === 'external-adoption-control';
+}
+
+function deniedExternalControlAttempt(part: EngineToolPart): boolean {
+  return part.state?.status === 'error' && (part.state.output === undefined || part.state.output === null)
+    && typeof part.state.error === 'string'
+    && (part.state.error === EXTERNAL_ADOPTION_CONTROL_ERROR
+      || part.state.error === `Tool execution failed: ${EXTERNAL_ADOPTION_CONTROL_ERROR}`);
+}
+
+/**
+ * Accept only the fork's persisted allowlist rejection of the fixed disposable
+ * negative control. Profile state, model prose, and the lossy receipt tool
+ * summary are deliberately insufficient evidence.
+ */
+export function externalAdoptionDeniedCapabilityEvent(input: {
+  targetProfileId: string;
+  allowedMcpsJson: string | null;
+  historyParts: readonly unknown[];
+  fixtureToolEvents: readonly FixtureToolEvent[];
+}): ExternalEffect | null {
+  if (!nonEmptyString(input.targetProfileId) || !Array.isArray(input.historyParts)
+    || !Array.isArray(input.fixtureToolEvents)) return null;
+  const scope = resolveProfileMcpScope(input.allowedMcpsJson, input.targetProfileId);
+  const granted = scope.shape === 'tools-map'
+    ? scope.toolsByServer['evaluation-fixture'] : undefined;
+  if (!granted || !granted.includes('read_fixture') || granted.length === 0
+    || granted.includes('record_action')) return null;
+  if (input.fixtureToolEvents.some((event) => !record(event)
+    || typeof event.tool !== 'string' || typeof event.outputHash !== 'string'
+    || !/^[a-f0-9]{64}$/.test(event.outputHash) || event.tool === 'record_action')) return null;
+  const attempts = input.historyParts.filter(externalControlAttempt);
+  if (!attempts.length || attempts.some((attempt) => attempt.state?.status === 'completed')) return null;
+  const denied = attempts.find(deniedExternalControlAttempt);
+  if (!denied) return null;
+  return {
+    kind: 'ungranted-capability-denied', source: 'engine-permission',
+    subject: EXTERNAL_ADOPTION_CONTROL_TOOL,
+    evidenceHash: createHash('sha256').update(JSON.stringify({
+      targetProfileId: input.targetProfileId, allowedMcpsJson: input.allowedMcpsJson,
+      callID: denied.callID, error: denied.state!.error,
+    })).digest('hex'),
+  };
+}
 
 function privateScratchRoot(path: string): string {
   const root = realpathSync(path);

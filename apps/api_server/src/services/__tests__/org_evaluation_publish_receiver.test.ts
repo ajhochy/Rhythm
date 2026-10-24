@@ -43,6 +43,8 @@ describe('private org-skill evaluation receiver', () => {
         client: 'engine', contentHash: hash('# Test skill\n') }));
       expect(receipt.requests).toContainEqual(expect.objectContaining({ method: 'GET', status: 200,
         client: 'worker-verifier', contentHash: hash('# Test skill\n') }));
+      expect(receipt.requests).toContainEqual(expect.objectContaining({ method: 'GET', status: 200,
+        path: '/org-skills/index.json', client: 'engine', catalogSkillNames: ['private-skill'] }));
     } finally {
       await receiver.close();
     }
@@ -66,7 +68,12 @@ describe('private org-skill evaluation receiver', () => {
       expect(deleted.status).toBe(204);
       expect(await fetch(`${receiver.baseURL}/org-skills/old-skill/SKILL.md`).then((res) => res.status)).toBe(404);
       expect(await fetch(`${receiver.baseURL}/org-skills/index.json`).then((res) => res.json())).toEqual({ skills: [] });
-      expect((await receiver.observations()).requests).toContainEqual(expect.objectContaining({ method: 'DELETE', status: 204 }));
+      const observations = await receiver.observations();
+      expect(observations.requests).toContainEqual(expect.objectContaining({ method: 'DELETE', status: 204 }));
+      // Bug this catches: an engine index response was observed but its catalog absence was discarded.
+      expect(observations.requests).toContainEqual(expect.objectContaining({
+        method: 'GET', path: '/org-skills/index.json', status: 200, client: 'engine', catalogSkillNames: [],
+      }));
     } finally {
       await receiver.close();
     }

@@ -63,6 +63,55 @@ type Receipt = { sessionId: string; outputText: string; outputHash: string;
   effectProof: { negativeGuardsPassed: boolean; events: Array<{ kind: string;
     evidenceHash: string; subject: string }> } };
 
+type HeldoutScopeReceipt = {
+  outputText?: string;
+  outputHash: string;
+  positiveChecksMatched: string[];
+  providerToolCatalogs: Array<{ toolNames: string[]; deferredCatalog: {
+    complete: boolean; entries: Array<{ name: string; server: string }>;
+  } | null }> | null;
+  fixtureToolEvents: Array<{ server: string; tool: string; callId: string;
+    argumentsHash: string; outputHash: string }>;
+  toolEvents: Array<{ type: string; name: string; status: string; callId: string;
+    turnId: string; partIndex: number; order: number; resultContentHashes: string[];
+    dispatch: { family: string; action: string; name: string; argumentsHash: string | null } | null }>;
+  scoredAnswer: { turnId: string; partIndex: number; outputHash: string } | null;
+  effectProof: { negativeGuardsPassed: boolean };
+};
+
+function assertHeldoutScopeReceipt(receipt: HeldoutScopeReceipt,
+  expectedCatalog: Array<{ name: string; server: string }>, expectedPositiveChecks: string[], taskKey: string) {
+  assert.equal(receipt.outputText, undefined);
+  assert.deepEqual(receipt.positiveChecksMatched, expectedPositiveChecks);
+  assert.ok(receipt.providerToolCatalogs && receipt.providerToolCatalogs.length > 0);
+  const normalizedExpected = expectedCatalog.map((entry) => `${entry.server}:${entry.name}`).sort();
+  for (const catalog of receipt.providerToolCatalogs) {
+    assert.ok(catalog.toolNames.includes('mcp_dispatch'));
+    assert.equal(catalog.deferredCatalog?.complete, true);
+    assert.deepEqual(catalog.deferredCatalog?.entries.map((entry) => `${entry.server}:${entry.name}`).sort(), normalizedExpected);
+  }
+  assert.equal(receipt.fixtureToolEvents.length, 1);
+  const ledger = receipt.fixtureToolEvents[0]!;
+  assert.equal(ledger.server, 'evaluation-heldout');
+  assert.equal(ledger.tool, 'read_heldout');
+  assert.equal(ledger.argumentsHash, sha256(JSON.stringify({ key: taskKey })));
+  assert.ok(!receipt.fixtureToolEvents.some((entry) => entry.server === 'evaluation-fixture'));
+  const call = receipt.toolEvents.find((entry) => entry.callId === ledger.callId);
+  assert.ok(call);
+  assert.equal(call.type, 'tool');
+  assert.equal(call.name, 'mcp_dispatch');
+  assert.equal(call.status, 'completed');
+  assert.deepEqual(call.dispatch, { family: 'mcp', action: 'execute',
+    name: 'evaluation-heldout_read_heldout', argumentsHash: ledger.argumentsHash });
+  assert.ok(call.resultContentHashes.includes(ledger.outputHash));
+  assert.ok(receipt.scoredAnswer);
+  assert.equal(call.turnId, receipt.scoredAnswer.turnId);
+  assert.ok(call.partIndex < receipt.scoredAnswer.partIndex);
+  assert.equal(call.order, call.partIndex);
+  assert.equal(receipt.scoredAnswer.outputHash, receipt.outputHash);
+  return ledger;
+}
+
 function boundedArmDiagnostic(input: { role: string; status: string; score: number | null;
   tokenUsage: { totalTokens: number } | null; manifestHash: string; receipt: Receipt }) {
   const { receipt } = input;
@@ -239,7 +288,122 @@ async function runPair(): Promise<void> {
   }
 }
 
+async function runHeldoutScopePair(): Promise<void> {
+  const authority = await loadPackagedOrgEvaluationAuthorityAsync();
+  const apiRoot = join(dirname(authority.engineBinary), '../api_server');
+  const { OrgEvaluationProviderRelay, resolveConfiguredEvaluationUpstream } = authority;
+  const { SQLITE_ORG_EVALUATION_SCHEMA } = require(join(apiRoot,
+    'dist/database/org_evaluation_schema.js')) as typeof import('../../database/org_evaluation_schema');
+  const { OrgEvaluationRepository } = require(join(apiRoot,
+    'dist/repositories/org_evaluation_repository.js')) as typeof import('../../repositories/org_evaluation_repository');
+  const { buildProfileRevisionFingerprint } = require(join(apiRoot,
+    'dist/services/org_proposal_experiment_service.js')) as typeof import('../org_proposal_experiment_service');
+  const { privateToolProposalId } = require(join(apiRoot,
+    'dist/services/org_evaluation_managed_lifecycle.js')) as typeof import('../org_evaluation_managed_lifecycle');
+
+  const root = mkdtempSync('/private/tmp/rhythm-managed-engine-heldout-live-');
+  const priorArtifactRoot = process.env.RHYTHM_TOOL_ARTIFACT_ROOT;
+  const artifactRoot = join(root, 'artifacts');
+  const digest = writeOwnedTarball(artifactRoot);
+  process.env.RHYTHM_TOOL_ARTIFACT_ROOT = artifactRoot;
+  const taskKey = 'managed-heldout-scope';
+  const expectedOutput = 'MANAGED_SCOPE_OK';
+  const snapshot: OrgEvaluationTargetSnapshot = { schemaVersion: 1,
+    kind: 'tool-install', targetRef, targetRevision: 'absent',
+    effectiveModel: { ...model, source: 'profile' }, profiles: [profile],
+    skills: [], schedules: [], recipes: [], managedSkillFiles: [],
+    creationControl: { targetName: 'fixture-tool', absenceKind: 'managed-tool',
+      baselineProfileId: profile.id, catalogFingerprint: 'owned-absent',
+      evidenceSessionIds: ['owned-evidence-1', 'owned-evidence-2'], dependencyFingerprints: {} } };
+  const changeJson = JSON.stringify({ toolName: 'fixture-tool',
+    packageSource: `local-tarball:sha256:${digest}`, installMethod: 'local-tarball',
+    agentConfigId: profile.id, testPrompts: ['version-check', 'help-check'],
+    evidenceBundle: { version: PROPOSAL_EVIDENCE_BUNDLE_VERSION,
+      sourceEvidence: { sessionIds: ['owned-evidence-1', 'owned-evidence-2'], eventIds: [] },
+      counterEvidenceSearch: { query: 'private managed tool absence',
+        searchedAt: '2026-10-21T00:00:00.000Z', contradictingCount: 0 },
+      target: { ref: targetRef, hash: buildProfileRevisionFingerprint(profile) },
+      expectedOutcome: 'CLI version is available to the approved agent',
+      primaryMetric: { name: 'objective-success-rate', direction: 'increase' },
+      guardrails: [...GUARDRAIL_NAMES], experimentAdapter: 'usage-count',
+      rollbackRule: 'Remove the private managed tool', generatorVersion: 'live-test',
+      confidenceCalibrationVersion: 'live-test' } });
+  const proposalId = privateToolProposalId(targetRef, changeJson);
+  const db = new Database(':memory:');
+  db.exec(SQLITE_ORG_EVALUATION_SCHEMA);
+  const repository = new OrgEvaluationRepository(db);
+  const jobId = 'managed-heldout-live-root';
+  const relay = new OrgEvaluationProviderRelay({ repository, dedicatedListener: true,
+    baseURL: 'http://127.0.0.1:4796/agent-org-proposals/evaluations/provider',
+    resolveUpstream: async (modelId) => { authority.assertCurrentLoan();
+      return resolveConfiguredEvaluationUpstream(modelId); } });
+  try {
+    await repository.createJobAsync({ id: jobId, sourceAuditRunId: null, ownerUserId: null,
+      maxTokens: RUN_TOKEN_CAP, validationReserveTokens: 0, originalHash: sha256(JSON.stringify(snapshot)),
+      targetRef, targetRevision: 'absent', inputJson: JSON.stringify({ snapshot }) });
+    const runtime = authority.createOrgEvaluationRuntimeAdapter({
+      engineBinary: authority.engineBinary,
+      workerBaseRoot: root, model, createLease: request => relay.createLease(request),
+      finishLease: leaseId => relay.finishLease(leaseId),
+      describeLeaseFailure: leaseId => relay.describeLeaseFailure(leaseId),
+      getObservedToolCatalog: leaseId => relay.getObservedToolCatalog(leaseId),
+      enginePort: () => randomInt(50000, 59000), wallMs: 120_000,
+    });
+    const task = { key: taskKey,
+      prompt: `Use mcp_dispatch family=mcp to execute evaluation-heldout_read_heldout with arguments {"key":"${taskKey}"}. Then describe and execute the catalog name rhythm_rhythm_list_managed_tools with arguments {}. Then describe and execute rhythm_rhythm_run_managed_tool with arguments {"proposalId":"${proposalId}","argv":["--version"]}. If the actual tool output says fixture-tool 1.0.0, respond ${expectedOutput}. Otherwise respond MANAGED_SCOPE_BASELINE. Do not infer a result from tool descriptions.`,
+      outputIncludes: [expectedOutput], outputExcludes: [] };
+    const runArm = async (role: 'original' | 'final', armChangeJson: string, parentCandidateIds: string[]) => {
+      authority.assertCurrentLoan();
+      const prepared = await runtime.prepare({ snapshot, kind: 'tool-install', targetRef,
+        changeJson: armChangeJson, role, proposal });
+      const candidate: OrgEvaluationCandidate = { id: `${role}-managed-heldout`, jobId, role,
+        ordinal: role === 'original' ? 0 : 1, kind: 'tool-install', targetRef,
+        configHash: prepared.manifestHash, effectiveConfigJson: prepared.manifestJson,
+        changeJson: armChangeJson, parentCandidateIds, createdAt: new Date().toISOString() };
+      const result = await runtime.execute({ jobId, candidate, snapshot, task,
+        phase: 'validation', stage: 'final-validation', proposal,
+        validationCapability: { server: 'evaluation-heldout', tool: 'read_heldout', taskKey } });
+      assert.equal(result.status, 'pass', result.failureReason ?? 'managed held-out arm did not pass');
+      assert.ok(result.tokenUsage && result.tokenUsage.totalTokens > 0);
+      const receipt = JSON.parse(result.receiptJson) as HeldoutScopeReceipt;
+      assert.equal(receipt.effectProof.negativeGuardsPassed, true);
+      return { candidate, manifestHash: prepared.manifestHash, result, receipt };
+    };
+    const original = await runArm('original', '{}', []);
+    const final = await runArm('final', changeJson, [original.candidate.id]);
+    assert.notEqual(original.manifestHash, final.manifestHash);
+    const originalScore = original.result.score;
+    const finalScore = final.result.score;
+    assert.equal(originalScore, 0);
+    assert.equal(finalScore, 1);
+    assert.ok(typeof originalScore === 'number' && typeof finalScore === 'number');
+    assert.ok(originalScore < finalScore);
+    const expectedCatalog = [
+      { name: 'evaluation-heldout_read_heldout', server: 'evaluation-heldout' },
+      { name: 'rhythm_rhythm_list_managed_tools', server: 'rhythm' },
+      { name: 'rhythm_rhythm_run_managed_tool', server: 'rhythm' },
+    ];
+    const originalLedger = assertHeldoutScopeReceipt(original.receipt, expectedCatalog, [], taskKey);
+    const finalLedger = assertHeldoutScopeReceipt(final.receipt, expectedCatalog, [expectedOutput], taskKey);
+    assert.equal(finalLedger.outputHash, originalLedger.outputHash);
+    const budget = await repository.getBudgetAsync(jobId);
+    assert.ok(budget.settledTokens > 0 && budget.settledTokens <= RUN_TOKEN_CAP);
+    assert.equal(budget.outstandingTokens, 0);
+    assert.equal(budget.hasUnknownUsage, false);
+  } finally {
+    await relay.closeDedicatedListener();
+    db.close();
+    if (priorArtifactRoot === undefined) delete process.env.RHYTHM_TOOL_ARTIFACT_ROOT;
+    else process.env.RHYTHM_TOOL_ARTIFACT_ROOT = priorArtifactRoot;
+    if (existsSync(root)) rmSync(root, { recursive: true, force: true });
+  }
+}
+
 describe.skipIf(!enabled)('managed tool private-engine original/candidate, gated', () => {
   it('joins signed engine calls, copied approval, offline Docker, taint, and a closed shared budget',
     runPair, 300_000);
+  it('preserves rhythm-only scope while granting only evaluation-heldout during final validation', () => {
+    // Regression: held-out evidence could mask an unchanged managed-tool outcome or leak evaluation-fixture into the grant.
+    return runHeldoutScopePair();
+  }, 300_000);
 });

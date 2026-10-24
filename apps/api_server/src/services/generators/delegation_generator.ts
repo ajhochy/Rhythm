@@ -1,13 +1,14 @@
 /**
  * delegation_generator.ts — #825 (org-optimizer-09)
  *
- * Produces `grant-delegation` / `expand-delegation` proposals when a manager
- * profile is repeatedly redoing work that belongs to an existing specialist,
- * or has abandoned a delegable sub-task it could have handed off. Both kinds
- * are HIGH risk per `org_risk_classifier.ts` (`grant-delegation` and
- * `expand-delegation` are in `HIGH_RISK_KINDS`) — this generator NEVER
- * auto-applies; it only ever produces `status: 'proposed'` rows for the
- * human review queue (org-optimizer-10, #826).
+ * Produces `grant-delegation` proposals when a manager profile is repeatedly
+ * redoing work that belongs to an existing specialist, or has abandoned a
+ * delegable sub-task it could have handed off. An existing edge is already
+ * authorized, so it is skipped rather than emitted as a no-op
+ * `expand-delegation` addition. Delegation proposals are HIGH risk per
+ * `org_risk_classifier.ts` — this generator NEVER auto-applies; it only ever
+ * produces `status: 'proposed'` rows for the human review queue
+ * (org-optimizer-10, #826).
  *
  * Signal shape (`DelegationRedoSignal`) is intentionally NOT sourced from
  * `org_audit_service.ts` — that module's `OrgAuditGap.kind` union
@@ -174,12 +175,10 @@ function isEligibleTarget(
  *   - The manager MUST have `isManager === true` (AC3: only managers are
  *     valid `target_ref`s; a non-manager signal is silently skipped).
  *   - The target specialist must pass {@link isEligibleTarget} (AC2).
- *   - `kind` is `expand-delegation` if the specialist id is already present
- *     in the manager's `allowedDelegatesJson` (edge exists but under-used /
- *     needs reinforcement is out of this generator's evidence model, so in
- *     practice this only fires when the caller's signal detector already
- *     knows the edge exists yet redo is still happening); otherwise
- *     `grant-delegation` (no edge yet).
+ *   - An already-authorized specialist is skipped. Re-adding it would leave
+ *     the graph unchanged, so this generator has no distinct expansion
+ *     mutation or evidence model to propose.
+ *   - New specialists produce `grant-delegation`.
  *   - `risk` is always `'high'` — both kinds are in `HIGH_RISK_KINDS`
  *     (org_risk_classifier.ts); this generator hardcodes it rather than
  *     calling the classifier so the acceptance criterion ("one ... proposal
@@ -203,16 +202,15 @@ export function generateDelegationProposals(
     if (!eligible || !target) continue; // AC2: ineligible target — no proposal
 
     const { set: existingDelegates } = parseAllowedDelegates(manager.allowedDelegatesJson);
-    const kind: GeneratedDelegationProposal['kind'] = existingDelegates.has(target.id)
-      ? 'expand-delegation'
-      : 'grant-delegation';
+    if (existingDelegates.has(target.id)) continue;
 
-    const verb = kind === 'grant-delegation' ? 'Grant' : 'Expand';
+    const kind: GeneratedDelegationProposal['kind'] = 'grant-delegation';
+    const verb = 'Grant';
     proposals.push({
       kind,
       risk: 'high',
       title: `${verb} delegation: ${manager.label} -> ${target.label}`,
-      rationale: `${manager.label} has repeatedly redone or abandoned work matching ${target.label}'s scope (${signal.occurrences} occurrence(s)). ${verb === 'Grant' ? 'Granting' : 'Expanding'} delegation would let ${manager.label} hand this work to ${target.label} directly.`,
+      rationale: `${manager.label} has repeatedly redone or abandoned work matching ${target.label}'s scope (${signal.occurrences} occurrence(s)). Granting delegation would let ${manager.label} hand this work to ${target.label} directly.`,
       signalRef: signal.evidence,
       // Delegation proposals always target the MANAGER config — the change
       // is a mutation of the manager's own allowed_delegates_json, never the

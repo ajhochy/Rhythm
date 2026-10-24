@@ -95,6 +95,13 @@ interface AgentOrgProposalRow {
  */
 const ALLOWED_TRANSITIONS: Record<string, string[]> = {
   proposed: ['approved', 'rejected', 'applied', 'failed', 'sandbox-running'],
+  /**
+   * Only OrgProposalRevisionRepository may enter this state: it pairs the
+   * owner-scoped lifecycle update with a durable revision request in one
+   * transaction. It is terminal so the old evaluated candidate cannot later
+   * re-enter approval or apply through a generic status write.
+   */
+  'revision-requested': [],
   /** D1.4 tool-install lifecycle. These states are only entered by the dedicated lifecycle service. */
   'sandbox-running': ['sandbox-vetted', 'rejected', 'pending'],
   'sandbox-vetted': ['approved', 'rejected'],
@@ -350,6 +357,22 @@ export class AgentOrgProposalsRepository {
     return row ? rowToModel(row) : null;
   }
 
+  /** Exact owner boundary for proposal actions that must conceal foreign rows. */
+  async findByIdForOwnerAsync(id: string, ownerUserId: number | null): Promise<RevisionedAgentOrgProposal | null> {
+    if (env.dbClient === 'postgres') {
+      const result = await getPostgresPool().query(
+        `SELECT * FROM agent_org_proposals
+          WHERE id = $1 AND owner_user_id IS NOT DISTINCT FROM $2`,
+        [id, ownerUserId],
+      );
+      return result.rows.length ? rowToModel(result.rows[0]) : null;
+    }
+    const row = this.db!
+      .prepare(`SELECT * FROM agent_org_proposals WHERE id = ? AND owner_user_id IS ?`)
+      .get(id, ownerUserId) as AgentOrgProposalRow | undefined;
+    return row ? rowToModel(row) : null;
+  }
+
   async listByStatusAsync(status: string): Promise<RevisionedAgentOrgProposal[]> {
     if (env.dbClient === 'postgres') {
       const r = await getPostgresPool().query(
@@ -362,6 +385,43 @@ export class AgentOrgProposalsRepository {
       .prepare(`SELECT * FROM agent_org_proposals WHERE status = ? ORDER BY created_at DESC`)
       .all(status) as AgentOrgProposalRow[];
     return rows.map(rowToModel);
+  }
+
+  /**
+   * Startup-only crash recovery for generic human-approval claims. Scope and
+   * tool-install proposals have dedicated recovery lifecycles, so this never
+   * touches their approved windows. A pre-apply generic claim has no durable
+   * proof that its target stayed untouched before the process died; quarantine
+   * it for reconciliation instead of silently making it retryable.
+   */
+  async reconcileStaleNonScopeApprovedClaimsAsync(): Promise<RevisionedAgentOrgProposal[]> {
+    const approved = await this.listByStatusAsync('approved');
+    const reconciled: RevisionedAgentOrgProposal[] = [];
+    const reason =
+      'startup recovered a non-scope pre-apply claim whose target mutation may be incomplete';
+
+    for (const candidate of approved) {
+      if (SCOPE_PROPOSAL_KINDS.has(candidate.kind) || candidate.kind === 'tool-install') continue;
+      let current: RevisionedAgentOrgProposal | null = candidate;
+      for (let attempt = 0; attempt < 3 && current?.status === 'approved'; attempt += 1) {
+        try {
+          const marked = await this.markReconciliationRequiredAsync({
+            proposalId: current.id,
+            expectedStatus: current.status,
+            expectedRevision: current.revision,
+            reason,
+          });
+          if (marked) {
+            reconciled.push(marked);
+            break;
+          }
+        } catch {
+          // Reload after a concurrent evidence write changed only the revision.
+        }
+        current = await this.findByIdAsync(candidate.id);
+      }
+    }
+    return reconciled;
   }
 
   /** Convenience wrapper — the review queue's primary read. */

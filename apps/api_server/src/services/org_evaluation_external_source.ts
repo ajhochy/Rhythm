@@ -15,6 +15,12 @@ export interface FrozenExternalSkillSource {
   bodyBase64: string;
 }
 
+/** MCP adoption has a production applier, but no immutable, worker-confined
+ * adapter. Its registry install command is not safe to execute in evaluation. */
+export function externalAdoptionMcpInconclusiveReason(): string {
+  return 'External adoption is inconclusive: no frozen skill source exists and the registry MCP candidate has no immutable worker-confined adapter; its unpinned installCommand will not be executed.';
+}
+
 function parseSourceChange(change: unknown, base: string): {
   skillName: string; downloadUrl: string; contentSha256: string;
 } {
@@ -78,8 +84,10 @@ export function externalSkillReceiverInput(input: {
   changeJson: string;
   baseline: boolean;
 }): FrozenExternalSkillSource {
-  if (input.snapshot.kind !== 'external-adoption' || !input.snapshot.externalSkillSource)
-    throw Error('External adoption has no frozen skill source');
+  if (input.snapshot.kind !== 'external-adoption')
+    throw Error('External adoption receiver requires an external-adoption snapshot');
+  if (!input.snapshot.externalSkillSource)
+    throw Error(externalAdoptionMcpInconclusiveReason());
   const source = input.snapshot.externalSkillSource;
   const bytes = Buffer.from(source.bodyBase64, 'base64');
   if (sha256(bytes) !== source.contentSha256) throw Error('Frozen external skill bytes changed');

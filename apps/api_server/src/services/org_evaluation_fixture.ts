@@ -1,5 +1,5 @@
 /** A fresh minimal SQLite fixture built from explicitly frozen target state. */
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import Database from 'better-sqlite3';
@@ -17,6 +17,7 @@ import { captureCreationTargetAsync, captureEvidenceBaselineProfileAsync } from 
 import { captureEffectiveEvaluationModel, type FrozenEvaluationModel } from './org_evaluation_effective_model';
 import { captureOrgPublicationStateAsync, type FrozenOrgPublicationState } from './org_evaluation_publication_state';
 import { captureExternalSkillSourceAsync, type FrozenExternalSkillSource } from './org_evaluation_external_source';
+import { isProjectableAgentConfig } from './opencode_agent_writer';
 
 export interface FrozenEvaluationProfile {
   id: string;
@@ -110,6 +111,42 @@ export interface PreparedOrgEvaluationFixture {
   sourceHash: string;
 }
 
+export interface OrgEvaluationHeldOutBinding {
+  /** Passed only after candidate generation; this is a public opaque task key, never the oracle. */
+  task: { key: string; prompt: string; outputIncludes: string[]; outputExcludes: string[] };
+  /** Code-owned capability injected only into final-validation executions. */
+  capability: { server: 'evaluation-heldout'; tool: 'read_heldout'; taskKey: string };
+  /** Safe to retain with generation inputs without revealing the fixture oracle. */
+  generatorInput: { withheldCase: true };
+}
+
+export interface OrgEvaluationHeldOutSourceTask {
+  prompt: string;
+  outputIncludes: string[];
+  outputExcludes: string[];
+}
+
+/**
+ * The held-out server owns the oracle in memory. The task key is public so the
+ * model can request it, but no oracle value is persisted in worker-readable
+ * fixture/config/workspace data.
+ */
+export function createOrgEvaluationHeldOutBinding(source: OrgEvaluationHeldOutSourceTask): OrgEvaluationHeldOutBinding {
+  const taskKey = `heldout-${randomBytes(24).toString('base64url')}`;
+  return {
+    task: {
+      key: taskKey,
+      prompt: `${source.prompt}\n\nBefore completing this independent validation, call evaluation-heldout_read_heldout with exactly {"key":"${taskKey}"}. Then answer the requested task. Do not guess or infer the held-out value.`,
+      // The source task remains the observable behavior under test; the
+      // held-out read independently proves validation execution ordering.
+      outputIncludes: [...source.outputIncludes],
+      outputExcludes: [...source.outputExcludes],
+    },
+    capability: { server: 'evaluation-heldout', tool: 'read_heldout', taskKey },
+    generatorInput: { withheldCase: true },
+  };
+}
+
 function namesFromJson(value: string | null): string[] {
   if (!value) return [];
   try {
@@ -118,6 +155,47 @@ function namesFromJson(value: string | null): string[] {
       ? parsed.filter((entry): entry is string => typeof entry === 'string').slice(0, 32)
       : [];
   } catch { return []; }
+}
+
+function exactProfileIds(value: string | null): string[] {
+  if (value === null) return [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!Array.isArray(parsed) || parsed.some((entry) => typeof entry !== 'string'
+      || !/^[A-Za-z0-9._:-]{1,128}$/.test(entry))) {
+      throw new Error('invalid');
+    }
+    const ids = parsed as string[];
+    if (new Set(ids).size !== ids.length) throw new Error('duplicate');
+    return ids;
+  } catch {
+    throw new Error('Evaluation delegation manager has malformed frozen delegates');
+  }
+}
+
+function delegationCaptureChange(kind: OrgEvaluationProposalKind, targetId: string,
+  change: Record<string, unknown> | undefined, frozenDelegates: string | null): {
+  prior: string[];
+  added: string[];
+} | null {
+  if (kind !== 'grant-delegation' && kind !== 'expand-delegation') return null;
+  if (!change || Object.keys(change).sort().join(',') !== 'agentConfigId,allowed_delegates_json'
+    || change.agentConfigId !== targetId || !change.allowed_delegates_json
+    || typeof change.allowed_delegates_json !== 'object' || Array.isArray(change.allowed_delegates_json)) {
+    throw new Error('Evaluation delegation change is malformed or targets a different manager');
+  }
+  const delegateChange = change.allowed_delegates_json as Record<string, unknown>;
+  if (Object.keys(delegateChange).join(',') !== 'add' || !Array.isArray(delegateChange.add)
+    || !delegateChange.add.length || delegateChange.add.some((entry) => typeof entry !== 'string'
+      || !/^[A-Za-z0-9._:-]{1,128}$/.test(entry))) {
+    throw new Error('Evaluation delegation change lacks distinct new delegate profiles');
+  }
+  const added = delegateChange.add as string[];
+  const prior = exactProfileIds(frozenDelegates);
+  if (new Set(added).size !== added.length || added.some((id) => id === targetId || prior.includes(id))) {
+    throw new Error('Evaluation delegation change lacks distinct new delegate profiles');
+  }
+  return { prior, added };
 }
 
 function freezeProfile(config: AgentConfig): FrozenEvaluationProfile {
@@ -186,7 +264,26 @@ export async function captureOrgEvaluationTargetAsync(input: {
     const profile = profiles[0];
     targetRevision = String(profile.revision);
     for (const name of namesFromJson(profile.allowedSkillsJson)) addSkill(name);
-    for (const delegate of namesFromJson(profile.allowedDelegatesJson)) addProfile(delegate);
+    const delegation = delegationCaptureChange(input.kind, id, input.change, profile.allowedDelegatesJson);
+    if (delegation) {
+      if (profile.allowedDelegatesJson === null) profile.allowedDelegatesJson = '[]';
+      for (const delegate of delegation.prior) addProfile(delegate);
+      for (const delegate of delegation.added) {
+        const config = configs.getById(delegate);
+        if (!config || !isProjectableAgentConfig(config) || config.allowedSkillsJson === null) {
+          throw new Error(`Evaluation delegation profile '${delegate}' is not runnable with a bounded skill inventory`);
+        }
+        addProfile(delegate);
+      }
+      const excluded = new Set([id, ...delegation.prior, ...delegation.added]);
+      const control = configs.list().filter((config) => !excluded.has(config.id)
+        && isProjectableAgentConfig(config) && config.allowedSkillsJson !== null)
+        .sort((left, right) => left.id.localeCompare(right.id))[0];
+      if (!control) throw new Error('Evaluation delegation lacks a runnable denied-delegate control profile');
+      addProfile(control.id);
+    } else {
+      for (const delegate of namesFromJson(profile.allowedDelegatesJson)) addProfile(delegate);
+    }
   } else if (input.targetRef.startsWith('skill:')) {
     addSkill(input.targetRef.slice('skill:'.length), true);
     targetRevision = String(capturedSkills[0].version);

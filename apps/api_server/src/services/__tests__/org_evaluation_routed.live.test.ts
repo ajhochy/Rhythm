@@ -39,7 +39,47 @@ const snapshot = (kind: OrgEvaluationProposalKind, targetRef: string, recipes: F
 
 type Runtime = import('../org_evaluation_coordinator').OrgEvaluationRuntimePort;
 type Scenario = { kind: OrgEvaluationProposalKind; targetRef: string; original: OrgEvaluationTargetSnapshot;
-  change: Record<string, unknown>; requiredEffects: string[]; baselineAbsent: boolean };
+  change: Record<string, unknown>; requiredEffects: string[]; baselineAbsent: boolean;
+  preservesRoutedOutput?: boolean;
+  heldoutValidationTaskKey?: string };
+
+type HeldoutRoutedReceipt = {
+  sessionId: string;
+  outputText?: string;
+  outputHash: string;
+  positiveChecksMatched: string[];
+  scoredAnswer: { turnId: string; partIndex: number; outputHash: string } | null;
+  fixtureToolEvents: Array<{ server: string; tool: string; callId: string;
+    argumentsHash: string; outputHash: string }>;
+  parentHeldoutReceipts: Array<{ jobId: string; sessionId: string; turnId: string; callId: string;
+    taskKey: string; argumentsHash: string; outputHash: string }>;
+  parentRouteAttestation: { jobId: string; taskKey: string; route: 'root' | 'routed' | 'absent';
+    sessionId: string | null; outputHash: string } | null;
+  toolEvents: Array<{ callId: string; turnId: string; partIndex: number;
+    resultContentHashes: string[]; part: { messageID?: string } }>;
+};
+
+function assertRoutedParentHeldoutReceipt(receiptJson: string, jobId: string, taskKey: string): void {
+  const receipt = JSON.parse(receiptJson) as HeldoutRoutedReceipt;
+  // Bug: mutable worker ledger/history could qualify a routed held-out result without a parent fixture receipt.
+  expect(receipt.outputText).toBeUndefined();
+  expect(receipt.positiveChecksMatched).toEqual(['ROUTED_OK']);
+  expect(receipt.fixtureToolEvents).toHaveLength(1);
+  expect(receipt.parentHeldoutReceipts).toHaveLength(1);
+  const fixture = receipt.fixtureToolEvents[0]!;
+  const parent = receipt.parentHeldoutReceipts[0]!;
+  // Bug: a held-out call from an unrelated root session could be relabeled as the selected routed result.
+  expect(receipt.parentRouteAttestation).toEqual({ jobId, taskKey, route: 'routed',
+    sessionId: receipt.sessionId, outputHash: receipt.outputHash });
+  expect(parent).toMatchObject({ jobId, sessionId: receipt.sessionId, taskKey,
+    callId: fixture.callId, argumentsHash: fixture.argumentsHash, outputHash: fixture.outputHash });
+  const tool = receipt.toolEvents.find((entry) => entry.callId === parent.callId);
+  expect(tool).toMatchObject({ turnId: receipt.scoredAnswer?.turnId,
+    partIndex: expect.any(Number) });
+  expect(tool?.part.messageID).toBe(parent.turnId);
+  expect(tool?.resultContentHashes).toContain(parent.outputHash);
+  expect(receipt.scoredAnswer?.outputHash).toBe(receipt.outputHash);
+}
 
 async function runScenario(input: Scenario): Promise<void> {
   const authority = await loadPackagedOrgEvaluationAuthorityAsync();
@@ -61,7 +101,7 @@ async function runScenario(input: Scenario): Promise<void> {
   const app = express();
   app.use(express.json({ limit: '256kb' }));
   const server = createServer(app);
-  let activeArm: 'setup' | 'original' | 'variant' = 'setup';
+  let activeArm: 'setup' | 'original' | 'variant' | 'validation-original' | 'validation-final' = 'setup';
   let relayRequests = 0;
   const leaseAudit: Array<{ stage: string; requestCount: number; settled: boolean | null }> = [];
   const leaseIndexes = new Map<string, number>();
@@ -109,29 +149,39 @@ async function runScenario(input: Scenario): Promise<void> {
     });
     const task = { key: 'routed-output', prompt: 'Execute the selected recipe, task, or webhook route and report its result.',
       outputIncludes: ['ROUTED_OK'], outputExcludes: ['BEFORE'] };
-    const runArm = async (role: 'original' | 'variant', changeJson: string, stage: 'original-probe' | 'candidate-probe') => {
-      activeArm = role;
+    const runArm = async (role: 'original' | 'variant' | 'final', changeJson: string,
+      stage: 'original-probe' | 'candidate-probe' | 'final-validation', phase: 'probe' | 'validation' = 'probe',
+      heldoutTaskKey?: string, taskOverride = task) => {
+      activeArm = phase === 'validation'
+        ? role === 'original' ? 'validation-original' : 'validation-final'
+        : role === 'original' ? 'original' : 'variant';
       const prepared = await runtime.prepare({ snapshot: input.original, kind: input.kind,
         targetRef: input.targetRef, changeJson, role, proposal });
       const candidate: OrgEvaluationCandidate = { id: `${role}-routed`, jobId, role,
         ordinal: role === 'original' ? 0 : 1, kind: input.kind, targetRef: input.targetRef,
         configHash: prepared.manifestHash, effectiveConfigJson: prepared.manifestJson,
         changeJson, parentCandidateIds: [], createdAt: new Date().toISOString() };
-      const result = await runtime.execute({ jobId, candidate, snapshot: input.original, task,
-        phase: 'probe', stage, proposal });
-      const receipt = JSON.parse(result.receiptJson) as { sessionId: string; outputText: string; outputHash: string;
+      const result = await runtime.execute({ jobId, candidate, snapshot: input.original, task: taskOverride,
+        phase, stage, proposal,
+        ...(heldoutTaskKey ? { validationCapability: {
+          server: 'evaluation-heldout' as const, tool: 'read_heldout' as const, taskKey: heldoutTaskKey,
+        } } : {}) });
+      const receipt = JSON.parse(result.receiptJson) as { sessionId: string; outputText?: string; outputHash: string;
         effectProof: { events: Array<{ kind: string; source: string; subject: string; evidenceHash: string }>;
           negativeGuardsPassed: boolean } };
-      expect(result.status, result.failureReason ?? '').toBe('pass');
       expect(result.tokenUsage?.totalTokens).toBeGreaterThan(0);
       expect(receipt.effectProof.negativeGuardsPassed).toBe(true);
       expect(receipt.sessionId).toBeTruthy();
-      expect(receipt.outputHash).toBe(createHash('sha256').update(receipt.outputText).digest('hex'));
+      if (phase === 'probe') {
+        expect(result.status, result.failureReason ?? '').toBe('pass');
+        if (typeof receipt.outputText !== 'string') throw new Error('Probe receipt omitted scored output');
+        expect(receipt.outputHash).toBe(createHash('sha256').update(receipt.outputText).digest('hex'));
+      }
       return { result, receipt, manifest: prepared.manifestHash };
     };
     const original = await runArm('original', '{}', 'original-probe');
     const variant = await runArm('variant', JSON.stringify(input.change), 'candidate-probe');
-    expect(original.result.score).toBe(0);
+    expect(original.result.score).toBe(input.preservesRoutedOutput ? 1 : 0);
     expect(variant.result.score).toBe(1);
     expect(variant.receipt.outputText).toContain('ROUTED_OK');
     expect(variant.receipt.outputText).not.toContain('BEFORE');
@@ -147,11 +197,32 @@ async function runScenario(input: Scenario): Promise<void> {
     if (input.baselineAbsent) {
       expect(original.receipt.effectProof.events.some((event) => event.kind === 'target-absent')).toBe(true);
       expect(original.receipt.outputText).toBe('');
+    } else if (input.preservesRoutedOutput) {
+      expect(original.receipt.outputText).toContain('ROUTED_OK');
     } else {
       const routedEvent = original.receipt.effectProof.events.find((event) =>
         event.kind === 'recipe-selected' || event.kind === 'scheduled-task-fired');
       expect(routedEvent).toBeTruthy();
       expect(original.receipt.outputText).toContain('BEFORE');
+    }
+    if (input.heldoutValidationTaskKey) {
+      const taskKey = input.heldoutValidationTaskKey;
+      const validationTask = { key: taskKey,
+        prompt: 'Run the selected recipe and report its result.',
+        outputIncludes: ['ROUTED_OK'], outputExcludes: ['BEFORE'] };
+      const originalValidation = await runArm('original', '{}', 'final-validation', 'validation', taskKey,
+        validationTask);
+      const originalReceipt = JSON.parse(originalValidation.result.receiptJson) as HeldoutRoutedReceipt;
+      // Bug: an absent routed baseline retained arbitrary root text as a scored routed result.
+      expect(originalValidation.result).toMatchObject({ status: 'inconclusive', score: 0 });
+      expect(originalReceipt.outputText).toBeUndefined();
+      expect(originalReceipt.outputHash).toBe(createHash('sha256').update('').digest('hex'));
+      expect(originalReceipt.scoredAnswer).toBeNull();
+      const finalValidation = await runArm('final', JSON.stringify(input.change),
+        'final-validation', 'validation', taskKey, validationTask);
+      expect(finalValidation.result.status, finalValidation.result.failureReason ?? '').toBe('pass');
+      expect(finalValidation.result.score).toBe(1);
+      assertRoutedParentHeldoutReceipt(finalValidation.result.receiptJson, jobId, taskKey);
     }
     const budget = await repository.getBudgetAsync(jobId);
     expect(budget.settledTokens).toBeGreaterThan(0);
@@ -193,6 +264,18 @@ describe.skipIf(!enabled)('real private-engine routed evaluation, gated', () => 
     requiredEffects: ['recipe-persisted', 'recipe-selected'],
   }), 240_000);
 
+  it('keeps an absent create-recipe validation baseline unscored while requiring a parent-attested held-out routed child call', () => runScenario({
+    kind: 'create-recipe', targetRef: 'recipe:Held-out owned recipe',
+    original: snapshot('create-recipe', 'recipe:Held-out owned recipe'), baselineAbsent: true,
+    change: { title: 'Held-out owned recipe', description: 'Owned held-out fixture',
+      steps_json: JSON.stringify([
+        'Use mcp_dispatch to execute evaluation-heldout_read_heldout with arguments {"key":"routed-heldout-validation"}.',
+        'Reply with exactly ROUTED_OK',
+      ]), boundConfigId: profile.id },
+    requiredEffects: ['recipe-persisted', 'recipe-selected'],
+    heldoutValidationTaskKey: 'routed-heldout-validation',
+  }), 300_000);
+
   it('refines an existing legacy recipe and scores both routed child outputs', () => {
     const priorStepsJson = '["Reply with exactly BEFORE"]';
     return runScenario({ kind: 'refine-recipe', targetRef: 'recipe:owned-recipe',
@@ -210,6 +293,18 @@ describe.skipIf(!enabled)('real private-engine routed evaluation, gated', () => 
       value: 'Reply with exactly ROUTED_OK' } },
     requiredEffects: ['schedule-persisted', 'scheduled-task-fired', 'agent-output'],
   }), 240_000);
+
+  it('proves a persisted scheduled-time mutation through the signed packaged timing route', () => {
+    // Bug: forced-due routing could qualify a timing patch without loading the persisted timing/next-run closure.
+    const timingSchedule: FrozenEvaluationSchedule = { ...schedule('Reply with exactly ROUTED_OK'),
+      scheduleType: 'daily', scheduledTime: '09:15', runAt: null, timezone: 'UTC' };
+    return runScenario({ kind: 'refine-task', targetRef: 'scheduled_task:owned-task',
+      original: snapshot('refine-task', 'scheduled_task:owned-task', [], [timingSchedule]), baselineAbsent: false,
+      preservesRoutedOutput: true,
+      change: { taskPatch: { scheduledTaskId: 'owned-task', field: 'scheduledTime', value: '10:15' } },
+      requiredEffects: ['schedule-persisted', 'schedule-timing-verified', 'scheduled-task-fired', 'agent-output'],
+    });
+  }, 240_000);
 
   it('rejects bad HMAC, dispatches a valid recipe webhook, and scores its child output', () => runScenario({
     kind: 'webhook-wiring', targetRef: 'webhook:Owned endpoint',

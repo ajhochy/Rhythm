@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runMigrations } from '../../database/migrations';
@@ -12,7 +12,7 @@ import { AgentOrgProposalsRepository } from '../../repositories/agent_org_propos
 import { armOrgEvaluationApplyFence, assertOrgEvaluationApplyFenceSync } from '../org_evaluation_apply_fence';
 import { useTempManagedSkillsRoot } from '../../__tests__/_managed_skills_temp_root';
 import { registerAllProposalAppliers } from '../org_proposal_appliers_wiring';
-import { applyProposal, type ProposalApplier } from '../org_proposal_apply_service';
+import { applyApprovedProposalAsync, applyProposal, type ProposalApplier } from '../org_proposal_apply_service';
 import { applyApprovedScopeProposal } from '../org_proposal_scope_lifecycle';
 
 let db: Database.Database;
@@ -43,6 +43,30 @@ describe('evaluated apply fence', () => {
     mkdirSync(dir);
     writeFileSync(join(dir, 'SKILL.md'), '# New skill\n');
     expect(() => assertOrgEvaluationApplyFenceSync(proposal)).toThrow(/absent managed skill appeared/);
+  });
+  it('accepts a manager whose absent delegate roster was frozen as an empty graph, but still refuses a real roster change', () => {
+    // Bug this catches: delegation snapshots freeze NULL as '[]', so every first delegation grant failed the fence.
+    db = new Database(':memory:');
+    runMigrations(db);
+    setDb(db);
+    const configs = new AgentConfigsRepository();
+    const manager = configs.insert({ label: 'Manager', icon: 'x', isManager: true, allowedSkillsJson: '[]' });
+    expect(manager.allowedDelegatesJson ?? null).toBeNull();
+    const proposal = { id: 'null-roster', kind: 'grant-delegation', targetRef: `agent_config:${manager.id}`,
+      provenanceJson: JSON.stringify({ source: 'org-reviewer-evaluated' }) } as AgentOrgProposal;
+    armOrgEvaluationApplyFence(proposal, {
+      schemaVersion: 1, effectiveModel: { providerID: 'anthropic', modelID: 'claude-sonnet-4-6', source: 'hardcoded-default' },
+      kind: 'grant-delegation', targetRef: proposal.targetRef!, targetRevision: String(manager.revision),
+      profiles: [{ id: manager.id, label: manager.label, systemPrompt: manager.systemPrompt,
+        revision: manager.revision ?? 0, allowedMcpsJson: manager.allowedMcpsJson,
+        allowedSkillsJson: manager.allowedSkillsJson, corePermissionsJson: manager.corePermissionsJson,
+        allowedDelegatesJson: '[]', isManager: manager.isManager,
+        modelProvider: manager.modelProvider, modelId: manager.modelId }],
+      skills: [], schedules: [], recipes: [], managedSkillFiles: [],
+    });
+    expect(assertOrgEvaluationApplyFenceSync(proposal)).not.toBeNull();
+    db.prepare('UPDATE agent_configs SET allowed_delegates_json = ? WHERE id = ?').run('["someone-else"]', manager.id);
+    expect(() => assertOrgEvaluationApplyFenceSync(proposal)).toThrow(/changed after approval/);
   });
   it('refuses an unrelated profile edit after the approved claim but before the scope pair', async () => {
     db = new Database(':memory:');
@@ -202,5 +226,73 @@ describe('evaluated apply fence', () => {
       .run(original.prompt, original.updatedAt, original.id);
     await appliers.get('refine-task')!(proposal);
     expect((await tasks.findByIdAsync(original.id))?.prompt).toBe('tested prompt');
+  });
+
+  it('rejects a delegation write when the frozen manager revision changes at the mutation boundary', async () => {
+    // Bug this catches: delegation merged a stale evaluated graph over an authorized manager edit.
+    db = new Database(':memory:');
+    runMigrations(db);
+    setDb(db);
+    const configs = new AgentConfigsRepository();
+    const manager = configs.insert({
+      id: 'evaluated-delegation-manager', label: 'Evaluated manager', icon: 'manager', isAgent: true, isManager: true,
+    });
+    const delegate = configs.insert({
+      id: 'evaluated-delegation-target', label: 'Evaluated delegate', icon: 'agent', isAgent: true,
+    });
+    const proposals = new AgentOrgProposalsRepository();
+    const proposal = await proposals.createAsync({
+      kind: 'grant-delegation', risk: 'high', title: 'Grant evaluated delegation',
+      targetRef: `agent_config:${manager.id}`,
+      changeJson: JSON.stringify({
+        agentConfigId: manager.id,
+        allowed_delegates_json: { add: [delegate.id] },
+      }),
+      provenanceJson: JSON.stringify({ source: 'org-reviewer-evaluated' }),
+      dedupKey: 'evaluated-delegation-write-race',
+    });
+    armOrgEvaluationApplyFence(proposal, {
+      schemaVersion: 1,
+      effectiveModel: { providerID: 'anthropic', modelID: 'claude-sonnet-4-6', source: 'hardcoded-default' },
+      kind: 'grant-delegation', targetRef: proposal.targetRef!, targetRevision: String(manager.revision),
+      profiles: [{
+        id: manager.id, label: manager.label, systemPrompt: manager.systemPrompt,
+        revision: manager.revision ?? 0, allowedMcpsJson: manager.allowedMcpsJson,
+        allowedSkillsJson: manager.allowedSkillsJson, corePermissionsJson: manager.corePermissionsJson,
+        allowedDelegatesJson: manager.allowedDelegatesJson, isManager: manager.isManager,
+        modelProvider: manager.modelProvider, modelId: manager.modelId,
+      }],
+      skills: [], schedules: [], recipes: [], managedSkillFiles: [],
+    });
+
+    const originalUpdate = AgentConfigsRepository.prototype.update;
+    let injectedOperatorEdit = false;
+    const updateSpy = vi.spyOn(AgentConfigsRepository.prototype, 'update').mockImplementation(function (
+      this: AgentConfigsRepository,
+      id: string,
+      patch: Parameters<AgentConfigsRepository['update']>[1],
+      expectedRevision?: number,
+    ) {
+      if (id === manager.id && patch.allowedDelegatesJson !== undefined && !injectedOperatorEdit) {
+        injectedOperatorEdit = true;
+        originalUpdate.call(this, id, { systemPrompt: 'operator edit during delegation apply' });
+      }
+      return originalUpdate.call(this, id, patch, expectedRevision);
+    });
+
+    try {
+      registerAllProposalAppliers();
+      await expect(applyApprovedProposalAsync({ proposal, decidedByUserId: 17 })).rejects.toThrow(
+        /delegation manager changed immediately before the fenced write/,
+      );
+    } finally {
+      updateSpy.mockRestore();
+    }
+
+    expect(configs.getById(manager.id)).toMatchObject({
+      systemPrompt: 'operator edit during delegation apply',
+      allowedDelegatesJson: null,
+    });
+    await expect(proposals.findByIdAsync(proposal.id)).resolves.toMatchObject({ status: 'failed' });
   });
 });

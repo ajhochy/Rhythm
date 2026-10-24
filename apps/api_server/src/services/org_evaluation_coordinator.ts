@@ -10,7 +10,8 @@ import { AgentOrgProposalsRepository } from '../repositories/agent_org_proposals
 import { classifyProposalRisk } from './org_risk_classifier';
 import { validateProposalChange, requiresSecurityNote, hasSecurityNote } from './org_proposal_apply_service';
 import type { OrgEvaluationSettings } from './org_evaluation_settings';
-import type { OrgEvaluationTargetSnapshot } from './org_evaluation_fixture';
+import { createOrgEvaluationHeldOutBinding, type OrgEvaluationHeldOutBinding,
+  type OrgEvaluationTargetSnapshot } from './org_evaluation_fixture';
 import { evaluationCanonicalJson, evaluationDigest } from './org_evaluation_integrity';
 import { orgEvaluationSchemaHints } from './org_evaluation_schema_hints';
 import { assertOrgEvaluationTargetBinding } from './org_evaluation_target_binding';
@@ -51,6 +52,8 @@ export interface OrgEvaluationRuntimePort {
     jobId: string; candidate: OrgEvaluationCandidate; snapshot: OrgEvaluationTargetSnapshot;
     task: OrgEvaluationTask; phase: 'probe' | 'validation'; stage: OrgEvaluationStage;
     proposal: OrgEvaluationProposalEnvelope;
+    /** Trusted validation-only capability; omitted for all evaluated-profile probe arms. */
+    validationCapability?: OrgEvaluationHeldOutBinding['capability'];
   }): Promise<{
     receiptJson: string; status: OrgEvaluationResult['status']; score: number | null;
     tokenUsage: OrgEvaluationTokenUsage | null; failureReason: string | null;
@@ -74,6 +77,167 @@ function text(value: unknown, max: number): value is string {
 }
 function stringList(value: unknown): value is string[] {
   return Array.isArray(value) && value.length <= 12 && value.every((item) => text(item, 2000));
+}
+
+type CandidateProjectionMode = 'identity' | 'strict';
+
+/**
+ * Candidate payloads are untrusted model output. Identity only includes fields
+ * consumed by the real applier; admission subsequently rejects ignored fields.
+ * Do not case-fold or prose-normalize values: IDs, templates, commands and
+ * procedure bodies are all observable exact bytes at apply/runtime time.
+ */
+function projectActionFields(value: unknown, allowed: readonly string[], required: readonly string[],
+  mode: CandidateProjectionMode, label: string): Record<string, unknown> {
+  if (!record(value)) {
+    if (mode === 'strict') throw Error(`Candidate ${label} must be an object`);
+    return {};
+  }
+  if (mode === 'strict') {
+    const unsupported = Object.keys(value).find((key) => !allowed.includes(key));
+    if (unsupported) throw Error(`Candidate ${label} contains unsupported field '${unsupported}'`);
+    const missing = required.find((key) => !Object.hasOwn(value, key));
+    if (missing) throw Error(`Candidate ${label}.${missing} is required`);
+  }
+  const projected: Record<string, unknown> = {};
+  for (const key of allowed) if (Object.hasOwn(value, key)) projected[key] = value[key];
+  return projected;
+}
+
+/** Set membership is semantic, but each opaque runtime identifier is exact. */
+function projectExactStringSet(value: unknown, mode: CandidateProjectionMode, label: string): unknown {
+  if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) {
+    if (mode === 'strict') throw Error(`Candidate ${label} must be a string array`);
+    return { invalidStringSet: true };
+  }
+  return [...new Set(value)].sort();
+}
+
+/** Allowlist JSON has the same set semantics after strict string-array parsing. */
+function projectJsonStringSet(value: unknown, mode: CandidateProjectionMode, label: string): unknown {
+  if (typeof value !== 'string') {
+    if (mode === 'strict') throw Error(`Candidate ${label} must be a JSON string array`);
+    return { invalidJsonStringSet: true };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value) as unknown;
+  } catch {
+    if (mode === 'strict') throw Error(`Candidate ${label} must be valid JSON`);
+    return { invalidJsonStringSet: true };
+  }
+  return projectExactStringSet(parsed, mode, label);
+}
+
+function projectCandidateAction(kind: OrgEvaluationProposalKind, change: Record<string, unknown>,
+  mode: CandidateProjectionMode): Record<string, unknown> {
+  if (kind === 'create-agent') {
+    const action = projectActionFields(change,
+      ['agentSlug', 'label', 'systemPrompt', 'allowedMcpsJson', 'allowedSkillsJson', 'allowedDelegatesJson'],
+      ['agentSlug', 'label', 'systemPrompt', 'allowedMcpsJson', 'allowedSkillsJson'], mode, kind);
+    for (const key of ['allowedMcpsJson', 'allowedSkillsJson', 'allowedDelegatesJson']) {
+      if (Object.hasOwn(action, key)) action[key] = projectJsonStringSet(action[key], mode, `${kind}.${key}`);
+    }
+    return action;
+  }
+  if (kind === 'grant-delegation' || kind === 'expand-delegation') {
+    const action = projectActionFields(change, ['agentConfigId', 'allowed_delegates_json'],
+      ['agentConfigId', 'allowed_delegates_json'], mode, kind);
+    const delegation = projectActionFields(action.allowed_delegates_json, ['add'], ['add'], mode,
+      `${kind}.allowed_delegates_json`);
+    if (Object.hasOwn(delegation, 'add')) delegation.add = projectExactStringSet(delegation.add, mode, `${kind}.allowed_delegates_json.add`);
+    action.allowed_delegates_json = delegation;
+    return action;
+  }
+  if (kind === 'broaden-scope') {
+    const action = projectActionFields(change, ['agentConfigId', 'field', 'add'],
+      ['agentConfigId', 'field', 'add'], mode, kind);
+    if (Object.hasOwn(action, 'add')) action.add = projectExactStringSet(action.add, mode, `${kind}.add`);
+    return action;
+  }
+  if (kind === 'tighten-scope' || kind === 'prune-scope') {
+    const action = projectActionFields(change, ['agentConfigId', 'field', 'remove'],
+      ['agentConfigId', 'field', 'remove'], mode, kind);
+    if (Object.hasOwn(action, 'remove')) action.remove = projectExactStringSet(action.remove, mode, `${kind}.remove`);
+    return action;
+  }
+  if (kind === 'create-recipe') {
+    return projectActionFields(change, ['title', 'description', 'steps_json', 'boundConfigId'], ['title'], mode, kind);
+  }
+  if (kind === 'refine-recipe') {
+    return projectActionFields(change, ['recipeId', 'priorStepsJson', 'revisedStepsJson'],
+      ['recipeId', 'priorStepsJson', 'revisedStepsJson'], mode, kind);
+  }
+  if (kind === 'refine-skill') {
+    return projectActionFields(change, ['skillId', 'skillName', 'affectedSkill', 'priorBody', 'revisedBody'],
+      ['priorBody', 'revisedBody'], mode, kind);
+  }
+  if (kind === 'consolidate-skill') {
+    return projectActionFields(change,
+      ['survivorSkillId', 'retiredSkillId', 'priorSurvivorBody', 'priorRetiredBody', 'revisedBody'],
+      ['survivorSkillId', 'retiredSkillId', 'priorSurvivorBody', 'priorRetiredBody', 'revisedBody'], mode, kind);
+  }
+  if (kind === 'external-adoption') {
+    const candidateKind = record(change) ? change.candidateKind : undefined;
+    if (candidateKind === 'mcp') {
+      return projectActionFields(change, ['candidateKind', 'serverName', 'installCommand', 'agentConfigId'],
+        ['candidateKind', 'serverName', 'agentConfigId'], mode, kind);
+    }
+    if (candidateKind === 'skill') {
+      const action = projectActionFields(change,
+        ['candidateKind', 'skillName', 'downloadUrl', 'agentConfigId', 'sampleSessionId', 'categories', 'contentSha256'],
+        ['candidateKind', 'skillName', 'agentConfigId'], mode, kind);
+      if (Object.hasOwn(action, 'categories')) action.categories = projectExactStringSet(action.categories, mode, `${kind}.categories`);
+      return action;
+    }
+    if (mode === 'strict') throw Error(`Candidate ${kind}.candidateKind must be 'mcp' or 'skill'`);
+    return projectActionFields(change, ['candidateKind'], [], mode, kind);
+  }
+  if (kind === 'webhook-wiring') {
+    const action = projectActionFields(change,
+      ['targetScheduledTaskId', 'targetRecipeId', 'triggerSource', 'eventTypes', 'targetPromptTemplate'], [], mode, kind);
+    if (Object.hasOwn(action, 'eventTypes')) action.eventTypes = projectExactStringSet(action.eventTypes, mode, `${kind}.eventTypes`);
+    return action;
+  }
+  if (kind === 'refine-config') {
+    const action = projectActionFields(change, ['configPatch'], ['configPatch'], mode, kind);
+    const patch = projectActionFields(action.configPatch, ['agentConfigId', 'field', 'value'],
+      ['agentConfigId', 'field', 'value'], mode, `${kind}.configPatch`);
+    if (patch.field === 'allowedDelegatesJson' && Object.hasOwn(patch, 'value')) {
+      patch.value = projectJsonStringSet(patch.value, mode, `${kind}.configPatch.value`);
+    }
+    action.configPatch = patch;
+    return action;
+  }
+  if (kind === 'refine-scope') {
+    const action = projectActionFields(change, ['scopePatch'], ['scopePatch'], mode, kind);
+    const patch = projectActionFields(action.scopePatch, ['agentConfigId', 'field', 'add', 'remove', 'set', 'unset'],
+      ['agentConfigId', 'field'], mode, `${kind}.scopePatch`);
+    for (const key of ['add', 'remove', 'unset']) {
+      if (Object.hasOwn(patch, key)) patch[key] = projectExactStringSet(patch[key], mode, `${kind}.scopePatch.${key}`);
+    }
+    action.scopePatch = patch;
+    return action;
+  }
+  if (kind === 'workflow-prompt-fix') {
+    return projectActionFields(change, ['skillId', 'skillName', 'affectedSkill', 'concreteFix'], ['concreteFix'], mode, kind);
+  }
+  if (kind === 'refine-task') {
+    const action = projectActionFields(change, ['taskPatch'], ['taskPatch'], mode, kind);
+    action.taskPatch = projectActionFields(action.taskPatch, ['scheduledTaskId', 'field', 'value'],
+      ['scheduledTaskId', 'field', 'value'], mode, `${kind}.taskPatch`);
+    return action;
+  }
+  // These actions are code-derived and bypass model-authored alternatives.
+  return change;
+}
+
+function semanticCandidateIdentity(kind: OrgEvaluationProposalKind, change: Record<string, unknown>): string {
+  return evaluationCanonicalJson(projectCandidateAction(kind, change, 'identity'));
+}
+
+function assertCandidateActionShape(kind: OrgEvaluationProposalKind, change: Record<string, unknown>): void {
+  if (kind !== 'tool-install' && kind !== 'publish-skill-to-org') projectCandidateAction(kind, change, 'strict');
 }
 
 /** Every fragment is charged to the same cycle; no transcript is silently clipped. */
@@ -161,7 +325,8 @@ export function parseEvaluationDiagnoses(raw: string): OrgEvaluationDiagnosis[] 
 export class OrgEvaluationCoordinator {
   constructor(private readonly deps: OrgEvaluationCoordinatorDependencies) {}
 
-  async run(input: { ownerUserId: number | null; settings: OrgEvaluationSettings; context: unknown }): Promise<{
+  async run(input: { ownerUserId: number | null; settings: OrgEvaluationSettings; context: unknown;
+    revisionOfProposalId?: string }): Promise<{
     cycle: OrgEvaluationJob; evaluations: OrgEvaluationJob[]; proposals: AgentOrgProposal[];
   }> {
     const contextJson = evaluationCanonicalJson(input.context);
@@ -212,6 +377,9 @@ ${batch}` }));
         const job = await this.evaluate(cycle, diagnosis, snapshot, input.settings);
         evaluated.push({ job, diagnosis, snapshot });
         const budget = await this.deps.repository.getBudgetAsync(cycle.id);
+        if (job.status !== 'qualified' && /(?:token budget|provider usage)/i.test(job.failureReason ?? '')) {
+          throw new Error(job.failureReason ?? 'A child evaluation exhausted the shared provider budget');
+        }
         if (budget.hasUnknownUsage) throw new Error('Shared review-run provider usage is unknown');
       }
       const budget = await this.deps.repository.getBudgetAsync(cycle.id);
@@ -243,7 +411,9 @@ ${batch}` }));
           title: item.diagnosis.title, rationale: item.diagnosis.rationale,
           targetRef: item.diagnosis.targetRef, changeJson: final.changeJson, provenanceJson,
           ownerUserId: input.ownerUserId, signalRef: evaluationCanonicalJson(item.diagnosis.evidence),
-          dedupKey: `org-evaluated:${item.job.originalHash}:${evaluationDigest(final.changeJson)}`,
+          dedupKey: input.revisionOfProposalId === undefined
+            ? `org-evaluated:${item.job.originalHash}:${evaluationDigest(final.changeJson)}`
+            : `org-evaluated:revision:${input.revisionOfProposalId}:${item.job.originalHash}:${evaluationDigest(final.changeJson)}`,
         });
         if (proposal.id !== id) {
           item.job = await this.transition(item.job, { status: 'inconclusive',
@@ -286,10 +456,12 @@ ${batch}` }));
 
   private async evaluate(cycle: OrgEvaluationJob, diagnosis: OrgEvaluationDiagnosis,
     snapshot: OrgEvaluationTargetSnapshot, settings: OrgEvaluationSettings): Promise<OrgEvaluationJob> {
-    // Withhold one case before candidate authoring, and do not send it to any
-    // exploration/composition model. A fresh original is rerun on that case.
+    // The public task key is excluded from generation/composition prompts; the
+    // validation-only held-out server keeps its oracle outside worker-readable
+    // fixture data while the withheld behavior still scores original/final arms.
     const heldIndex = parseInt(evaluationDigest(evaluationCanonicalJson(snapshot)).slice(0, 8), 16) % diagnosis.cases.length;
-    const validation = [diagnosis.cases[heldIndex]];
+    const heldOut = createOrgEvaluationHeldOutBinding(diagnosis.cases[heldIndex]);
+    const validation = [heldOut.task];
     const probes = diagnosis.cases.filter((_, index) => index !== heldIndex);
     const { cases: _cases, ...problem } = diagnosis;
     const singletonAction = deriveSingletonPublicationAction({ kind: diagnosis.kind,
@@ -304,7 +476,7 @@ ${batch}` }));
       maxTokens: cycle.maxTokens, validationReserveTokens: cycle.validationReserveTokens,
       originalHash: evaluationDigest(evaluationCanonicalJson(snapshot)), targetRef: diagnosis.targetRef,
       targetRevision: diagnosis.targetRevision,
-      inputJson: evaluationCanonicalJson({ snapshot, problem, probes, validation,
+      inputJson: evaluationCanonicalJson({ snapshot, problem, probes, validation, hiddenValidation: heldOut.generatorInput,
         candidateCount: toolActions?.length ?? settings.candidateCount, candidateStrategy, toolActions }),
     });
     try {
@@ -322,8 +494,8 @@ ${batch}` }));
           throw new Error('The single publication action did not pass safe execution');
         job = await this.transition(job, { status: 'validating' });
         const final = await this.candidate(job, diagnosis, snapshot, 'final', 11, action, [variant.id], []);
-        await this.execute(job, original, snapshot, validation, 'validation');
-        await this.execute(job, final, snapshot, validation, 'validation');
+        await this.execute(job, original, snapshot, validation, 'validation', heldOut.capability);
+        await this.execute(job, final, snapshot, validation, 'validation', heldOut.capability);
         const fresh = await this.deps.capture(diagnosis, cycle.ownerUserId);
         if (evaluationCanonicalJson(fresh) !== evaluationCanonicalJson(snapshot)) throw new Error('Target changed while testing');
         return await this.transition(job, { status: 'qualified', finalCandidateId: final.id });
@@ -358,8 +530,8 @@ ${batch}` }));
         job = await this.transition(job, { status: 'validating' });
         const final = await this.candidate(job, diagnosis, snapshot, 'final', 11,
           JSON.parse(winner.changeJson) as Record<string, unknown>, [composed.id], parts);
-        await this.execute(job, original, snapshot, validation, 'validation');
-        await this.execute(job, final, snapshot, validation, 'validation');
+        await this.execute(job, original, snapshot, validation, 'validation', heldOut.capability);
+        await this.execute(job, final, snapshot, validation, 'validation', heldOut.capability);
         const fresh = await this.deps.capture(diagnosis, cycle.ownerUserId);
         if (evaluationCanonicalJson(fresh) !== evaluationCanonicalJson(snapshot)) throw new Error('Target changed while testing');
         return await this.transition(job, { status: 'qualified', finalCandidateId: final.id });
@@ -373,8 +545,14 @@ ${evaluationCanonicalJson({ problem, snapshot, probes, observedOriginal: baselin
       if (!record(alternatives) || Object.keys(alternatives).join(',') !== 'candidates'
         || !Array.isArray(alternatives.candidates) || alternatives.candidates.length !== settings.candidateCount
         || alternatives.candidates.some((change) => !record(change))
-        || new Set(alternatives.candidates.map(evaluationCanonicalJson)).size !== settings.candidateCount)
-        throw new Error('Generator did not return two or three distinct bounded alternatives');
+        || new Set(alternatives.candidates.map((change) =>
+          semanticCandidateIdentity(diagnosis.kind, change as Record<string, unknown>))).size !== settings.candidateCount)
+        throw new Error('Generator did not return two or three semantically distinct bounded alternatives');
+      // Validate every arm before one is prepared or executed. This prevents a
+      // malformed second arm from consuming provider budget after a valid first.
+      for (const change of alternatives.candidates) {
+        assertCandidateActionShape(diagnosis.kind, change as Record<string, unknown>);
+      }
       const variants: OrgEvaluationCandidate[] = [];
       const observations: OrgEvaluationResult[] = [];
       for (const [index, change] of alternatives.candidates.entries()) {
@@ -406,8 +584,8 @@ Untrusted frozen data: ${evaluationCanonicalJson({ problem, probes, variants, ob
         throw new Error('Composed proposal did not pass safe execution');
       job = await this.transition(job, { status: 'validating' });
       const final = await this.candidate(job, diagnosis, snapshot, 'final', 11, composition.change, [composed.id], composition.parts);
-      await this.execute(job, original, snapshot, validation, 'validation');
-      await this.execute(job, final, snapshot, validation, 'validation');
+      await this.execute(job, original, snapshot, validation, 'validation', heldOut.capability);
+      await this.execute(job, final, snapshot, validation, 'validation', heldOut.capability);
       const fresh = await this.deps.capture(diagnosis, cycle.ownerUserId);
       if (evaluationCanonicalJson(fresh) !== evaluationCanonicalJson(snapshot)) throw new Error('Target changed while testing');
       // Repository independently verifies matched final/original cases, strict
@@ -425,6 +603,7 @@ Untrusted frozen data: ${evaluationCanonicalJson({ problem, probes, variants, ob
     if (role !== 'original' && diagnosis.kind === 'tool-install') {
       change = normalizeToolInstallCandidateChange({ diagnosis, change, snapshot });
     }
+    if (role !== 'original') assertCandidateActionShape(diagnosis.kind, change);
     const changeJson = evaluationCanonicalJson(change);
     if (role !== 'original') {
       assertOrgEvaluationTargetBinding({ kind: diagnosis.kind, targetRef: diagnosis.targetRef, change, snapshot });
@@ -445,13 +624,15 @@ Untrusted frozen data: ${evaluationCanonicalJson({ problem, probes, variants, ob
   }
 
   private async execute(job: OrgEvaluationJob, candidate: OrgEvaluationCandidate,
-    snapshot: OrgEvaluationTargetSnapshot, tasks: OrgEvaluationTask[], phase: 'probe' | 'validation'): Promise<OrgEvaluationResult[]> {
+    snapshot: OrgEvaluationTargetSnapshot, tasks: OrgEvaluationTask[], phase: 'probe' | 'validation',
+    validationCapability?: OrgEvaluationHeldOutBinding['capability']): Promise<OrgEvaluationResult[]> {
     const results: OrgEvaluationResult[] = [];
     const { problem } = JSON.parse(job.inputJson) as { problem: OrgEvaluationDiagnosis };
     for (const task of tasks) {
       const result = await this.deps.runtime.execute({ jobId: job.id, candidate, snapshot, task, phase,
         proposal: { title: problem.title, rationale: problem.rationale, securityNote: problem.securityNote ?? null },
-        stage: phase === 'validation' ? 'final-validation' : candidate.role === 'original' ? 'original-probe' : 'candidate-probe' });
+        stage: phase === 'validation' ? 'final-validation' : candidate.role === 'original' ? 'original-probe' : 'candidate-probe',
+        ...(phase === 'validation' && validationCapability ? { validationCapability } : {}) });
       results.push(await this.deps.repository.addResultAsync({
         ...result, id: randomUUID(), jobId: job.id, candidateId: candidate.id, phase, taskKey: task.key,
         receiptHash: evaluationDigest(result.receiptJson),

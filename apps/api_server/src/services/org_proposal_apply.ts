@@ -53,6 +53,7 @@ import { AgentSkillsRepository } from '../repositories/agent_skills_repository';
 import {
   AgentScheduledTasksRepository,
   type AgentScheduledTask,
+  type AgentScheduledTaskUpdatePatch,
 } from '../repositories/agent_scheduled_tasks_repository';
 import {
   isProjectionSettled,
@@ -89,6 +90,7 @@ import {
 import { parseStrictJson } from './strict_json';
 import { extractValidatedConfigPatch } from './org_proposal_apply_service';
 import { revertOrgEvaluationBodyAsync } from './org_evaluation_body_appliers';
+import { computeNextRun } from './schedule_next_run';
 
 export type ApplyOutcome = 'applied-ok' | 'refused-high-risk' | 'skipped';
 
@@ -492,6 +494,8 @@ export interface ScheduledTaskFieldSnapshot {
   field: (typeof TASK_PATCH_FIELDS)[number];
   /** Prior value in the same representation {@link readScheduledTaskField} yields. */
   priorValue: string | null;
+  /** Value written by the approved applier; required to avoid clobbering a later operator edit on revert. */
+  expectedAppliedValue?: string | null;
 }
 
 const TASK_FIELD_NAMES = new Set<string>([...TASK_PATCH_FIELDS]);
@@ -504,7 +508,8 @@ export function isScheduledTaskFieldSnapshot(v: unknown): v is ScheduledTaskFiel
     typeof c.field === 'string' &&
     TASK_FIELD_NAMES.has(c.field) &&
     'priorValue' in c &&
-    (typeof c.priorValue === 'string' || c.priorValue === null)
+    (typeof c.priorValue === 'string' || c.priorValue === null) &&
+    (!('expectedAppliedValue' in c) || typeof c.expectedAppliedValue === 'string' || c.expectedAppliedValue === null)
   );
 }
 
@@ -528,7 +533,7 @@ export function readScheduledTaskField(
 }
 
 /** The update-patch type AgentScheduledTasksRepository.updateAsync accepts. */
-export type ScheduledTaskUpdatePatch = Parameters<AgentScheduledTasksRepository['updateAsync']>[1];
+export type ScheduledTaskUpdatePatch = AgentScheduledTaskUpdatePatch;
 
 /**
  * Build the AgentScheduledTasksRepository.updateAsync() patch that sets `field`
@@ -542,6 +547,45 @@ export function scheduledTaskFieldPatch(
   value: string | null,
 ): ScheduledTaskUpdatePatch {
   return { [field]: value } as ScheduledTaskUpdatePatch;
+}
+
+/** Restore a task timing field and its derived next-run value in one write. */
+function scheduledTaskTimingRevertPatch(
+  task: AgentScheduledTask,
+  snapshot: ScheduledTaskFieldSnapshot,
+): ScheduledTaskUpdatePatch {
+  const patch = scheduledTaskFieldPatch(snapshot.field, snapshot.priorValue);
+  if (snapshot.field !== 'cronExpression' && snapshot.field !== 'scheduledTime') return patch;
+
+  return {
+    ...patch,
+    nextRunAt: computeNextRun({
+      scheduleType: task.scheduleType,
+      scheduledTime: snapshot.field === 'scheduledTime' ? snapshot.priorValue : task.scheduledTime,
+      scheduledDay: task.scheduledDay,
+      cronExpression: snapshot.field === 'cronExpression' ? snapshot.priorValue : task.cronExpression,
+      runAt: task.runAt,
+      timezone: task.timezone,
+    }),
+  } as ScheduledTaskUpdatePatch;
+}
+
+async function recomputeScheduledTaskNextRunAfterConflict(
+  tasksRepo: AgentScheduledTasksRepository,
+  taskId: string,
+): Promise<void> {
+  const current = await tasksRepo.findByIdAsync(taskId);
+  if (!current) return;
+  await tasksRepo.updateIfScheduleUnchangedAsync(taskId, current, {
+    nextRunAt: computeNextRun({
+      scheduleType: current.scheduleType,
+      scheduledTime: current.scheduledTime,
+      scheduledDay: current.scheduledDay,
+      cronExpression: current.cronExpression,
+      runAt: current.runAt,
+      timezone: current.timezone,
+    }),
+  });
 }
 
 export interface ApplyDeps {
@@ -1190,12 +1234,42 @@ export async function revertProposal(
       }
     } else if (isScheduledTaskFieldSnapshot(snapshot)) {
       // #981 — refine-task: restore the scheduled-task field the applier
-      // overwrote to its exact prior value via updateAsync (no raw SQL).
+      // overwrote to its exact prior value. Every restore fences the value the
+      // applier wrote; timing restores additionally fence derived next_run_at.
       const tasksRepo = deps.tasksRepo ?? new AgentScheduledTasksRepository();
-      await tasksRepo.updateAsync(
+      const timingField = snapshot.field === 'cronExpression' || snapshot.field === 'scheduledTime';
+      const task = await tasksRepo.findByIdAsync(snapshot.scheduledTaskId);
+      if (!task) {
+        logger.warn(`[org-proposal-apply] scheduled task revert target vanished for '${proposal.id}'`);
+        return 'conflict';
+      }
+      if (timingField && (task.lastRunStatus === 'queued' || task.lastRunStatus === 'running')) {
+        logger.warn(
+          `[org-proposal-apply] scheduled task revert conflict for '${proposal.id}': ` +
+          `the task has an active ${task.lastRunStatus} run`,
+        );
+        return 'conflict';
+      }
+      if (snapshot.expectedAppliedValue === undefined ||
+          readScheduledTaskField(task, snapshot.field) !== snapshot.expectedAppliedValue) {
+        if (timingField) {
+          await recomputeScheduledTaskNextRunAfterConflict(tasksRepo, snapshot.scheduledTaskId);
+        }
+        logger.warn(`[org-proposal-apply] scheduled task revert conflict for '${proposal.id}'`);
+        return 'conflict';
+      }
+      const restored = await tasksRepo.updateIfScheduleUnchangedAsync(
         snapshot.scheduledTaskId,
-        scheduledTaskFieldPatch(snapshot.field, snapshot.priorValue),
+        task,
+        scheduledTaskTimingRevertPatch(task, snapshot),
       );
+      if (!restored) {
+        if (timingField) {
+          await recomputeScheduledTaskNextRunAfterConflict(tasksRepo, snapshot.scheduledTaskId);
+        }
+        logger.warn(`[org-proposal-apply] scheduled task revert conflict for '${proposal.id}'`);
+        return 'conflict';
+      }
     } else if (containsScopeBearingPayload(change)) {
       // Legacy auto-scope snapshots replayed a whole field. Without an exact
       // post-apply value they cannot distinguish safe rollback from clobbering

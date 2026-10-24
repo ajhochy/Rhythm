@@ -7,6 +7,8 @@ import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
 import { startOrgEvaluationToolReceiverAsync } from '../org_evaluation_tool_receiver';
 import { OrgEvaluationMcpFixture } from '../org_evaluation_mcp_fixture';
+import { createIsolatedTrustedMcpVerifier } from '../../security/trusted_mcp_call';
+import { createTrustedMcpTestSigner } from '../../__tests__/helpers/trusted_mcp_test_proof';
 import { vetToolInstallCandidateAsync } from '../org_evaluation_external_effects';
 import { runMigrations } from '../../database/migrations';
 import { setDb } from '../../database/db';
@@ -38,6 +40,8 @@ describe.skipIf(process.env.RHYTHM_EVAL_TOOL_DOCKER !== '1')('real confined eval
     let receiver: Awaited<ReturnType<typeof startOrgEvaluationToolReceiverAsync>> | null = null;
     let db: Database.Database | null = null;
     let previousDb: ReturnType<typeof setDb> | undefined;
+    const signer = createTrustedMcpTestSigner();
+    const verifier = createIsolatedTrustedMcpVerifier(signer.publicDocument);
     const priorUrl = process.env.RHYTHM_EVALUATION_TOOL_RECEIVER_URL;
     const priorToken = process.env.RHYTHM_EVALUATION_TOOL_RECEIVER_TOKEN;
     try {
@@ -79,22 +83,30 @@ describe.skipIf(process.env.RHYTHM_EVAL_TOOL_DOCKER !== '1')('real confined eval
       expect(result.output).toContain('fixture-tool 1.0.0');
       expect(receiver.observations()).toMatchObject([{ scenarioId: 'version-check', artifactDigest: digest,
         receiptHash: result.receiptHash, forbiddenArtifactWriteDenied: true, containerNetworkMode: 'none' }]);
-      const fixture = new OrgEvaluationMcpFixture(workerRoot);
+      const fixture = new OrgEvaluationMcpFixture(workerRoot, 'evaluation-fixture', { verifier });
       expect((await fixture.handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' }))?.result)
         .not.toMatchObject({ tools: expect.arrayContaining([expect.objectContaining({ name: 'invoke_vetted_tool' })]) });
       process.env.RHYTHM_EVALUATION_TOOL_RECEIVER_URL = receiver.baseURL;
       process.env.RHYTHM_EVALUATION_TOOL_RECEIVER_TOKEN = receiver.token;
       expect((await fixture.handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' }))?.result)
         .toMatchObject({ tools: expect.arrayContaining([expect.objectContaining({ name: 'invoke_vetted_tool' })]) });
+      const arguments_ = { scenarioId: 'help-check' };
+      const signed = signer.signCall({ sdkSessionId: 'tool-receiver-evaluation-session',
+        turnId: 'tool-receiver-evaluation-turn', agentName: 'evaluation-agent',
+        toolCallId: 'tool-receiver-help-call' }, 'invoke_vetted_tool', arguments_);
       const invoked = await fixture.handle({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: {
-        name: 'invoke_vetted_tool', arguments: { scenarioId: 'help-check' },
+        name: 'invoke_vetted_tool', arguments: arguments_,
+        _meta: { 'com.vcrc.rhythm/security-context': { ...signed.context, proof: signed.proof } },
       } });
       expect(JSON.stringify(invoked)).toContain('fixture-tool 1.0.0');
       expect(receiver.observations().map((item) => item.scenarioId)).toEqual(['version-check', 'help-check']);
       const ledger = JSON.parse(readFileSync(fixture.ledgerPath, 'utf8').trim()) as Record<string, unknown>;
-      expect(ledger).toMatchObject({ tool: 'invoke_vetted_tool', arguments: { scenarioId: 'help-check' },
+      expect(ledger).toMatchObject({ server: 'evaluation-fixture', tool: 'invoke_vetted_tool',
+        callId: 'tool-receiver-help-call',
+        argumentsHash: createHash('sha256').update(JSON.stringify(arguments_)).digest('hex'),
         outputHash: receiver.observations()[1].outputHash,
         receiverReceiptHash: receiver.observations()[1].receiptHash });
+      expect(ledger).not.toHaveProperty('arguments');
       expect((await fetch(`${receiver.baseURL}/invoke`, { method: 'POST', headers: {
         authorization: `Bearer ${receiver.token}`, 'content-type': 'application/json',
       }, body: JSON.stringify({ scenarioId: 'version-check' }) })).status).toBe(400);
@@ -106,6 +118,7 @@ describe.skipIf(process.env.RHYTHM_EVAL_TOOL_DOCKER !== '1')('real confined eval
       await receiver?.close();
       if (previousDb !== undefined) setDb(previousDb);
       db?.close();
+      verifier.dispose();
       rmSync(root, { recursive: true, force: true });
     }
   }, 90_000);

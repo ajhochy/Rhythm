@@ -51,6 +51,53 @@ export interface CreateAgentScheduledTaskInput {
   createdByUserId?: number;
 }
 
+export type AgentScheduledTaskUpdatePatch = Omit<Partial<CreateAgentScheduledTaskInput>, 'nextRunAt'> & {
+  enabled?: boolean;
+  nextRunAt?: string | null;
+  lastRunAt?: string | null;
+  lastRunStatus?: string | null;
+  lastError?: string | null;
+};
+
+const SCHEDULED_TASK_UPDATE_COLUMNS: Record<keyof AgentScheduledTaskUpdatePatch, string> = {
+  name: 'name',
+  description: 'description',
+  scheduleType: 'schedule_type',
+  scheduledTime: 'scheduled_time',
+  scheduledDay: 'scheduled_day',
+  cronExpression: 'cron_expression',
+  runAt: 'run_at',
+  timezone: 'timezone',
+  nextRunAt: 'next_run_at',
+  prompt: 'prompt',
+  agentKind: 'agent_kind',
+  agentConfigId: 'agent_config_id',
+  modelProvider: 'model_provider',
+  modelId: 'model_id',
+  allowedMcpsJson: 'allowed_mcps_json',
+  allowedSkillsJson: 'allowed_skills_json',
+  enabled: 'enabled',
+  createdByUserId: 'created_by_user_id',
+  lastRunAt: 'last_run_at',
+  lastRunStatus: 'last_run_status',
+  lastError: 'last_error',
+};
+
+const SCHEDULE_FENCE_FIELDS = [
+  'scheduleType',
+  'scheduledTime',
+  'scheduledDay',
+  'cronExpression',
+  'runAt',
+  'timezone',
+  'nextRunAt',
+] as const;
+
+function scheduledTaskUpdateValue(value: unknown): unknown {
+  if (env.dbClient !== 'postgres' && typeof value === 'boolean') return value ? 1 : 0;
+  return value ?? null;
+}
+
 function rowToModel(row: Record<string, unknown>): AgentScheduledTask {
   return {
     id: row.id as string,
@@ -338,7 +385,7 @@ export class AgentScheduledTasksRepository {
     return this.findByIdAsync(id);
   }
 
-  async updateAsync(id: string, patch: Partial<CreateAgentScheduledTaskInput & { enabled: boolean; nextRunAt: string | null }>): Promise<AgentScheduledTask | null> {
+  async updateAsync(id: string, patch: AgentScheduledTaskUpdatePatch): Promise<AgentScheduledTask | null> {
     const now = new Date().toISOString();
     const fields: string[] = [];
     const values: unknown[] = [];
@@ -384,6 +431,84 @@ export class AgentScheduledTasksRepository {
     return this.findByIdAsync(id);
   }
 
+  /**
+   * Update a task only while the schedule observed by the caller is still
+   * current. Schedule edits and a scheduler completion both derive
+   * `next_run_at`; accepting a stale writer here would make that derived value
+   * disagree with the task a user can see.
+   */
+  async updateIfScheduleUnchangedAsync(
+    id: string,
+    expected: AgentScheduledTask,
+    patch: AgentScheduledTaskUpdatePatch,
+  ): Promise<AgentScheduledTask | null> {
+    const patchKeys = (Object.keys(patch) as (keyof AgentScheduledTaskUpdatePatch)[])
+      .filter((key) => key in SCHEDULED_TASK_UPDATE_COLUMNS);
+    if (patchKeys.length === 0) return this.findByIdAsync(id);
+
+    const now = new Date().toISOString();
+    const protectedKeys = new Set<string>(SCHEDULE_FENCE_FIELDS);
+
+    if (env.dbClient === 'postgres') {
+      const values: unknown[] = [];
+      let index = 1;
+      const bind = (value: unknown) => {
+        values.push(scheduledTaskUpdateValue(value));
+        return `$${index++}`;
+      };
+      const setters = patchKeys.map((key) =>
+        `${SCHEDULED_TASK_UPDATE_COLUMNS[key]} = ${bind((patch as Record<string, unknown>)[key])}`,
+      );
+      setters.push(`updated_at = ${bind(now)}`);
+      const conditions = [`id = ${bind(id)}`];
+      const expectedUpdatedAt = bind(expected.updatedAt);
+      conditions.push(`updated_at = ${expectedUpdatedAt}::timestamptz`);
+      for (const key of SCHEDULE_FENCE_FIELDS) {
+        const column = SCHEDULED_TASK_UPDATE_COLUMNS[key];
+        conditions.push(`${column} IS NOT DISTINCT FROM ${bind(expected[key])}`);
+      }
+      for (const key of patchKeys) {
+        if (protectedKeys.has(key)) continue;
+        const column = SCHEDULED_TASK_UPDATE_COLUMNS[key];
+        const expectedKey = key as keyof AgentScheduledTask;
+        conditions.push(`${column} IS NOT DISTINCT FROM ${bind(expected[expectedKey])}`);
+      }
+      const result = await getPostgresPool().query(
+        `UPDATE agent_scheduled_tasks
+         SET ${setters.join(', ')}
+         WHERE ${conditions.join(' AND ')}
+         RETURNING *`,
+        values,
+      );
+      return result.rows[0] ? rowToModel(result.rows[0]) : null;
+    }
+
+    const values: unknown[] = [];
+    const setters = patchKeys.map((key) => {
+      values.push(scheduledTaskUpdateValue((patch as Record<string, unknown>)[key]));
+      return `${SCHEDULED_TASK_UPDATE_COLUMNS[key]} = ?`;
+    });
+    setters.push('updated_at = ?');
+    values.push(now);
+    const conditions = ['id = ?', 'updated_at = ?'];
+    values.push(id, expected.updatedAt);
+    for (const key of SCHEDULE_FENCE_FIELDS) {
+      conditions.push(`${SCHEDULED_TASK_UPDATE_COLUMNS[key]} IS ?`);
+      values.push(expected[key]);
+    }
+    for (const key of patchKeys) {
+      if (protectedKeys.has(key)) continue;
+      conditions.push(`${SCHEDULED_TASK_UPDATE_COLUMNS[key]} IS ?`);
+      values.push(expected[key as keyof AgentScheduledTask]);
+    }
+    const result = getDb().prepare(
+      `UPDATE agent_scheduled_tasks
+       SET ${setters.join(', ')}
+       WHERE ${conditions.join(' AND ')}`,
+    ).run(...values);
+    return result.changes === 1 ? this.findByIdAsync(id) : null;
+  }
+
   async deleteAsync(id: string): Promise<boolean> {
     if (env.dbClient === 'postgres') {
       const r = await getPostgresPool().query(
@@ -398,12 +523,7 @@ export class AgentScheduledTasksRepository {
   async updateForOwnerAsync(
     id: string,
     ownerUserId: number,
-    patch: Partial<
-      CreateAgentScheduledTaskInput & {
-        enabled: boolean;
-        nextRunAt: string | null;
-      }
-    >,
+    patch: AgentScheduledTaskUpdatePatch,
   ): Promise<AgentScheduledTask | null> {
     if (!(await this.findByIdForOwnerAsync(id, ownerUserId))) return null;
     await this.updateAsync(id, patch);
