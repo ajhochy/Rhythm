@@ -363,8 +363,15 @@ class AgentsDataSource {
     );
     assertOk(response);
     final body = await _decodeResponseMap(response);
-    final session = AgentSession.fromJson(
+    final sessionJson = Map<String, dynamic>.from(
       body['session'] as Map<String, dynamic>? ?? body,
+    );
+    final transcriptPage = body['transcriptPage'];
+    if (transcriptPage is Map) {
+      sessionJson['transcriptPage'] = transcriptPage;
+    }
+    final session = AgentSession.fromJson(
+      sessionJson,
     );
     // OPC-M1-3: use fromStructuredJson so parts/sdkMessageId/tokens/cost are
     // parsed from the listBySessionStructured() REST payload.

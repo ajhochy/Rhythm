@@ -1,5 +1,22 @@
-import { test, expect, API, ENGINE, responseFor, assertResponse, type Row } from './feature-test';
+import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { test, expect, API, ENGINE, responseFor, assertResponse, expectedRevision, type Row } from './feature-test';
 import { test as gap } from '@playwright/test';
+import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
+
+type TranscriptMessage = { id: number; rawText: string };
+type TranscriptPageInfo = { nextCursor: string | null; hasMore: boolean };
+type TranscriptDetail = { messages: TranscriptMessage[]; transcriptPage: TranscriptPageInfo };
+type TranscriptPage = { messages: TranscriptMessage[]; pageInfo: TranscriptPageInfo };
+type WritableDb = {
+  prepare(sql: string): { run(...args: unknown[]): { changes: number } };
+  transaction<T>(fn: () => T): () => T;
+  close(): void;
+};
+
+const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
+const pagingTitle = '[P0] conversation: private owned older history keeps API and renderer page boundaries canonical @tier:no-model';
+const requireApi = createRequire(new URL('../../../api_server/package.json', import.meta.url));
 
 function modelOptIn() {
   expect(process.env.RHYTHM_FEATURE_MODEL, 'UNVERIFIED: real-model conversation checks require RHYTHM_FEATURE_MODEL=1').toBe('1');
@@ -12,7 +29,7 @@ async function engineMessages(row: Row, directory: string) {
   return await response.json() as Array<{ info: { role: string; providerID?: string; modelID?: string }; parts: Array<{ type: string; text?: string }> }>;
 }
 
-test('[P0] conversation: real answer, canonical transcript and reload agree without duplicate user messages', async ({ page, sessions }) => {
+test('[P0] conversation: real answer, canonical transcript and reload agree without duplicate user messages @tier:paid-model', async ({ page, sessions }) => {
   // Catches optimistic success without provider execution and confirmed user messages reappearing below the reply (#1582/721b56d5).
   test.setTimeout(240_000); modelOptIn();
   await sessions.open();
@@ -45,12 +62,135 @@ test('[P0] conversation: real answer, canonical transcript and reload agree with
   expect(order.indexOf(prompt)).toBeLessThan(order.lastIndexOf('91'));
 });
 
-gap('[P0] conversation: UNVERIFIED reconnect and paged older history preserve one canonical transcript', () => {
-  // Would catch lost deltas or duplicate/reordered rows after disconnect and older-page reconciliation.
-  throw new Error('UNVERIFIED: arithmetic/reload does not exercise event loss or an older-history cursor — requires a nonce-owned long transcript and controlled stream disconnect/reconnect with API/engine/UI order and page-boundary assertions');
+gap('[P0] conversation: UNVERIFIED reconnect preserves one canonical transcript @tier:no-model', () => {
+  // Would catch lost deltas or duplicate/reordered rows after a controlled stream disconnect and reconciliation.
+  throw new Error('UNVERIFIED: arithmetic/reload does not exercise controlled stream disconnect/reconnect with API, engine, and UI order assertions');
 });
 
-test('[P0] conversation: blank send and discarded draft leave the backend transcript unchanged', async ({ page, sessions }) => {
+if (!manifestPath) {
+  gap(pagingTitle, () => {
+    throw new Error('UNVERIFIED: an explicit disposable synthetic actor manifest is required for owned transcript paging');
+  });
+} else test(pagingTitle, async ({ page, sessions }) => {
+  // Regression caught: a valid exclusive before cursor could still duplicate, skip, or reorder renderer history at a page boundary.
+  expect(process.env.RHYTHM_FEATURE_MODEL, 'paging fixture must not opt into a model provider').not.toBe('1');
+  const { manifest } = readQualificationFixture(manifestPath, expectedRevision);
+  expect(manifest.syntheticActor, 'owned paging rows require the private synthetic actor').toBeDefined();
+  await sessions.open();
+  const me = await sessions.api!.json<{ user: { id: number; email: string } }>('/auth/me');
+  expect(me.user).toMatchObject({
+    id: manifest.ownerUserId,
+    email: manifest.publicUserSeed.email,
+  });
+  const row = await sessions.create(' paged older history');
+  const nonce = randomUUID();
+  const markers = Array.from(
+    { length: 61 },
+    (_, index) => `[smoke] W8 transcript ${nonce} ${String(index).padStart(2, '0')}`,
+  );
+  const Database = requireApi('better-sqlite3') as new (
+    file: string,
+    options: { fileMustExist: true },
+  ) => WritableDb;
+  const db = new Database(manifest.dbPath, { fileMustExist: true });
+  try {
+    const insert = db.prepare(`INSERT INTO agent_session_messages
+      (session_id, role, raw_text, stripped_text, created_at) VALUES (?, ?, ?, ?, ?)`);
+    db.transaction(() => {
+      for (const [index, marker] of markers.entries()) {
+        expect(insert.run(
+          row.id,
+          index % 2 === 0 ? 'input' : 'output',
+          marker,
+          marker,
+          new Date(Date.UTC(2026, 9, 1, 0, 0, index)).toISOString(),
+        ).changes).toBe(1);
+      }
+    })();
+  } finally {
+    db.close();
+  }
+
+  const markerIndexes = (messages: TranscriptMessage[]) => messages.map((message) => markers.indexOf(message.rawText));
+  const assertOrderedPage = (messages: TranscriptMessage[]) => {
+    const indexes = markerIndexes(messages);
+    expect(indexes.every((index) => index >= 0)).toBe(true);
+    expect(indexes).toEqual([...indexes].sort((left, right) => left - right));
+    expect(new Set(messages.map((message) => message.id)).size).toBe(messages.length);
+  };
+  const detailResponse = () => page.waitForResponse((response) => {
+    if (response.request().method() !== 'GET') return false;
+    const url = new URL(response.url());
+    return url.origin === API
+      && url.pathname === `/agent-sessions/${row.id}`
+      && url.searchParams.get('transcriptLimit') === '50';
+  }, { timeout: 20_000 });
+  const scrollToOlderBoundary = async () => {
+    const reader = page.getByRole('region', { name: 'Transcript reading area' });
+    await expect.poll(() => reader.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
+    await reader.hover();
+    await page.mouse.wheel(0, -20_000);
+    await expect.poll(() => reader.evaluate((element) => element.scrollTop)).toBe(0);
+  };
+  const loadAllPages = async () => {
+    const initialPending = detailResponse();
+    await page.getByTestId(`session-${row.id}`).click();
+    const initialResponse = await initialPending;
+    await assertResponse(initialResponse, 'GET', `/agent-sessions/${row.id}`, 200);
+    const initial = await initialResponse.json() as TranscriptDetail;
+    assertOrderedPage(initial.messages);
+    expect(initial.messages.map((message) => message.rawText)).toEqual(markers.slice(-50));
+    expect(initial.transcriptPage).toMatchObject({
+      hasMore: true,
+      nextCursor: String(initial.messages[0]?.id),
+    });
+
+    const olderPages: TranscriptPage[] = [];
+    let pageInfo = initial.transcriptPage;
+    while (pageInfo.hasMore) {
+      const before = pageInfo.nextCursor;
+      expect(before).not.toBeNull();
+      await scrollToOlderBoundary();
+      const olderPending = page.waitForResponse((response) => {
+        if (response.request().method() !== 'GET') return false;
+        const url = new URL(response.url());
+        return url.origin === API
+          && url.pathname === `/agent-sessions/${row.id}/messages`
+          && url.searchParams.get('limit') === '50'
+          && url.searchParams.get('before') === before;
+      }, { timeout: 20_000 });
+      await expect(page.getByTestId('load-older')).toBeEnabled();
+      await page.getByTestId('load-older').click();
+      const olderResponse = await olderPending;
+      await assertResponse(olderResponse, 'GET', `/agent-sessions/${row.id}/messages`, 200);
+      const older = await olderResponse.json() as TranscriptPage;
+      assertOrderedPage(older.messages);
+      expect(older.messages.every((message) => message.id < Number(before))).toBe(true);
+      olderPages.push(older);
+      pageInfo = older.pageInfo;
+    }
+    await expect(page.getByTestId('load-older')).toHaveCount(0);
+    const ordered = [...olderPages]
+      .reverse()
+      .flatMap((older) => older.messages)
+      .concat(initial.messages);
+    expect(ordered.map((message) => message.rawText)).toEqual(markers);
+    expect(new Set(ordered.map((message) => message.id)).size).toBe(markers.length);
+    await expect(page.getByTestId('transcript')).toContainText(markers[0]);
+    for (const marker of markers) {
+      await expect(page.getByTestId('transcript').getByText(marker, { exact: true })).toHaveCount(1);
+    }
+    const rendered = await page.getByTestId('transcript').innerText();
+    const positions = markers.map((marker) => rendered.indexOf(marker));
+    expect(positions).toEqual([...positions].sort((left, right) => left - right));
+  };
+
+  await loadAllPages();
+  await page.reload();
+  await loadAllPages();
+});
+
+test('[P0] conversation: blank send and discarded draft leave the backend transcript unchanged @tier:no-model', async ({ page, sessions }) => {
   // Catches empty sends allocating turns and reload persisting an unsent draft as if the model had received it.
   await sessions.open();
   const row = await sessions.create(' empty composer');
@@ -68,7 +208,7 @@ test('[P0] conversation: blank send and discarded draft leave the backend transc
   const health = await fetch(`${API}/health`); expect(await health.json()).toMatchObject({ status: 'ok' });
 });
 
-test('[P0] conversation: two owned sessions retain independent answers across switching and reload', async ({ page, sessions }) => {
+test('[P0] conversation: two owned sessions retain independent answers across switching and reload @tier:paid-model', async ({ page, sessions }) => {
   // Catches one session's in-flight events or cached transcript being applied to a different selected session.
   test.setTimeout(360_000); modelOptIn();
   await sessions.open();
@@ -96,7 +236,7 @@ test('[P0] conversation: two owned sessions retain independent answers across sw
   }
 });
 
-test('[P0] conversation: cancel stops an observed real engine turn and restores sending', async ({ page, sessions }) => {
+test('[P0] conversation: cancel stops an observed real engine turn and restores sending @tier:paid-model', async ({ page, sessions }) => {
   // Catches a cosmetic Cancel that leaves the provider running or a stale busy flag that permanently disables the composer.
   test.setTimeout(180_000); modelOptIn();
   await sessions.open();

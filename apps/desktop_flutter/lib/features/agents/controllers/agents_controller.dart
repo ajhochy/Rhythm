@@ -3016,11 +3016,19 @@ class AgentsController extends ChangeNotifier with WidgetsBindingObserver {
       _rehydrateChatMessages(id, result.messages);
       _transcriptLoadErrorsBySession.remove(id);
       if (!_olderTranscriptCursorBySession.containsKey(id)) {
-        _olderTranscriptCursorBySession[id] = result.messages.isEmpty
-            ? null
-            : result.messages.first.id.toString();
-        _hasOlderTranscriptBySession[id] =
-            result.messages.length >= _transcriptPageSize;
+        final transcriptPage = result.session.transcriptPage;
+        if (transcriptPage != null) {
+          _olderTranscriptCursorBySession[id] = transcriptPage.nextCursor;
+          _hasOlderTranscriptBySession[id] = transcriptPage.hasMore;
+        } else {
+          // Older servers do not return transcriptPage; retain the fixed-size
+          // fallback until they are upgraded.
+          _olderTranscriptCursorBySession[id] = result.messages.isEmpty
+              ? null
+              : result.messages.first.id.toString();
+          _hasOlderTranscriptBySession[id] =
+              result.messages.length >= _transcriptPageSize;
+        }
       }
       notifyListeners();
       if (subscribe) {

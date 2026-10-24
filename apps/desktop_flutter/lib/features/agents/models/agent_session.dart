@@ -100,6 +100,7 @@ class AgentSession {
     this.worktreeName,
     this.worktreePath,
     this.worktreeBranch,
+    this.transcriptPage,
   });
 
   final String id;
@@ -172,6 +173,10 @@ class AgentSession {
   final String? worktreePath;
   final String? worktreeBranch;
 
+  /// Pagination metadata returned only with a session-detail transcript.
+  /// It is intentionally not persisted in [toJson].
+  final ({String? nextCursor, bool hasMore})? transcriptPage;
+
   /// True when this session is running in an isolated git worktree.
   bool get isIsolatedWorktree => worktreePath != null;
 
@@ -183,6 +188,13 @@ class AgentSession {
         asString(json['agent_kind']) ??
         asString(json['agentKind']) ??
         'claude-code';
+    final rawTranscriptPage = json['transcriptPage'];
+    final transcriptPage = rawTranscriptPage is Map
+        ? (
+            nextCursor: asString(rawTranscriptPage['nextCursor']),
+            hasMore: rawTranscriptPage['hasMore'] == true,
+          )
+        : null;
     return AgentSession(
       id: asString(json['id']) ?? '',
       taskId: asString(json['taskId']),
@@ -213,6 +225,7 @@ class AgentSession {
       worktreeName: asString(json['worktreeName']),
       worktreePath: asString(json['worktreePath']),
       worktreeBranch: asString(json['worktreeBranch']),
+      transcriptPage: transcriptPage,
     );
   }
 
@@ -274,6 +287,7 @@ class AgentSession {
     Object? worktreeName = _sentinel,
     Object? worktreePath = _sentinel,
     Object? worktreeBranch = _sentinel,
+    Object? transcriptPage = _sentinel,
   }) {
     return AgentSession(
       id: id ?? this.id,
@@ -325,6 +339,9 @@ class AgentSession {
       worktreeBranch: worktreeBranch == _sentinel
           ? this.worktreeBranch
           : worktreeBranch as String?,
+      transcriptPage: transcriptPage == _sentinel
+          ? this.transcriptPage
+          : transcriptPage as ({String? nextCursor, bool hasMore})?,
     );
   }
 }

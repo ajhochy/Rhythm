@@ -1,5 +1,10 @@
 import { getDb } from '../database/db';
 import { hostPartAttachments } from '../services/attachment_hosting';
+import {
+  boundMirrorTranscript,
+  EXHAUSTED_BODY_LIMIT_BYTES,
+  PART_BODY_LIMIT_BYTES,
+} from '../services/mobile_transcript_bounds';
 import type { AgentSessionMessage, StructuredAgentSessionMessage } from '../models/agent_session';
 import {
   appendRelayDelete,
@@ -42,6 +47,22 @@ export interface StructuredAgentSessionMessagePage {
   messages: StructuredAgentSessionMessage[];
   nextCursor: string | null;
   hasMore: boolean;
+}
+
+interface StructuredTranscriptPageByteBudget {
+  maxBytes: number;
+  emptyPagedResponseBytes: number;
+  emptyFinalResponseBytes: number;
+}
+
+interface StructuredTranscriptPageByteMeter {
+  maxBytes: number;
+  responseBytes: (
+    messagesBytes: number,
+    messageCount: number,
+    firstMessage: StructuredAgentSessionMessage,
+    hasMore: boolean,
+  ) => number;
 }
 
 /**
@@ -122,6 +143,163 @@ function rowToStructured(row: AgentSessionMessageRow): StructuredAgentSessionMes
     ...rest,
     parts,
     tokens,
+  };
+}
+
+function clampUtf8Text(value: string, limit: number): string {
+  if (Buffer.byteLength(value, 'utf8') <= limit) return value;
+  const bounded = Buffer.from(value, 'utf8').subarray(0, limit).toString('utf8');
+  return bounded.endsWith('�') ? bounded.slice(0, -1) : bounded;
+}
+
+/**
+ * Structured desktop rows duplicate text in rawText/strippedText, which the
+ * engine-shaped mirror does not carry. Bound those summaries alongside the
+ * mirror's part-level body transform so a large legacy text row cannot evade
+ * the desktop response budget through the duplicate fields.
+ */
+function boundDesktopStructuredSummaries(
+  message: StructuredAgentSessionMessage,
+): StructuredAgentSessionMessage {
+  const rawText = clampUtf8Text(message.rawText, PART_BODY_LIMIT_BYTES);
+  const strippedText = clampUtf8Text(message.strippedText, PART_BODY_LIMIT_BYTES);
+  if (rawText === message.rawText && strippedText === message.strippedText) return message;
+  return { ...message, rawText, strippedText };
+}
+
+const IDENTITY_FIELD_NAMES = new Set([
+  'id',
+  'callID',
+  'callId',
+  'call_id',
+  'messageID',
+  'messageId',
+  'message_id',
+  'sdkMessageId',
+  'sessionID',
+  'sessionId',
+  'session_id',
+]);
+
+function boundResponseStrings(value: unknown, limit: number, fieldName?: string): unknown {
+  if (typeof value === 'string') {
+    return fieldName && IDENTITY_FIELD_NAMES.has(fieldName)
+      ? value
+      : clampUtf8Text(value, limit);
+  }
+  if (Array.isArray(value)) {
+    return value.map((candidate) => boundResponseStrings(candidate, limit));
+  }
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).map(([key, candidate]) => [
+      key,
+      boundResponseStrings(candidate, limit, key),
+    ]),
+  );
+}
+
+/**
+ * The mirror bounds known part bodies, but desktop rows also expose duplicate
+ * text, token, and arbitrary stored tool-input fields. When a single newest
+ * row still exceeds the actual response envelope, trim every non-anchor
+ * string so the mandatory singleton page remains transportable.
+ */
+function boundForcedDesktopMessage(
+  message: StructuredAgentSessionMessage,
+  byteMeter: StructuredTranscriptPageByteMeter,
+  hasMore: boolean,
+): StructuredAgentSessionMessage {
+  let limit = EXHAUSTED_BODY_LIMIT_BYTES;
+  while (true) {
+    const bounded = boundResponseStrings(message, limit) as StructuredAgentSessionMessage;
+    if (
+      byteMeter.responseBytes(
+        serializedMessageBytes(bounded),
+        1,
+        bounded,
+        hasMore,
+      ) <= byteMeter.maxBytes
+    ) {
+      return bounded;
+    }
+    if (limit <= 1) break;
+    limit = Math.floor(limit / 2);
+  }
+
+  // Identity strings and JSON keys cannot be safely shortened in place. Keep
+  // the local row id (the paging anchor) and a fixed-size visible sentinel so
+  // pathological stored shapes cannot make the mandatory singleton unbounded.
+  return {
+    id: message.id,
+    sessionId: '',
+    role: message.role === 'input' || message.role === 'output' || message.role === 'system'
+      ? message.role
+      : 'system',
+    rawText: 'Transcript content omitted to fit the response byte limit.',
+    strippedText: 'Transcript content omitted to fit the response byte limit.',
+    createdAt: validCreatedAt(message.createdAt),
+    sdkMessageId: null,
+    parts: [{
+      id: `truncated-${message.id}`,
+      type: 'text',
+      text: 'Transcript content omitted to fit the response byte limit.',
+      metadata: { contentTruncated: true },
+    }],
+    tokens: null,
+    cost: null,
+  };
+}
+
+function serializedMessageBytes(message: StructuredAgentSessionMessage): number {
+  return Buffer.byteLength(JSON.stringify(message), 'utf8');
+}
+
+function validCreatedAt(value: string): string {
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime())
+    ? new Date(0).toISOString()
+    : parsed.toISOString();
+}
+
+function pageFromMessages(
+  messages: StructuredAgentSessionMessage[],
+  hasMore: boolean,
+): StructuredAgentSessionMessagePage {
+  return {
+    messages,
+    nextCursor: hasMore && messages.length > 0 ? String(messages[0].id) : null,
+    hasMore,
+  };
+}
+
+/**
+ * A JSON response with an empty messages array differs from a populated array
+ * only by the serialized rows, comma separators, and (for paged responses)
+ * the cursor string. Measure the surrounding envelope twice, then sum each
+ * row once instead of serializing a growing page for every candidate.
+ */
+function createPageByteMeter(
+  byteBudget: StructuredTranscriptPageByteBudget,
+): StructuredTranscriptPageByteMeter {
+  const emptyArrayBytes = Buffer.byteLength('[]', 'utf8');
+  const nullCursorBytes = Buffer.byteLength('null', 'utf8');
+
+  return {
+    maxBytes: byteBudget.maxBytes,
+    responseBytes: (messagesBytes, messageCount, firstMessage, hasMore) => {
+      const separators = Math.max(0, messageCount - 1);
+      const cursorBytes = hasMore
+        ? Buffer.byteLength(JSON.stringify(String(firstMessage.id)), 'utf8') - nullCursorBytes
+        : 0;
+      return (hasMore
+        ? byteBudget.emptyPagedResponseBytes
+        : byteBudget.emptyFinalResponseBytes)
+        + messagesBytes
+        + separators
+        + cursorBytes
+        - emptyArrayBytes;
+    },
   };
 }
 
@@ -564,6 +742,7 @@ export class AgentSessionMessagesRepository {
     sessionId: string,
     limit = 50,
     beforeId?: number,
+    byteBudget?: StructuredTranscriptPageByteBudget,
   ): StructuredAgentSessionMessagePage {
     const queryLimit = limit + 1;
     const rows = beforeId === undefined
@@ -583,14 +762,57 @@ export class AgentSessionMessagesRepository {
              LIMIT ?`,
           )
           .all(sessionId, beforeId, queryLimit) as AgentSessionMessageRow[];
-    const hasMore = rows.length > limit;
-    const pageRows = rows.slice(0, limit).reverse();
-    return {
-      messages: pageRows.map(rowToStructured),
-      nextCursor:
-        hasMore && pageRows.length > 0 ? String(pageRows[0].id) : null,
-      hasMore,
-    };
+    if (!byteBudget) {
+      const hasMore = rows.length > limit;
+      const pageRows = rows.slice(0, limit).reverse();
+      return pageFromMessages(pageRows.map(rowToStructured), hasMore);
+    }
+
+    const candidates = rows.slice(0, limit).reverse().map(rowToStructured);
+    const candidateBytes = candidates.map(serializedMessageBytes);
+    const byteMeter = createPageByteMeter(byteBudget);
+    const newestFirst: StructuredAgentSessionMessage[] = [];
+    let messagesBytes = 0;
+
+    // Preserve every row verbatim while its contiguous newest-first suffix
+    // fits. Only a singleton that cannot be delivered at all receives the
+    // mirror-style body bounds and, if necessary, the forced sentinel.
+    for (let index = candidates.length - 1; index >= 0; index -= 1) {
+      let candidate = candidates[index];
+      let candidateBytesForPage = candidateBytes[index];
+      const nextCount = newestFirst.length + 1;
+      const hasMore = nextCount < rows.length;
+      if (
+        byteMeter.responseBytes(
+          messagesBytes + candidateBytesForPage,
+          nextCount,
+          candidate,
+          hasMore,
+        ) > byteMeter.maxBytes
+      ) {
+        if (newestFirst.length > 0) break;
+        candidate = boundDesktopStructuredSummaries(
+          boundMirrorTranscript([candidate])[0] as StructuredAgentSessionMessage,
+        );
+        candidateBytesForPage = serializedMessageBytes(candidate);
+        if (
+          byteMeter.responseBytes(
+            candidateBytesForPage,
+            1,
+            candidate,
+            hasMore,
+          ) > byteMeter.maxBytes
+        ) {
+          candidate = boundForcedDesktopMessage(candidate, byteMeter, hasMore);
+          candidateBytesForPage = serializedMessageBytes(candidate);
+        }
+      }
+      newestFirst.push(candidate);
+      messagesBytes += candidateBytesForPage;
+    }
+
+    const messages = newestFirst.reverse();
+    return pageFromMessages(messages, messages.length < rows.length);
   }
 
   /**

@@ -89,6 +89,10 @@ const AGENT_URL = "http://localhost:4001";
 const AGENT_TOKEN = "tok";
 // A deliberately different prod URL to prove the tool never hits it.
 const PROD_URL = "https://api.vcrcapps.com";
+// Matches the fork's default Truncate.MAX_BYTES (50 KiB). The real MCP wrapper
+// applies this after it receives the mcp_server result.
+const ENGINE_MCP_OUTPUT_LIMIT_BYTES = 50 * 1024;
+const ENGINE_MCP_OUTPUT_LIMIT_LINES = 2_000;
 const SECURITY_EXTRA = {
   _meta: {
     [RHYTHM_SECURITY_CONTEXT_META_KEY]: {
@@ -516,6 +520,360 @@ describe("issue-806: rhythm_list_sessions lists sessions from the local agent ba
       createdAt: "2026-06-28T09:00:00.000Z",
     });
     expect(parsed.messages[1].body).toBe("Rehearsal is at 6pm.");
+  });
+
+  // Regression caught: byte-bounded API pages used to leave Memory Consolidation with only the newest transcript suffix.
+  it("E7-c1: follows byte-bounded transcript pages until the requested history is complete", async () => {
+    const fn = vi.fn(async (rawUrl: string) => {
+      const url = new URL(rawUrl);
+      const before = url.searchParams.get("before");
+      if (before === null) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            messages: [
+              { id: 4, role: "input", rawText: "newer question", strippedText: "", createdAt: "2026-10-23T10:04:00.000Z" },
+              { id: 5, role: "output", rawText: "newer answer", strippedText: "", createdAt: "2026-10-23T10:05:00.000Z" },
+            ],
+            pageInfo: { hasMore: true, nextCursor: "4" },
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          messages: [
+            { id: 1, role: "input", rawText: "oldest question", strippedText: "", createdAt: "2026-10-23T10:01:00.000Z" },
+            { id: 2, role: "output", rawText: "oldest answer", strippedText: "", createdAt: "2026-10-23T10:02:00.000Z" },
+            { id: 3, role: "input", rawText: "middle question", strippedText: "", createdAt: "2026-10-23T10:03:00.000Z" },
+          ],
+          pageInfo: { hasMore: false, nextCursor: null },
+        }),
+      };
+    });
+    vi.stubGlobal("fetch", fn);
+    const { server, tools } = makeStubServer();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    registerAgentSessionTools(server as any, AGENT_URL, AGENT_TOKEN);
+
+    const res = await tools.get("rhythm_list_sessions")!.handler(
+      { sessionId: "ses-byte-bounded" },
+      SECURITY_EXTRA,
+    );
+    expect(res.isError).toBeUndefined();
+
+    const parsed = parseFencedJson(res.content[0].text) as {
+      messages: Array<{ id: number; body: string }>;
+      transcriptPage: { limit: number; hasMore: boolean; nextCursor: string | null; truncated: boolean };
+    };
+    expect(parsed.messages.map((message) => message.id)).toEqual([1, 2, 3, 4, 5]);
+    expect(parsed.transcriptPage).toEqual({ limit: 200, hasMore: false, nextCursor: null, truncated: false });
+  });
+
+  // Regression caught: a transcript exceeding the tool's bounded total must be marked partial instead of looking complete.
+  it("E7-c2: marks transcript history partial when the bounded total is reached", async () => {
+    const fn = vi.fn(async (rawUrl: string) => {
+      const before = new URL(rawUrl).searchParams.get("before");
+      if (before === null) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            messages: [
+              { id: 4, role: "input", rawText: "newer question", strippedText: "", createdAt: "2026-10-23T10:04:00.000Z" },
+              { id: 5, role: "output", rawText: "newer answer", strippedText: "", createdAt: "2026-10-23T10:05:00.000Z" },
+            ],
+            pageInfo: { hasMore: true, nextCursor: "4" },
+          }),
+        };
+      }
+      if (before === "2") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            messages: [
+              { id: 1, role: "input", rawText: "oldest question", strippedText: "", createdAt: "2026-10-23T10:01:00.000Z" },
+            ],
+            pageInfo: { hasMore: false, nextCursor: null },
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          messages: [
+            { id: 2, role: "input", rawText: "older question", strippedText: "", createdAt: "2026-10-23T10:02:00.000Z" },
+            { id: 3, role: "output", rawText: "older answer", strippedText: "", createdAt: "2026-10-23T10:03:00.000Z" },
+          ],
+          pageInfo: { hasMore: true, nextCursor: "2" },
+        }),
+      };
+    });
+    vi.stubGlobal("fetch", fn);
+    const { server, tools } = makeStubServer();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    registerAgentSessionTools(server as any, AGENT_URL, AGENT_TOKEN);
+
+    const res = await tools.get("rhythm_list_sessions")!.handler(
+      { sessionId: "ses-byte-bounded", limit: 4 },
+      SECURITY_EXTRA,
+    );
+    expect(res.isError).toBeUndefined();
+
+    const parsed = parseFencedJson(res.content[0].text) as {
+      messages: Array<{ id: number }>;
+      transcriptPage: { limit: number; hasMore: boolean; nextCursor: string | null; truncated: boolean };
+    };
+    expect(parsed.messages.map((message) => message.id)).toEqual([2, 3, 4, 5]);
+    expect(parsed.transcriptPage).toEqual({ limit: 4, hasMore: true, nextCursor: "2", truncated: true });
+
+    const continued = await tools.get("rhythm_list_sessions")!.handler(
+      { sessionId: "ses-byte-bounded", limit: 4, before: "2" },
+      SECURITY_EXTRA,
+    );
+    const continuedParsed = parseFencedJson(continued.content[0].text) as {
+      messages: Array<{ id: number }>;
+      transcriptPage: { limit: number; hasMore: boolean; nextCursor: string | null; truncated: boolean };
+    };
+    expect(continuedParsed.messages.map((message) => message.id)).toEqual([1]);
+    expect(continuedParsed.transcriptPage).toEqual({ limit: 4, hasMore: false, nextCursor: null, truncated: false });
+  });
+
+  // Regression caught: a 200-message transcript exceeded the engine's MCP output limiter, which head-truncated the tail cursor and falsely hid continuation.
+  it("F3-c1: keeps aggregate transcript output below the engine limit with a whole-message cursor", async () => {
+    const messageBody = "x".repeat(600);
+    const fn = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        messages: Array.from({ length: 200 }, (_, index) => ({
+          id: index + 1,
+          role: index % 2 === 0 ? "input" : "output",
+          rawText: `transcript-${index + 1}:${messageBody}`,
+          strippedText: "",
+          createdAt: `2026-10-23T10:${String(index % 60).padStart(2, "0")}:00.000Z`,
+        })),
+        pageInfo: { hasMore: true, nextCursor: "1" },
+      }),
+    }));
+    vi.stubGlobal("fetch", fn);
+    const { server, tools } = makeStubServer();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    registerAgentSessionTools(server as any, AGENT_URL, AGENT_TOKEN);
+
+    const res = await tools.get("rhythm_list_sessions")!.handler(
+      { sessionId: "ses-engine-limited" },
+      SECURITY_EXTRA,
+    );
+    expect(res.isError).toBeUndefined();
+    expect(Buffer.byteLength(res.content[0].text, "utf8")).toBeLessThan(ENGINE_MCP_OUTPUT_LIMIT_BYTES);
+    expect(res.content[0].text.indexOf('"transcriptPage"')).toBeLessThan(
+      res.content[0].text.indexOf('"messages"'),
+    );
+
+    const parsed = parseFencedJson(res.content[0].text) as {
+      messages: Array<{ id: number; body: string }>;
+      transcriptPage: { hasMore: boolean; nextCursor: string | null; truncated: boolean };
+    };
+    expect(parsed.messages.length).toBeGreaterThan(0);
+    expect(parsed.messages.length).toBeLessThan(200);
+    expect(parsed.messages.at(-1)?.id).toBe(200);
+    expect(parsed.messages.map((message) => message.id)).toEqual(
+      Array.from(
+        { length: parsed.messages.length },
+        (_, index) => parsed.messages[0]!.id + index,
+      ),
+    );
+    expect(parsed.messages.every((message) => message.body.endsWith(messageBody))).toBe(true);
+    expect(parsed.transcriptPage).toEqual({
+      limit: 200,
+      hasMore: true,
+      nextCursor: String(parsed.messages[0]!.id),
+      truncated: true,
+    });
+  });
+
+  // Regression caught: a byte-safe 500-message request could still cross the engine's 2,000-line limiter and lose its tail cursor.
+  it("F3-c1b: keeps aggregate transcript output below the engine line limit", async () => {
+    const fn = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        messages: Array.from({ length: 350 }, (_, index) => ({
+          id: index + 1,
+          role: "i",
+          rawText: "x",
+          strippedText: "",
+          createdAt: "",
+        })),
+        pageInfo: { hasMore: false, nextCursor: null },
+      }),
+    }));
+    vi.stubGlobal("fetch", fn);
+    const { server, tools } = makeStubServer();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    registerAgentSessionTools(server as any, AGENT_URL, AGENT_TOKEN);
+
+    const res = await tools.get("rhythm_list_sessions")!.handler(
+      { sessionId: "ses-engine-line-limited", limit: 500 },
+      SECURITY_EXTRA,
+    );
+    expect(res.isError).toBeUndefined();
+    expect(res.content[0].text.split("\n").length).toBeLessThanOrEqual(ENGINE_MCP_OUTPUT_LIMIT_LINES);
+
+    const parsed = parseFencedJson(res.content[0].text) as {
+      messages: Array<{ id: number }>;
+      transcriptPage: { hasMore: boolean; nextCursor: string | null; truncated: boolean };
+    };
+    expect(parsed.messages.length).toBeGreaterThan(0);
+    expect(parsed.messages.length).toBeLessThan(350);
+    expect(parsed.messages.at(-1)?.id).toBe(350);
+    expect(parsed.messages.map((message) => message.id)).toEqual(
+      Array.from(
+        { length: parsed.messages.length },
+        (_, index) => parsed.messages[0]!.id + index,
+      ),
+    );
+    expect(parsed.transcriptPage).toEqual({
+      limit: 500,
+      hasMore: true,
+      nextCursor: String(parsed.messages[0]!.id),
+      truncated: true,
+    });
+  });
+
+  // Regression caught: a configured 4 KiB/100-line engine cap was ignored in favor of the fork defaults.
+  it("G3-c1: budgets transcript pages beneath supplied engine output limits", async () => {
+    const engineLimits = { maxBytes: 4_096, maxLines: 100 };
+    const { fn } = makeFetchSpy({
+      messages: Array.from({ length: 100 }, (_, index) => ({
+        id: index + 1,
+        role: index % 2 === 0 ? "input" : "output",
+        rawText: `transcript-${index + 1}:${"x".repeat(100)}`,
+        strippedText: "",
+        createdAt: `2026-10-23T10:${String(index % 60).padStart(2, "0")}:00.000Z`,
+      })),
+      pageInfo: { hasMore: true, nextCursor: "1" },
+    });
+    vi.stubGlobal("fetch", fn);
+    const { server, tools } = makeStubServer();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    registerAgentSessionTools(server as any, AGENT_URL, AGENT_TOKEN, { toolOutputLimits: engineLimits });
+
+    const res = await tools.get("rhythm_list_sessions")!.handler(
+      { sessionId: "ses-configured-engine-limit", limit: 100 },
+      SECURITY_EXTRA,
+    );
+    expect(res.isError).toBeUndefined();
+    expect(Buffer.byteLength(res.content[0].text, "utf8")).toBeLessThan(engineLimits.maxBytes);
+    expect(res.content[0].text.split("\n").length).toBeLessThan(engineLimits.maxLines);
+
+    const parsed = parseFencedJson(res.content[0].text) as {
+      messages: Array<{ id: number }>;
+      transcriptPage: { hasMore: boolean; nextCursor: string | null; truncated: boolean };
+    };
+    expect(parsed.messages.length).toBeGreaterThan(0);
+    expect(parsed.messages.length).toBeLessThan(100);
+    expect(parsed.transcriptPage).toMatchObject({ hasMore: true, truncated: true });
+    expect(parsed.transcriptPage.nextCursor).toBe(String(parsed.messages[0]!.id));
+  });
+
+  // Regression caught: the forced API sentinel kept its omission notice only in parts, so MCP emitted an empty body that appeared complete.
+  it("F3-c2: exposes a forced transcript omission marker and content-truncation flag", async () => {
+    const { fn } = makeFetchSpy({
+      messages: [{
+        id: 42,
+        role: "output",
+        rawText: "",
+        strippedText: "",
+        createdAt: "2026-10-23T10:42:00.000Z",
+        parts: [{
+          id: "truncated-42",
+          type: "text",
+          text: "Transcript content omitted to fit the response byte limit.",
+          metadata: { contentTruncated: true },
+        }],
+      }],
+      pageInfo: { hasMore: false, nextCursor: null },
+    });
+    vi.stubGlobal("fetch", fn);
+    const { server, tools } = makeStubServer();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    registerAgentSessionTools(server as any, AGENT_URL, AGENT_TOKEN);
+
+    const res = await tools.get("rhythm_list_sessions")!.handler(
+      { sessionId: "ses-forced-sentinel" },
+      SECURITY_EXTRA,
+    );
+    expect(res.isError).toBeUndefined();
+
+    const parsed = parseFencedJson(res.content[0].text) as {
+      messages: Array<{ id: number; body: string; contentTruncated?: boolean }>;
+      transcriptPage: { hasMore: boolean; nextCursor: string | null; truncated: boolean };
+    };
+    expect(parsed.messages).toEqual([{
+      id: 42,
+      role: "output",
+      body: "Transcript content omitted to fit the response byte limit.",
+      createdAt: "2026-10-23T10:42:00.000Z",
+      contentTruncated: true,
+    }]);
+    expect(parsed.transcriptPage).toEqual({
+      limit: 200,
+      hasMore: false,
+      nextCursor: null,
+      truncated: false,
+    });
+  });
+
+  // Regression caught: scanner salvage dropped a transcript message but left structured pagination marked complete.
+  it("G3-c2: marks a scanner-salvaged transcript page as partial", async () => {
+    const { fn } = makeFetchSpy({
+      messages: [
+        {
+          id: 1,
+          role: "input",
+          rawText: "Please review the volunteer schedule.",
+          strippedText: "",
+          createdAt: "2026-10-23T10:01:00.000Z",
+        },
+        {
+          id: 2,
+          role: "output",
+          rawText: "See the .env file for the key.",
+          strippedText: "",
+          createdAt: "2026-10-23T10:02:00.000Z",
+        },
+      ],
+      pageInfo: { hasMore: false, nextCursor: null },
+    });
+    vi.stubGlobal("fetch", fn);
+    const { server, tools } = makeStubServer();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    registerAgentSessionTools(server as any, AGENT_URL, AGENT_TOKEN);
+
+    const res = await tools.get("rhythm_list_sessions")!.handler(
+      { sessionId: "ses-scanner-salvage" },
+      SECURITY_EXTRA,
+    );
+    expect(res.isError).toBeUndefined();
+
+    const parsed = parseFencedJson(res.content[0].text) as {
+      messages: Array<{ id: number; body: string }>;
+      transcriptPage: { limit: number; hasMore: boolean; nextCursor: string | null; truncated: boolean };
+    };
+    expect(parsed.messages.map((message) => message.id)).toEqual([1]);
+    expect(res.content[0].text).not.toContain(".env file");
+    expect(parsed.transcriptPage).toMatchObject({
+      limit: 200,
+      hasMore: false,
+      nextCursor: null,
+      truncated: true,
+    });
   });
 
   // FALSIFICATION: if the tool were coupled to the prod Settings URL (the bug

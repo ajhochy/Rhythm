@@ -450,6 +450,7 @@ export type CanonicalTool = {
 };
 export type RichTranscriptBlock = TranscriptBlock & { tool?: CanonicalTool; streaming?: boolean; terminal?: boolean };
 export type RichTranscriptMessage = TranscriptMessage & {
+  seq?: number;
   cost?: number; tokens?: { input?: number; output?: number; reasoning?: number; cache?: { read?: number; write?: number } };
 };
 export const canonicalText = (value: unknown): string => typeof value === 'string' ? value : value === undefined ? '' : JSON.stringify(value, null, 2);
@@ -517,8 +518,12 @@ export function mapMessage(value: unknown): RichTranscriptMessage {
   // c2f/c2d: prefer the canonical SDK message id (stable across reload) over the internal
   // numeric row id, and over the raw-SDK `info.id` shape used by live (non-REST) frames.
   const id = idOf(source.sdkMessageId) ?? idOf(info.id) ?? idOf(source.id) ?? '';
+  // Structured REST rows expose their monotonic database row id; live SDK frames carry only the
+  // string engine id, so they omit seq and the reducer keeps the existing row's value.
+  const seq = nonnegativeInteger(source.seq) ?? nonnegativeInteger(source.id);
   return {
     id,
+    ...(seq !== undefined ? { seq } : {}),
     role: ['user', 'assistant', 'system'].includes(role) ? role as TranscriptMessage['role'] : 'system',
     createdAt: typeof record(info.time).created === 'number' && Number.isFinite(record(info.time).created) && Math.abs(record(info.time).created as number) <= 8640000000000000
       ? new Date(record(info.time).created as number).toISOString() : string(source.createdAt, new Date(0).toISOString()),

@@ -69,12 +69,18 @@ class _FakeNotificationsController extends NotificationsController {
 }
 
 class _PagingRepository implements AgentsRepository {
-  _PagingRepository()
-      : _messages = StreamController<AgentWsMessage>.broadcast(),
+  _PagingRepository({
+    List<AgentSessionMessage>? initialMessages,
+    this.initialTranscriptPage,
+  })  : _initialMessages =
+            initialMessages ?? _messagesFor('session-r5', 51, 100),
+        _messages = StreamController<AgentWsMessage>.broadcast(),
         _connectivity = StreamController<bool>.broadcast();
 
   final StreamController<AgentWsMessage> _messages;
   final StreamController<bool> _connectivity;
+  final List<AgentSessionMessage> _initialMessages;
+  final ({String? nextCursor, bool hasMore})? initialTranscriptPage;
   final List<String?> requestedBefore = [];
 
   @override
@@ -108,8 +114,10 @@ class _PagingRepository implements AgentsRepository {
 
   @override
   Future<({AgentSession session, List<AgentSessionMessage> messages})>
-      getSession(String id) async =>
-          (session: _session(id), messages: _messagesFor(id, 51, 100));
+      getSession(String id) async => (
+            session: _session(id, transcriptPage: initialTranscriptPage),
+            messages: _initialMessages,
+          );
 
   @override
   Future<
@@ -120,6 +128,13 @@ class _PagingRepository implements AgentsRepository {
           })>
       fetchTranscriptPage(String id, {int limit = 50, String? before}) async {
     requestedBefore.add(before);
+    if (before != '51') {
+      return (
+        messages: const <AgentSessionMessage>[],
+        nextCursor: null,
+        hasMore: false,
+      );
+    }
     return (
       messages: _messagesFor(id, 1, 50),
       nextCursor: null,
@@ -131,7 +146,11 @@ class _PagingRepository implements AgentsRepository {
   noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-AgentSession _session(String id) => AgentSession(
+AgentSession _session(
+  String id, {
+  ({String? nextCursor, bool hasMore})? transcriptPage,
+}) =>
+    AgentSession(
       id: id,
       agentId: 'engine-safe',
       status: AgentSessionStatus.idle,
@@ -139,6 +158,7 @@ AgentSession _session(String id) => AgentSession(
       name: 'R5 session',
       createdAt: DateTime.fromMillisecondsSinceEpoch(0),
       updatedAt: DateTime.fromMillisecondsSinceEpoch(0),
+      transcriptPage: transcriptPage,
     );
 
 List<AgentSessionMessage> _messagesFor(String sessionId, int start, int end) =>
@@ -158,7 +178,12 @@ List<AgentSessionMessage> _messagesFor(String sessionId, int start, int end) =>
         ),
     ];
 
-Map<String, dynamic> _sessionDetailJson(int messageCount) => {
+Map<String, dynamic> _sessionDetailJson(
+  int messageCount, {
+  String? nextCursor,
+  bool? hasMore,
+}) =>
+    {
       'session': {
         'id': 'session-r5',
         'agentId': 'engine-safe',
@@ -186,8 +211,8 @@ Map<String, dynamic> _sessionDetailJson(int messageCount) => {
           },
       ],
       'transcriptPage': {
-        'nextCursor': messageCount == 50 ? '1' : null,
-        'hasMore': messageCount == 50,
+        'nextCursor': nextCursor ?? (messageCount == 50 ? '1' : null),
+        'hasMore': hasMore ?? messageCount == 50,
       },
     };
 
@@ -254,6 +279,55 @@ void main() {
       expect(ids.toSet(), hasLength(101));
       expect(repository.requestedBefore, ['51']);
       expect(pagingController.hasOlderTranscript('session-r5'), isFalse);
+    },
+  );
+
+  test(
+    'r5-c9a: byte-short initial transcript follows its server cursor',
+    () async {
+      // Regression caught: a short byte-limited suffix hid older history because Flutter inferred paging from count.
+      final repository = _PagingRepository(
+        initialMessages: _messagesFor('session-r5', 51, 51),
+        initialTranscriptPage: (nextCursor: '51', hasMore: true),
+      );
+      final controller = AgentsController(
+        repository,
+        _ReadyAgentServerController(),
+        _FakeLocalNotificationService(),
+        _FakeNotificationsController(),
+      );
+      addTearDown(controller.dispose);
+
+      await controller.load();
+      await controller.selectSession('session-r5');
+      expect(controller.hasOlderTranscript('session-r5'), isTrue);
+
+      await controller.loadOlderTranscript('session-r5');
+
+      expect(
+        controller.chatMessagesFor('session-r5').map((message) => message.id),
+        [for (var id = 1; id <= 51; id++) 'msg-$id'],
+      );
+      expect(controller.hasOlderTranscript('session-r5'), isFalse);
+    },
+  );
+
+  test(
+    'r5-c9b: data source retains byte-short transcript page metadata',
+    () async {
+      // Regression caught: data source discarded transcriptPage before the controller could request older history.
+      final client = MockClient((request) async => http.Response(
+            jsonEncode(
+              _sessionDetailJson(1, nextCursor: '51', hasMore: true),
+            ),
+            200,
+          ));
+      final dataSource = AgentsDataSource(client: client);
+      addTearDown(dataSource.dispose);
+
+      final detail = await dataSource.getSession('session-r5');
+
+      expect(detail.session.transcriptPage, (nextCursor: '51', hasMore: true));
     },
   );
 

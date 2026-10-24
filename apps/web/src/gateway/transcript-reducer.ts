@@ -38,14 +38,26 @@ const placeholder = (messageId: string): RichTranscriptMessage => ({ id: message
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 // ponytail: v1.14.49 IDs sort chronologically; use time.created+id if fork adopts upstream #41001.
 const order = (a: RichTranscriptMessage, b: RichTranscriptMessage) => {
+  // REST rows carry the durable database sequence even when host clocks disagree. A durable row
+  // always sorts before a transient live row: mixing a pairwise seq comparison with the ID
+  // fallback is nontransitive (seq 2 < live < seq 1), so use one total ordering tuple.
+  const aDurable = a.seq !== undefined, bDurable = b.seq !== undefined;
+  if (aDurable !== bDurable) return aDurable ? -1 : 1;
+  if (aDurable && bDurable && a.seq !== b.seq) return a.seq! < b.seq! ? -1 : 1;
   const rank = (value: string) => value.startsWith('local-user-') ? 2 : value.startsWith('msg_') ? 1 : 0;
   // ponytail: numeric REST rows have no engine ID; use createdAt. Ceiling: cross-host clock skew.
   if ((rank(a.id) === 0 || rank(b.id) === 0) && rank(a.id) < 2 && rank(b.id) < 2 && a.createdAt && b.createdAt && a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? -1 : 1;
-  return rank(a.id) - rank(b.id) || (rank(a.id) === 1 ? a.id.localeCompare(b.id) : 0);
+  return rank(a.id) - rank(b.id) || a.id.localeCompare(b.id);
 };
 const insert = (messages: RichTranscriptMessage[], message: RichTranscriptMessage) => {
   const index = messages.findIndex(item => item.id === message.id);
-  if (index >= 0) { const next = messages.slice(); next[index] = message; return next; }
+  if (index >= 0) {
+    // A live replacement has no seq; keep the durable position instead of jumping to the tail.
+    const previous = messages[index];
+    const next = messages.slice();
+    next[index] = message.seq === undefined && previous.seq !== undefined ? { ...message, seq: previous.seq } : message;
+    return next.sort(order);
+  }
   return [...messages, message].sort(order);
 };
 const putBlock = (message: RichTranscriptMessage, block: RichTranscriptBlock): RichTranscriptMessage => {

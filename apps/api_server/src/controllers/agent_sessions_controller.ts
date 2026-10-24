@@ -41,6 +41,7 @@ import { logger } from '../utils/logger';
 import { getCuratorExtractStatus } from '../services/skill_extractor';
 import { getCuratorRefineStatus } from '../services/skill_refiner';
 import { getSyncStatus } from '../services/sync_orchestrator_service';
+import { PAGE_BUDGET_BYTES } from '../services/mobile_transcript_bounds';
 import { AgentSessionMemoryProvenanceRepository } from '../repositories/agent_session_memory_provenance_repository';
 import { getModelProvenance } from '../services/model_provenance_service';
 import {
@@ -185,6 +186,10 @@ function parseBeforeCursor(value: unknown): number | undefined {
     throw AppError.badRequest('before must be a positive message cursor');
   }
   return Number(value);
+}
+
+function serializedResponseBytes(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value), 'utf8');
 }
 
 const repo = new AgentSessionsRepository();
@@ -669,6 +674,26 @@ export class AgentSessionsController {
         const page = messagesRepo.listBySessionStructuredPage(
           session.id,
           limit,
+          undefined,
+          {
+            maxBytes: PAGE_BUDGET_BYTES,
+            emptyPagedResponseBytes: serializedResponseBytes({
+              session,
+              messages: [],
+              transcriptPage: {
+                nextCursor: null,
+                hasMore: true,
+              },
+            }),
+            emptyFinalResponseBytes: serializedResponseBytes({
+              session,
+              messages: [],
+              transcriptPage: {
+                nextCursor: null,
+                hasMore: false,
+              },
+            }),
+          },
         );
         res.json({
           session,
@@ -679,6 +704,9 @@ export class AgentSessionsController {
           },
         });
       } else {
+        // Clients that omit transcriptLimit predate transcriptPage metadata.
+        // Keep their fixed 200-message window intact rather than returning a
+        // byte-short suffix they cannot continue from.
         const page = messagesRepo.listBySessionStructuredPage(session.id, 200);
         res.json({ session, messages: page.messages });
       }
@@ -2727,6 +2755,23 @@ export class AgentSessionsController {
         session.id,
         limit,
         before,
+        {
+          maxBytes: PAGE_BUDGET_BYTES,
+          emptyPagedResponseBytes: serializedResponseBytes({
+            messages: [],
+            pageInfo: {
+              nextCursor: null,
+              hasMore: true,
+            },
+          }),
+          emptyFinalResponseBytes: serializedResponseBytes({
+            messages: [],
+            pageInfo: {
+              nextCursor: null,
+              hasMore: false,
+            },
+          }),
+        },
       );
       res.json({
         messages: page.messages,
