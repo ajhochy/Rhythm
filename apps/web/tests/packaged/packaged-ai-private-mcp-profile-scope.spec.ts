@@ -143,11 +143,11 @@ if (!manifestPath) {
     expect(servers.status).toBe(200);
     expect(servers.body).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'rhythm', status: 'connected',
       tools: expect.arrayContaining(['rhythm_list_tasks', 'rhythm_ping']) })]));
-    expect((servers.body as Json[]).find(item => item.name === 'rhythm')?.tools).toHaveLength(114);
+    expect((servers.body as Json[]).find(item => item.name === 'rhythm')?.tools).toHaveLength(116);
     const engineCatalog = await fetch(`${ENGINE}/mcp/tools`, { signal: AbortSignal.timeout(10_000) });
     expect(engineCatalog.status).toBe(200);
     const toolIds = await engineCatalog.json() as string[];
-    expect(toolIds).toHaveLength(114);
+    expect(toolIds).toHaveLength(116);
     expect(toolIds).toEqual(expect.arrayContaining(['rhythm_rhythm_list_tasks', 'rhythm_rhythm_ping']));
 
     await page.goto('rhythm://app/index.html#/profiles');
@@ -160,7 +160,7 @@ if (!manifestPath) {
     await page.getByTestId('profile-resync').click();
     const catalog = await catalogPending;
     expect(catalog.status()).toBe(200);
-    expect((await catalog.json() as Json[]).find(item => item.name === 'rhythm')?.tools).toHaveLength(114);
+    expect((await catalog.json() as Json[]).find(item => item.name === 'rhythm')?.tools).toHaveLength(116);
     await group(page, 'MCPs');
     await page.getByTestId('profile-mcp-filter').fill('rhythm_list_tasks');
     await expect(page.getByTestId('mcp-rhythm-rhythm_list_tasks')).toBeVisible();
