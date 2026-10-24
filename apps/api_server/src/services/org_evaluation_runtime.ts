@@ -149,7 +149,8 @@ function parseEvaluationLiveBuildIdentity(bytes: Buffer): EvaluationLiveBuildIde
   }
   const entries = parsed.entries.map((entry): EvaluationLiveArtifactEntry => {
     if (!isRecord(entry) || !identityPathSegment(entry.source) || !identityPathSegment(entry.artifact) ||
-        !entry.source.endsWith('.ts') || !(entry.artifact.endsWith('.js') || entry.artifact.endsWith('.json')) ||
+        !(entry.source.endsWith('.ts') && entry.artifact.endsWith('.js') ||
+          entry.source.endsWith('.json') && entry.artifact.endsWith('.json')) ||
         typeof entry.sourceSha256 !== 'string' || !hashPattern.test(entry.sourceSha256) ||
         typeof entry.artifactSha256 !== 'string' || !hashPattern.test(entry.artifactSha256)) {
       throw new Error('Live evaluation build identity entry is malformed');

@@ -85,8 +85,9 @@ while (pending.length) {
 
 const entries = [...closure].map((artifactPath) => {
   const artifact = relative(realpathSync(distRoot), artifactPath);
-  if (!artifact.endsWith('.js')) throw new Error(`Unsupported non-JS closure member ${artifact}`);
-  const source = artifact.replace(/\.js$/, '.ts');
+  // tsc copies (and may reformat) imported JSON, so JSON members map to the same source path.
+  if (!artifact.endsWith('.js') && !artifact.endsWith('.json')) throw new Error(`Unsupported closure member ${artifact}`);
+  const source = artifact.endsWith('.js') ? artifact.replace(/\.js$/, '.ts') : artifact;
   const sourcePath = join(srcRoot, source);
   if (!existsSync(sourcePath)) throw new Error(`No source for compiled ${artifact}`);
   return { source, artifact, sourceSha256: sha256(readFileSync(sourcePath)), artifactSha256: sha256(readFileSync(artifactPath)) };
