@@ -27,6 +27,10 @@ import type { NextFunction, Request, Response } from 'express';
 import { AppError } from '../errors/app_error';
 import { logger } from '../utils/logger';
 import { AgentOrgProposalsRepository } from '../repositories/agent_org_proposals_repository';
+import {
+  MAX_ORG_PROPOSAL_REVISION_NOTE_BYTES,
+  OrgProposalRevisionRepository,
+} from '../repositories/org_proposal_revision_repository';
 import { revertProposal } from '../services/org_proposal_apply';
 import { measureProposal } from '../services/org_proposal_measure';
 import { validateEvidenceBundle } from '../services/proposal_evidence_validator';
@@ -39,12 +43,17 @@ import {
   validateProposalChange,
 } from '../services/org_proposal_apply_service';
 import { finalizePostApplyLifecycleAsync } from '../services/post_apply_lifecycle';
+import { localOperatorUserId } from '../services/local_operator';
 import { CONDITIONAL_TOOL_INSTALL_CONFIRMATION } from '../services/tool_install_safety_policy';
 import {
   createAndVetToolInstallProposalAsync,
   denyToolInstallProposalAsync,
 } from '../services/tool_install_proposal_lifecycle';
-import { assertOrgEvaluationApprovalAsync, projectOrgEvaluationProposalsAsync } from '../services/org_evaluation_approval';
+import {
+  assertExactQualifiedOrgEvaluationProofAsync,
+  assertOrgEvaluationApprovalAsync,
+  projectOrgEvaluationProposalsAsync,
+} from '../services/org_evaluation_approval';
 
 /**
  * IMPORTANT: AgentOrgProposalsRepository's constructor calls getDb() eagerly
@@ -58,6 +67,21 @@ import { assertOrgEvaluationApprovalAsync, projectOrgEvaluationProposalsAsync } 
  */
 function repo(): AgentOrgProposalsRepository {
   return new AgentOrgProposalsRepository();
+}
+
+function revisionNote(body: unknown): string {
+  if (!body || typeof body !== 'object' || Array.isArray(body) ||
+      typeof (body as Record<string, unknown>).note !== 'string') {
+    throw AppError.badRequest('Revision requires a non-blank reviewer note');
+  }
+  const note = (body as Record<string, unknown>).note as string;
+  const trimmed = note.trim();
+  if (!trimmed || Buffer.byteLength(trimmed, 'utf8') > MAX_ORG_PROPOSAL_REVISION_NOTE_BYTES) {
+    throw AppError.badRequest(
+      `Revision reviewer note must be non-blank and at most ${MAX_ORG_PROPOSAL_REVISION_NOTE_BYTES} bytes`,
+    );
+  }
+  return trimmed;
 }
 
 /** Stable audit actor for an operator using the authenticated local-only bypass. */
@@ -195,6 +219,43 @@ export class OrgProposalsController {
       // performs one batch report lookup for the page and removes tool apply
       // JSON before the response reaches any desktop client.
       res.json(await projectOrgEvaluationProposalsAsync(await attachToolSafetyReviewProjectionsAsync(withSummaries)));
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  /** Retire an evaluated proposal and queue one owner-scoped exact-target rerun. */
+  async revise(req: Request, res: Response, next: NextFunction) {
+    try {
+      const actorUserId = req.auth?.user.id ?? localOperatorUserId();
+      const proposals = repo();
+      let proposal = actorUserId === null
+        ? null
+        : await proposals.findByIdForOwnerAsync(req.params.id, actorUserId);
+      const trustedGlobalPrincipal = !!actorUserId && (
+        !req.auth || req.auth.user.role === 'admin' || req.auth.user.role === 'system'
+      );
+      if (!proposal && trustedGlobalPrincipal) {
+        proposal = await proposals.findByIdForOwnerAsync(req.params.id, null);
+      }
+      if (!proposal) throw AppError.notFound('AgentOrgProposal');
+      if (proposal.ownerUserId === null) {
+        throw AppError.conflict('System-global evaluated proposals cannot be revised');
+      }
+      await assertExactQualifiedOrgEvaluationProofAsync(proposal);
+      const result = await new OrgProposalRevisionRepository().requestRevisionAsync({
+        proposalId: req.params.id,
+        ownerUserId: proposal.ownerUserId,
+        reviewerNote: revisionNote(req.body),
+      });
+      if (result.status === 'not-found-or-not-owned') throw AppError.notFound('AgentOrgProposal');
+      if (result.status === 'not-revisable') {
+        throw AppError.conflict(`Proposal ${req.params.id} is not an evaluated proposal awaiting human approval`);
+      }
+      if (result.status === 'not-evaluated') {
+        throw AppError.conflict(`Proposal ${req.params.id} has no exact qualified evaluation to revise`);
+      }
+      res.status(201).json({ proposal: result.proposal, revisionRequest: result.revisionRequest });
     } catch (err) {
       next(err);
     }

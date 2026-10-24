@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +13,7 @@ import { runMigrations } from '../database/migrations';
 import { SessionsRepository } from '../repositories/sessions_repository';
 import { UsersRepository } from '../repositories/users_repository';
 import { AgentOrgProposalsRepository } from '../repositories/agent_org_proposals_repository';
+import { AgentConfigsRepository } from '../repositories/agent_configs_repository';
 import { WorkspaceRepository } from '../repositories/workspace_repository';
 import { AgentResearchRepository } from '../repositories/agent_research_repository';
 import { ProjectsRepository } from '../repositories/projects_repository';
@@ -22,6 +23,8 @@ import {
 } from '../routes/mobile_tools_routes';
 import * as AgentRunner from '../services/agent_runner';
 import { opencodeClient } from '../services/opencode_engine';
+import { captureOrgEvaluationTargetAsync } from '../services/org_evaluation_fixture';
+import { evaluationCanonicalJson, evaluationDigest } from '../services/org_evaluation_integrity';
 import {
   installHumanApprovalTestCredentials,
 } from './helpers/human_approval_test_credentials';
@@ -99,6 +102,47 @@ describe('#1173 mobile tools gateway', () => {
     return { userId: user.id, deviceToken };
   }
 
+  async function createQualifiedGlobalRevisionProposal() {
+    const profile = new AgentConfigsRepository().insert({
+      label: 'Mobile global revision fixture', icon: 'shield', modelProvider: 'anthropic',
+      modelId: 'anthropic/original', allowedSkillsJson: '[]',
+    });
+    const targetRef = `agent_config:${profile.id}`;
+    const snapshot = await captureOrgEvaluationTargetAsync({
+      kind: 'refine-config', targetRef, expectedRevision: String(profile.revision ?? 0), ownerUserId: null,
+    });
+    const originalHash = evaluationDigest(evaluationCanonicalJson(snapshot));
+    const changeJson = JSON.stringify({
+      configPatch: { agentConfigId: profile.id, field: 'model', value: 'anthropic/revised' },
+    });
+    const effectiveConfigJson = JSON.stringify({ final: 'mobile-global-revision' });
+    const finalCandidateHash = createHash('sha256').update(effectiveConfigJson).digest('hex');
+    const proposal = await new AgentOrgProposalsRepository(db).createAsync({
+      kind: 'refine-config', risk: 'high', status: 'proposed',
+      title: 'Qualified system-global mobile revision fixture', targetRef, changeJson,
+      provenanceJson: JSON.stringify({
+        source: 'org-reviewer-evaluated', humanReviewRequired: true,
+        evaluation: { evaluationId: 'mobile-global-revision-job', originalHash, finalCandidateHash },
+      }),
+    });
+    db.prepare(`INSERT INTO org_evaluation_jobs
+      (id,source_audit_run_id,owner_user_id,status,max_tokens,validation_reserve_tokens,
+       original_hash,target_ref,target_revision,input_json,final_candidate_id,qualified_proposal_id,
+       created_at,updated_at)
+      VALUES ('mobile-global-revision-job',NULL,NULL,'qualified',100000,20000,?,?,?,?,?,?,?,?)`).run(
+      originalHash, targetRef, String(profile.revision ?? 0),
+      JSON.stringify({ snapshot, problem: { change: JSON.parse(changeJson), evidence: [] } }),
+      'mobile-global-revision-final', proposal.id, '2026-10-23T00:00:00.000Z', '2026-10-23T00:00:00.000Z',
+    );
+    db.prepare(`INSERT INTO org_evaluation_candidates
+      (id,job_id,role,ordinal,kind,target_ref,config_hash,effective_config_json,
+       change_json,parent_candidate_ids_json,created_at)
+      VALUES ('mobile-global-revision-final','mobile-global-revision-job','final',0,'refine-config',?,?,?,?, '[]',?)`).run(
+      targetRef, finalCandidateHash, effectiveConfigJson, changeJson, '2026-10-23T00:00:00.000Z',
+    );
+    return proposal;
+  }
+
   it('accepts only the explicit mobile operation matrix', () => {
     expect(isMobileToolOperationAllowed('agent-memory', 'GET', '/')).toBe(true);
     expect(isMobileToolOperationAllowed('agent-memory', 'POST', '/sync')).toBe(false);
@@ -112,6 +156,7 @@ describe('#1173 mobile tools gateway', () => {
     expect(isMobileToolOperationAllowed('agent-webhooks', 'POST', '/hook/receive')).toBe(false);
     expect(isMobileToolOperationAllowed('agent-configs', 'POST', '/export')).toBe(false);
     expect(isMobileToolOperationAllowed('agent-configs', 'POST', '/profile/security-lock')).toBe(false);
+    expect(isMobileToolOperationAllowed('agent-org-proposals', 'POST', '/p/revise')).toBe(true);
     expect(isMobileToolOperationAllowed('agent-org-proposals', 'POST', '/p/revert')).toBe(false);
     expect(isMobileToolOperationAllowed('agents/run-quality', 'POST', '/tool-events')).toBe(false);
     expect(isMobileToolOperationAllowed('opencode/skills', 'DELETE', '/external')).toBe(true);
@@ -760,6 +805,66 @@ describe('#1173 mobile tools gateway', () => {
       status: 'rejected',
       decidedByUserId: admin.userId,
     });
+  });
+
+  it('admits an owner-matched revise request through the paired mobile proxy', async () => {
+    // Bug this catches: the mobile allowlist rejected POST revise before the canonical proposal route could return its conflict.
+    const admin = await pair(`revise-admin-${randomUUID()}@example.com`);
+    new WorkspaceRepository().create({
+      name: 'Mobile revise administrators',
+      createdBy: admin.userId,
+    });
+    const proposal = await new AgentOrgProposalsRepository().createAsync({
+      kind: 'refine-config',
+      risk: 'high',
+      title: 'Unevaluated mobile revision fixture',
+      targetRef: 'agent_config:mobile-revision-fixture',
+      ownerUserId: admin.userId,
+      dedupKey: `mobile-revise:${randomUUID()}`,
+    });
+
+    const response = await fetch(
+      `${baseUrl}/mobile-gateway/tools/agent-org-proposals/${proposal.id}/revise`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Device ${admin.deviceToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ note: 'Re-evaluate the qualified candidate.' }),
+      },
+    );
+
+    expect(response.status).toBe(409);
+    expect((await new AgentOrgProposalsRepository().findByIdAsync(proposal.id))?.status).toBe('proposed');
+  });
+
+  it('refuses revision of a qualified system-global proposal even for a paired workspace administrator', async () => {
+    // Policy 2026-10-23 (decisions/2026-10-23-org-evaluation-review-policies.md): unowned proposals are not
+    // revisable. Bug this catches: a global revision row that no owner-scoped reviewer can ever claim.
+    const admin = await pair(`global-revise-admin-${randomUUID()}@example.com`);
+    new WorkspaceRepository().create({
+      name: 'Mobile global revision administrators',
+      createdBy: admin.userId,
+    });
+    const proposal = await createQualifiedGlobalRevisionProposal();
+
+    const response = await fetch(
+      `${baseUrl}/mobile-gateway/tools/agent-org-proposals/${proposal.id}/revise`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Device ${admin.deviceToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ note: 'Re-evaluate this system-global candidate as a global proposal.' }),
+      },
+    );
+
+    expect(response.status).toBe(409);
+    expect(db.prepare(`SELECT COUNT(*) AS n FROM org_proposal_revision_requests WHERE proposal_id=?`)
+      .get(proposal.id)).toEqual({ n: 0 });
+    expect(db.prepare(`SELECT status FROM agent_org_proposals WHERE id=?`).get(proposal.id)).toEqual({ status: 'proposed' });
   });
 
   it('never exposes run-quality backend errors to a paired device', async () => {

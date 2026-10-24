@@ -54,3 +54,27 @@ test('evaluated queue rows fail closed when provenance or evaluation response is
   await expect(gateway.getEvaluationSettings()).rejects.toBeInstanceOf(OrgProposalsGatewayError);
   await expect(gateway.listEvaluations()).rejects.toBeInstanceOf(OrgProposalsGatewayError);
 });
+
+test('revision gateway posts the reviewer note and projects the old evaluated proposal as non-approvable', async () => {
+  // Regression caught: the Review Queue had no honest revision action, so an evaluated proposal stayed approvable instead of entering revision-requested.
+  const requests: Array<{ url: string; method: string; authorization: string | null; body: unknown }> = [];
+  const proposal = { id: 'proposal/revise', title: 'Repair review instructions', kind: 'refine-skill', risk: 'low',
+    status: 'revision-requested', outcomeStatus: 'unmeasured', rationale: 'Candidate passed held-out checks.',
+    source: 'org-reviewer-evaluated', preReviewEvaluation: { evaluationId: 'evaluation-1',
+      originalHash: 'a'.repeat(64), finalCandidateHash: 'b'.repeat(64), status: 'qualified' } };
+  const gateway = createLiveOrgProposalsGateway(base, 'synthetic-bearer', async (url, init) => {
+    requests.push({ url: String(url), method: init?.method ?? 'GET',
+      authorization: new Headers(init?.headers).get('authorization'),
+      body: init?.body ? JSON.parse(String(init.body)) : null });
+    return json({ proposal, revisionRequest: { id: 'revision-1', proposalId: proposal.id,
+      evaluationId: 'evaluation-1', targetRef: 'agent_config:reviewer', reviewerNote: 'Check the evidence gap.', dispatchState: 'pending' } });
+  });
+
+  await expect(gateway.revise(proposal.id, 'Check the evidence gap.')).resolves.toMatchObject({
+    id: proposal.id, status: 'revision-requested',
+  });
+  expect(requests).toEqual([{
+    url: `${base}/agent-org-proposals/proposal%2Frevise/revise`, method: 'POST',
+    authorization: 'Bearer synthetic-bearer', body: { note: 'Check the evidence gap.' },
+  }]);
+});

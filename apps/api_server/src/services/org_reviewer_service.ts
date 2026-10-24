@@ -47,7 +47,7 @@ const SUPPORTED_KINDS = new Set([
   'refine-task',
 ]);
 const ALL_PROPOSAL_STATUSES = [
-  'proposed', 'sandbox-running', 'sandbox-vetted', 'pending', 'approved',
+  'proposed', 'revision-requested', 'sandbox-running', 'sandbox-vetted', 'pending', 'approved',
   'rejected', 'applied', 'measuring', 'active', 'reverted', 'failed',
   'reconciliation-required',
 ];

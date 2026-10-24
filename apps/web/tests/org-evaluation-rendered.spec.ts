@@ -9,9 +9,12 @@ const finalHash = hash('b');
 const evaluated = {
   id: 'rendered-proposal', title: 'Repair review instructions', kind: 'refine-skill', risk: 'low',
   status: 'proposed', outcomeStatus: 'unmeasured', rationale: 'Candidate passed held-out checks.',
-  createdAt: null, updatedAt: null, changeJson: '{}', experimentSummary: null, source: 'org-reviewer-evaluated',
+  createdAt: null, updatedAt: null, changeJson: '{}', experimentSummary: null, source: 'org-reviewer-evaluated', ownerUserId: 1,
+  ownerUserId: 1,
   preReviewEvaluation: { evaluationId: 'rendered-qualified', originalHash, finalCandidateHash: finalHash, status: 'qualified' },
 };
+const systemGlobalEvaluated = { ...evaluated, id: 'rendered-system-global', ownerUserId: null };
+const revisionRequested = { ...evaluated, status: 'revision-requested' };
 const job = (id: string, status: string, failureReason: string | null = null,
   budgetRootId: string | null = 'cycle-root', targetRef = 'agent_config:review-agent-org-health') => ({
   id, budgetRootId, sourceAuditRunId: null, ownerUserId: 1, status, maxTokens: 100_000,
@@ -47,11 +50,13 @@ async function fulfill(route: Route, body: unknown, status = 200) {
   await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 }
 
-async function install(page: Page, options: { jobs?: ReturnType<typeof job>[]; proposals?: unknown[] } = {}) {
+async function install(page: Page, options: { jobs?: ReturnType<typeof job>[]; proposals?: unknown[]; reviseGate?: Promise<void> } = {}) {
   let settings = { tokenLimit: 100_000, candidateCount: 2, lookbackDays: 7 };
   const patches: unknown[] = [];
   const approvals: unknown[] = [];
+  const revisionRequests: unknown[] = [];
   const jobs = options.jobs ?? [];
+  let proposals = options.proposals ?? [];
   await page.route('http://127.0.0.1:4097/**', route => fulfill(route, { healthy: true }));
   const handler = async (route: Route) => {
     const { pathname } = new URL(route.request().url());
@@ -70,7 +75,15 @@ async function install(page: Page, options: { jobs?: ReturnType<typeof job>[]; p
       return fulfill(route, { job: selected, candidates: scan ? [] : candidates,
         results: scan ? [] : results, budget });
     }
-    if (pathname === '/agent-org-proposals' && method === 'GET') return fulfill(route, options.proposals ?? []);
+    if (pathname === `/agent-org-proposals/${evaluated.id}/revise` && method === 'POST') {
+      revisionRequests.push(route.request().postDataJSON());
+      if (options.reviseGate) await options.reviseGate;
+      proposals = [revisionRequested];
+      return fulfill(route, { proposal: revisionRequested, revisionRequest: { id: 'rendered-revision', proposalId: evaluated.id,
+        evaluationId: evaluated.preReviewEvaluation.evaluationId, targetRef: 'agent_config:review-agent-org-health',
+        targetRevision: '7', reviewerNote: 'Re-test the missing evidence boundary.', dispatchState: 'pending' } });
+    }
+    if (pathname === '/agent-org-proposals' && method === 'GET') return fulfill(route, proposals);
     if (pathname === `/agent-org-proposals/${evaluated.id}/approve` && method === 'POST') {
       approvals.push(route.request().postDataJSON());
       return fulfill(route, { ...evaluated, status: 'applied' });
@@ -80,7 +93,7 @@ async function install(page: Page, options: { jobs?: ReturnType<typeof job>[]; p
   };
   await page.route(`${apiBase}/**`, handler);
   await page.route('https://api.vcrcapps.com/**', handler);
-  return { patches, approvals, getSettings: () => settings };
+  return { patches, approvals, revisionRequests, getSettings: () => settings };
 }
 
 test('live Review Queue configures a whole-run cap and candidate count, then reloads saved values', async ({ page }) => {
@@ -144,6 +157,60 @@ test('evaluated proposal with incomplete version proof cannot be approved', asyn
   const card = page.getByTestId('proposal-rendered-malformed-details');
   await expect(card).toContainText('Approval unavailable: evaluated version proof is incomplete.');
   await expect(page.getByTestId('proposal-approve-rendered-malformed')).toBeDisabled();
+});
+
+test('system-global evaluated proposal does not offer Revise', async ({ page }) => {
+  // Bug this catches: a NULL-owned proposal showed Revise even though the server rejects global revision requests.
+  await install(page, { proposals: [systemGlobalEvaluated] });
+  await page.goto('/#/tools/review');
+  await expect(page.getByTestId(`proposal-revise-${systemGlobalEvaluated.id}`)).toHaveCount(0);
+});
+
+test('evaluated Review Queue proposal requires a note, then visibly becomes revision-requested and loses approval', async ({ page }) => {
+  // Regression caught: an evaluated proposal could only be approved or rejected; a reviewer could not request a bounded, auditable revision.
+  const server = await install(page, { proposals: [evaluated] });
+  await page.goto('/#/tools/review');
+  await page.getByTestId(`proposal-revise-${evaluated.id}`).click();
+  const dialog = page.getByTestId('proposal-revise-dialog');
+  const note = dialog.getByLabel('Revision note');
+  await expect(note).toHaveAttribute('maxlength', '4000');
+  await expect(page.getByTestId('proposal-revise-confirm')).toBeDisabled();
+  await note.fill('🙂'.repeat(2_000));
+  await expect(dialog).toContainText('Revision notes may use up to 4,000 UTF-8 bytes.');
+  await expect(page.getByTestId('proposal-revise-confirm')).toBeDisabled();
+  await note.fill('Re-test the missing evidence boundary.');
+  await page.getByTestId('proposal-revise-confirm').click();
+  await expect.poll(() => server.revisionRequests).toEqual([{ note: 'Re-test the missing evidence boundary.' }]);
+  await expect(page.getByTestId('review-filter')).toHaveValue('revision-requested');
+  const card = page.getByTestId(`proposal-${evaluated.id}-details`);
+  await expect(card).toContainText('Deployment: revision-requested');
+  await expect(card).toContainText('Revision requested. This evaluated proposal can no longer be approved or applied.');
+  await expect(card.getByRole('button', { name: 'Approve' })).toHaveCount(0);
+});
+
+test('a system-global evaluated proposal offers no Revise action', async ({ page }) => {
+  // Regression caught: Revise was offered on unowned proposals that the server always refuses with 409.
+  await install(page, { proposals: [{ ...evaluated, ownerUserId: null }] });
+  await page.goto('/#/tools/review');
+  await expect(page.getByTestId(`proposal-${evaluated.id}-details`)).toBeVisible();
+  await expect(page.getByTestId(`proposal-revise-${evaluated.id}`)).toHaveCount(0);
+});
+
+test('a second Request revision click while the first is pending sends nothing', async ({ page }) => {
+  // Regression caught: the submit control stayed enabled, so a double click sent two revise requests.
+  let release!: () => void;
+  const server = await install(page, { proposals: [evaluated], reviseGate: new Promise<void>(resolve => { release = resolve; }) });
+  await page.goto('/#/tools/review');
+  await page.getByTestId(`proposal-revise-${evaluated.id}`).click();
+  await page.getByTestId('proposal-revise-dialog').getByLabel('Revision note').fill('Re-test the missing evidence boundary.');
+  const confirm = page.getByTestId('proposal-revise-confirm');
+  await confirm.click();
+  await expect(confirm).toBeDisabled();
+  // A synchronous second submit (Enter / programmatic) must also be ignored by the in-flight guard.
+  await page.getByTestId('proposal-revise-dialog').locator('form').evaluate((form: HTMLFormElement) => form.requestSubmit());
+  release();
+  await expect(page.getByTestId('review-filter')).toHaveValue('revision-requested');
+  expect(server.revisionRequests).toHaveLength(1);
 });
 
 test('closed cycle reports child outcomes without claiming the whole cycle qualified', async ({ page }) => {

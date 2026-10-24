@@ -129,6 +129,7 @@ const MOBILE_TOOL_OPERATIONS: Record<
     { method: 'GET', path: ROOT },
     { method: 'POST', path: ID_ACTION('approve') },
     { method: 'POST', path: ID_ACTION('reject') },
+    { method: 'POST', path: ID_ACTION('revise') },
   ],
   'agents/run-quality': [
     { method: 'GET', path: ROOT },

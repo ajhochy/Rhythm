@@ -299,4 +299,89 @@ liveDescribe('Postgres bootstrap live contract', () => {
     },
     60_000,
   );
+
+  // Bug this catches: a legacy system-global revision row resumed dispatch after global revisions were closed.
+  it(
+    'upgrades a legacy dispatched system-global request idempotently without leasing it',
+    async () => {
+      await withFreshSchema('all', async ({ pool, runBootstrap, schema }) => {
+        await runBootstrap();
+        await pool.query(`INSERT INTO agent_org_proposals
+          (id, kind, risk, status, title, target_ref)
+          VALUES ('legacy-revision-proposal', 'refine-config', 'high', 'revision-requested',
+            'Legacy revision proposal', 'agent_config:legacy-revision-target')`);
+        await pool.query(`INSERT INTO org_evaluation_jobs
+          (id, owner_user_id, status, max_tokens, validation_reserve_tokens,
+           original_hash, target_ref, target_revision, input_json, created_at, updated_at)
+          VALUES ('legacy-revision-evaluation', NULL, 'qualified', 1000, 100,
+            repeat('a', 64), 'agent_config:legacy-revision-target', '0', '{}',
+            '2026-10-23T00:00:00.000Z', '2026-10-23T00:00:00.000Z')`);
+        await pool.query('DROP TABLE org_proposal_revision_requests');
+        await pool.query(`CREATE TABLE org_proposal_revision_requests (
+          id TEXT PRIMARY KEY,
+          proposal_id TEXT NOT NULL UNIQUE REFERENCES agent_org_proposals(id),
+          evaluation_id TEXT NOT NULL REFERENCES org_evaluation_jobs(id),
+          owner_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          target_ref TEXT NOT NULL,
+          reviewer_note TEXT NOT NULL,
+          dispatch_state TEXT NOT NULL DEFAULT 'pending'
+            CHECK (dispatch_state IN ('pending', 'dispatched')),
+          dispatched_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )`);
+        await pool.query(`INSERT INTO org_proposal_revision_requests
+          (id, proposal_id, evaluation_id, owner_user_id, target_ref, reviewer_note,
+           dispatch_state, dispatched_at, created_at, updated_at)
+          VALUES ('legacy-revision-request', 'legacy-revision-proposal',
+            'legacy-revision-evaluation', NULL, 'agent_config:legacy-revision-target',
+            'Retry this stranded review.', 'dispatched', '2026-10-23T00:00:00.000Z',
+            '2026-10-23T00:00:00.000Z', '2026-10-23T00:00:00.000Z')`);
+
+        await runBootstrap();
+        await runBootstrap();
+
+        expect((await pool.query(`SELECT dispatch_state, lease_token, lease_expires_at,
+          cycle_id, replacement_proposal_id, completed_at, dispatched_at
+          FROM org_proposal_revision_requests WHERE id='legacy-revision-request'`)).rows)
+          .toEqual([{
+            dispatch_state: 'pending', lease_token: null, lease_expires_at: null,
+            cycle_id: null, replacement_proposal_id: null, completed_at: null, dispatched_at: null,
+          }]);
+        const columns = await pool.query<{ column_name: string }>(`SELECT column_name
+          FROM information_schema.columns
+          WHERE table_schema=$1 AND table_name='org_proposal_revision_requests'
+            AND column_name = ANY($2::text[])
+          ORDER BY column_name`, [schema, [
+          'lease_token', 'lease_expires_at', 'cycle_id', 'replacement_proposal_id', 'completed_at',
+        ]]);
+        expect(columns.rows.map(({ column_name }) => column_name)).toEqual([
+          'completed_at', 'cycle_id', 'lease_expires_at', 'lease_token', 'replacement_proposal_id',
+        ]);
+        expect((await pool.query(`SELECT indexname FROM pg_indexes
+          WHERE schemaname=$1 AND tablename='org_proposal_revision_requests'
+            AND indexname='idx_org_proposal_revision_requests_pending'`, [schema])).rows)
+          .toEqual([{ indexname: 'idx_org_proposal_revision_requests_pending' }]);
+
+        vi.stubEnv('DB_CLIENT', 'postgres');
+        vi.resetModules();
+        vi.doMock('../database/db', () => ({ getPostgresPool: () => pool }));
+        try {
+          const { OrgProposalRevisionRepository } = await import('../repositories/org_proposal_revision_repository');
+          const revisions = new OrgProposalRevisionRepository();
+          expect(await revisions.listPendingAsync(null)).toEqual([]);
+          expect(await revisions.claimPendingAsync(null)).toBeNull();
+          expect((await pool.query(`SELECT dispatch_state, lease_token, lease_expires_at
+            FROM org_proposal_revision_requests WHERE id='legacy-revision-request'`)).rows).toEqual([{
+            dispatch_state: 'pending', lease_token: null, lease_expires_at: null,
+          }]);
+          expect((await pool.query(`SELECT COUNT(*)::int AS count FROM agent_org_proposals
+            WHERE id LIKE 'legacy-%-replacement'`)).rows).toEqual([{ count: 0 }]);
+        } finally {
+          vi.doUnmock('../database/db');
+        }
+      });
+    },
+    60_000,
+  );
 });

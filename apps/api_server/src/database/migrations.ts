@@ -4952,4 +4952,111 @@ If someone asks for creative work that needs a local capability:
   installCoordinatorConversationSchema(db);
   installCodingResultSchema(db);
   db.exec(SQLITE_ORG_EVALUATION_SCHEMA);
+
+  // A process could have been interrupted by the wave-one nontransactional
+  // rebuild after it renamed the old table but before it restored the name.
+  // Recover that exact legacy copy before CREATE IF NOT EXISTS can hide it
+  // behind a new empty canonical table. Refuse an ambiguous nonempty table
+  // rather than silently choosing which durable requests to discard.
+  const strandedRevisionRecovery = db.prepare(
+    `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'org_proposal_revision_requests_recovery'`,
+  ).get() as { sql: string } | undefined;
+  if (strandedRevisionRecovery) {
+    if (!strandedRevisionRecovery.sql.includes("'dispatched'")) {
+      throw new Error('Cannot safely recover an unknown revision-request recovery table');
+    }
+    const restoreStrandedRevisionRecovery = db.transaction(() => {
+      const recoveryRowCount = db.prepare(
+        `SELECT COUNT(*) AS count FROM org_proposal_revision_requests_recovery`,
+      ).get() as { count: number };
+      const strandedCanonical = db.prepare(
+        `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'org_proposal_revision_requests'`,
+      ).get() as { sql: string } | undefined;
+      if (recoveryRowCount.count === 0) {
+        db.exec(`DROP TABLE org_proposal_revision_requests_recovery;`);
+        return;
+      }
+      if (strandedCanonical) {
+        const rowCount = db.prepare(
+          `SELECT COUNT(*) AS count FROM org_proposal_revision_requests`,
+        ).get() as { count: number };
+        if (rowCount.count !== 0) {
+          throw new Error('Cannot safely recover revision requests beside a nonempty canonical table');
+        }
+        db.exec(`DROP TABLE org_proposal_revision_requests;`);
+      }
+      db.exec(`ALTER TABLE org_proposal_revision_requests_recovery RENAME TO org_proposal_revision_requests;`);
+    });
+    restoreStrandedRevisionRecovery.immediate();
+  }
+
+  // RW6 — one durable, owner-scoped re-evaluation handoff per evaluated
+  // proposal. A request is reclaimable while leased and becomes terminal only
+  // once it names a persisted qualified cycle and replacement proposal.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS org_proposal_revision_requests (
+      id TEXT PRIMARY KEY,
+      proposal_id TEXT NOT NULL UNIQUE REFERENCES agent_org_proposals(id),
+      evaluation_id TEXT NOT NULL REFERENCES org_evaluation_jobs(id),
+      owner_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      target_ref TEXT NOT NULL,
+      reviewer_note TEXT NOT NULL,
+      dispatch_state TEXT NOT NULL DEFAULT 'pending'
+        CHECK (dispatch_state IN ('pending', 'leased', 'completed')),
+      lease_token TEXT,
+      lease_expires_at TEXT,
+      cycle_id TEXT REFERENCES org_evaluation_jobs(id),
+      replacement_proposal_id TEXT REFERENCES agent_org_proposals(id),
+      completed_at TEXT,
+      dispatched_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    );
+  `);
+  // The table was introduced in this in-flight feature with a terminal
+  // `dispatched` state. SQLite cannot widen a CHECK constraint in place, so
+  // preserve every row while converting that stranded state back to pending.
+  // Keep the whole rebuild in one writer transaction: a process interruption
+  // must never leave the canonical table dropped beside an orphaned copy.
+  const revisionRequestSchema = db.prepare(
+    `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'org_proposal_revision_requests'`,
+  ).get() as { sql: string } | undefined;
+  if (revisionRequestSchema?.sql.includes("'dispatched'")) {
+    const rebuildRevisionRequests = db.transaction(() => {
+      db.exec(`
+      CREATE TABLE org_proposal_revision_requests_recovery (
+        id TEXT PRIMARY KEY,
+        proposal_id TEXT NOT NULL UNIQUE REFERENCES agent_org_proposals(id),
+        evaluation_id TEXT NOT NULL REFERENCES org_evaluation_jobs(id),
+        owner_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        target_ref TEXT NOT NULL,
+        reviewer_note TEXT NOT NULL,
+        dispatch_state TEXT NOT NULL DEFAULT 'pending'
+          CHECK (dispatch_state IN ('pending', 'leased', 'completed')),
+        lease_token TEXT,
+        lease_expires_at TEXT,
+        cycle_id TEXT REFERENCES org_evaluation_jobs(id),
+        replacement_proposal_id TEXT REFERENCES agent_org_proposals(id),
+        completed_at TEXT,
+        dispatched_at TEXT,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+      );
+      `);
+      db.exec(`
+      INSERT INTO org_proposal_revision_requests_recovery
+        (id, proposal_id, evaluation_id, owner_user_id, target_ref, reviewer_note,
+         dispatch_state, lease_token, lease_expires_at, cycle_id, replacement_proposal_id,
+         completed_at, dispatched_at, created_at, updated_at)
+      SELECT id, proposal_id, evaluation_id, owner_user_id, target_ref, reviewer_note,
+        'pending', NULL, NULL, NULL, NULL, NULL, NULL, created_at, updated_at
+      FROM org_proposal_revision_requests;
+      `);
+      db.exec(`DROP TABLE org_proposal_revision_requests;`);
+      db.exec(`ALTER TABLE org_proposal_revision_requests_recovery RENAME TO org_proposal_revision_requests;`);
+    });
+    rebuildRevisionRequests.immediate();
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_org_proposal_revision_requests_pending
+    ON org_proposal_revision_requests(owner_user_id, dispatch_state, lease_expires_at, created_at, id)`);
 }

@@ -1448,8 +1448,9 @@ type Proposal = { id: string; title: string; kind: string; risk: string; rationa
 // post-m1-phase-5 c2b: the pending human-approval boundary (apps/api_server/src/controllers/agent_approvals_controller.ts:118-186)
 // is a single shared list — Review Queue must read it live, the same GET /agent-approvals the
 // originating transcript reads, never the seeded org-optimizer proposal fixtures below.
-const reviewStatuses = ['proposed', 'sandbox-running', 'sandbox-vetted', 'pending', 'approved', 'rejected', 'applied', 'measuring', 'active', 'reverted', 'failed'];
+const reviewStatuses = ['proposed', 'sandbox-running', 'sandbox-vetted', 'pending', 'revision-requested', 'approved', 'rejected', 'applied', 'measuring', 'active', 'reverted', 'failed'];
 const appliedStatuses = new Set(['applied', 'measuring', 'active', 'reverted']);
+const revisionNoteMaxBytes = 4_000;
 
 function ToolSafetyDetails({ proposal }: { proposal: OrgProposal }) {
   const safety = proposal.toolSafety;
@@ -1464,16 +1465,43 @@ function LiveReviewTool() {
   const [loading, setLoading] = useState(true); const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<{ proposal: OrgProposal; action: 'approve' | 'conditional' | 'reject' | 'revert' } | null>(null);
+  const [revision, setRevision] = useState<OrgProposal | null>(null);
+  const [revisionNote, setRevisionNote] = useState('');
+  // A ref, not state: two clicks in one frame must not both pass the guard.
+  const revisionInFlight = useRef(false);
+  const [revisionPending, setRevisionPending] = useState(false);
   const [trace, setTrace] = useState<Trace>({ method: 'GET', route: '/agent-org-proposals?status=proposed', detail: 'Loading organization proposals' });
   const effectiveId = selectedId ?? items[0]?.id ?? null;
   const selected = items.find((proposal) => proposal.id === effectiveId) ?? null;
+  const revisionNoteTooLong = new TextEncoder().encode(revisionNote.trim()).byteLength > revisionNoteMaxBytes;
   useEffect(() => { if (selectedId === null && items[0]) setSelectedId(items[0].id); }, [selectedId, items, setSelectedId]);
   const load = async (nextStatus = status, clearError = true) => { setLoading(true); if (clearError) setError(null); try { const next = await gateway.domains.orgProposals!.list(nextStatus); setItems(next); setTrace({ method: 'GET', route: `/agent-org-proposals?status=${encodeURIComponent(nextStatus)}`, detail: `${next.length} proposals loaded` }); } catch (err) { setError(err instanceof Error ? err.message : 'Proposal list failed'); } finally { setLoading(false); } };
   useEffect(() => { void load(); }, [status]); // eslint-disable-line react-hooks/exhaustive-deps
   const approveable = (proposal: OrgProposal) => proposal.kind === 'tool-install' ? proposal.status === 'sandbox-vetted' : proposal.status === 'proposed' || proposal.status === 'failed';
   const rejectable = (proposal: OrgProposal) => proposal.kind === 'tool-install' ? proposal.status === 'sandbox-vetted' || proposal.status === 'pending' : proposal.status === 'proposed';
   const canApprove = (proposal: OrgProposal) => !proposal.evaluationProofInvalid && (proposal.source !== 'org-reviewer-evaluated' || proposal.preReviewEvaluation?.status === 'qualified') && (proposal.kind !== 'tool-install' || proposal.toolSafety?.state === 'ready' && ['safe', 'conditional'].includes(proposal.toolSafety.verdict));
+  // System-global (unowned) evaluated proposals cannot be revised; the server refuses them too.
+  const revisable = (proposal: OrgProposal) => typeof proposal.ownerUserId === 'number' && proposal.status === 'proposed' && proposal.source === 'org-reviewer-evaluated' && proposal.preReviewEvaluation?.status === 'qualified' && !proposal.evaluationProofInvalid;
   const mutate = async () => { if (!confirmation) return; const { proposal, action } = confirmation; setConfirmation(null); setActionError(null); let failed = false; try { if (action === 'approve' || action === 'conditional') { const proof = proposal.preReviewEvaluation; await gateway.domains.orgProposals!.approve(proposal.id, action === 'conditional', proof ? { expectedEvaluationId: proof.evaluationId, finalCandidateHash: proof.finalCandidateHash, originalHash: proof.originalHash } : undefined); } if (action === 'reject') await gateway.domains.orgProposals!.reject(proposal.id); if (action === 'revert') await gateway.domains.orgProposals!.revert(proposal.id); } catch (err) { failed = true; setActionError(err instanceof Error ? err.message : 'Proposal update failed'); } await load(status, !failed); };
+  const requestRevision = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!revision) return;
+    const note = revisionNote.trim();
+    if (!note || revisionNoteTooLong || revisionInFlight.current) return;
+    revisionInFlight.current = true;
+    setRevisionPending(true);
+    setActionError(null);
+    try {
+      const updated = await gateway.domains.orgProposals!.revise(revision.id, note);
+      setItems([updated]);
+      setSelectedId(updated.id);
+      setStatus('revision-requested');
+      setTrace({ method: 'POST', route: `/agent-org-proposals/${encodeURIComponent(updated.id)}/revise`, detail: 'Revision requested; the old proposal is no longer approvable' });
+      setRevision(null);
+      setRevisionNote('');
+    } catch (err) { setActionError(err instanceof Error ? err.message : 'Revision request failed'); }
+    finally { revisionInFlight.current = false; setRevisionPending(false); }
+  };
   const title = confirmation?.action === 'conditional' ? 'Approve conditional tool install?' : confirmation?.action === 'approve' ? 'Approve proposal?' : confirmation?.action === 'reject' ? 'Reject proposal?' : 'Revert applied change?';
   const description = confirmation?.action === 'conditional' ? 'This tool install is conditional. Confirm that you explicitly approve the closed safety review above.' : 'The server remains authoritative. The queue will refresh after this decision.';
   return <ToolFrame slug="review" title="Review Queue" description="Review organization proposals and their applied-change history." trace={trace}>
@@ -1488,9 +1516,10 @@ function LiveReviewTool() {
       toolbar={<><label>Status<select value={status} onChange={(event) => setStatus(event.target.value)} data-testid="review-filter">{reviewStatuses.map((item) => <option key={item} value={item}>{item}</option>)}</select></label><button className="secondary-button compact" type="button" onClick={() => void load()} data-testid="review-refresh"><Icon name="refresh" size={14} />Refresh</button></>}
       listFooter={<>{actionError && <p className="tool-notice error" role="alert" data-testid="review-action-error">{actionError}</p>}{appliedStatuses.has(status) && <p className="tool-notice"><strong>Applied Changes</strong> · deployment history remains separate from measured outcome.</p>}</>}
       emptyState={<EmptyState title="Nothing waiting for review">Choose a proposal status to inspect its review or applied-change history.</EmptyState>}
-          inspector={(item) => item && selected ? <article className="proposal-card" data-testid={`proposal-${selected.id}-details`}><header><span className="kind-badge">{selected.kind}</span><span className={`risk-badge ${selected.risk}`}>{selected.risk} risk</span></header><p>{selected.rationale ?? 'No rationale provided.'}</p><dl className="proposal-statuses"><div><dt>Deployment</dt><dd>{`Deployment: ${selected.status}`}</dd></div><div><dt>Outcome</dt><dd>{`Outcome: ${selected.outcomeStatus}`}</dd></div><div><dt>Created</dt><dd>{selected.createdAt ? <Timestamp value={selected.createdAt} /> : 'Unknown'}</dd></div><div><dt>Updated</dt><dd>{selected.updatedAt ? <Timestamp value={selected.updatedAt} /> : 'Unknown'}</dd></div></dl>{selected.preReviewEvaluation && <p className="tool-notice">Qualified evaluation {selected.preReviewEvaluation.evaluationId} · final version {selected.preReviewEvaluation.finalCandidateHash}</p>}{selected.evaluationProofInvalid && <p className="tool-notice error" role="alert">Approval unavailable: evaluated version proof is incomplete.</p>}{selected.experimentSummary && <div className="tool-notice experiment-summary"><strong>{selected.experimentSummary.collectingProgress === 'no_experiment' ? 'No experiment' : selected.experimentSummary.collectingProgress[0].toUpperCase() + selected.experimentSummary.collectingProgress.slice(1)} · {selected.experimentSummary.eligibleCount} eligible · {selected.experimentSummary.missingCount} missing</strong><span>Integrity: {selected.experimentSummary.treatmentIntegrity} · Guardrails: {selected.experimentSummary.guardrailStatus}</span>{selected.experimentSummary.terminalReason && <span>Decision: {selected.experimentSummary.terminalReason}</span>}{selected.experimentSummary.staleBeforeApplyConflict && <span role="alert">Candidate is stale before apply.</span>}</div>}{selected.kind === 'tool-install' && <ToolSafetyDetails proposal={selected} />}<footer>{rejectable(selected) && <button className="secondary-button" type="button" onClick={() => setConfirmation({ proposal: selected, action: 'reject' })} data-testid={`proposal-reject-${selected.id}`}>Reject</button>}{approveable(selected) && <button className="primary-button" type="button" disabled={!canApprove(selected)} title={!canApprove(selected) ? selected.evaluationProofInvalid ? 'Evaluated version proof is incomplete.' : 'A safe or conditionally safe closed tool-safety projection is required.' : undefined} onClick={() => setConfirmation({ proposal: selected, action: selected.kind === 'tool-install' && selected.toolSafety?.verdict === 'conditional' ? 'conditional' : 'approve' })} data-testid={`proposal-approve-${selected.id}`}>Approve</button>}{selected.status === 'active' && <button className="danger-button" type="button" onClick={() => setConfirmation({ proposal: selected, action: 'revert' })} data-testid={`proposal-revert-${selected.id}`}>Revert</button>}</footer></article> : <p>Select a proposal to inspect its evidence and available review actions.</p>}
+      inspector={(item) => item && selected ? <article className="proposal-card" data-testid={`proposal-${selected.id}-details`}><header><span className="kind-badge">{selected.kind}</span><span className={`risk-badge ${selected.risk}`}>{selected.risk} risk</span></header><p>{selected.rationale ?? 'No rationale provided.'}</p><dl className="proposal-statuses"><div><dt>Deployment</dt><dd>{`Deployment: ${selected.status}`}</dd></div><div><dt>Outcome</dt><dd>{`Outcome: ${selected.outcomeStatus}`}</dd></div><div><dt>Created</dt><dd>{selected.createdAt ? <Timestamp value={selected.createdAt} /> : 'Unknown'}</dd></div><div><dt>Updated</dt><dd>{selected.updatedAt ? <Timestamp value={selected.updatedAt} /> : 'Unknown'}</dd></div></dl>{selected.preReviewEvaluation && <p className="tool-notice">Qualified evaluation {selected.preReviewEvaluation.evaluationId} · final version {selected.preReviewEvaluation.finalCandidateHash}</p>}{selected.status === 'revision-requested' && <p className="tool-notice" role="status">Revision requested. This evaluated proposal can no longer be approved or applied.</p>}{selected.evaluationProofInvalid && <p className="tool-notice error" role="alert">Approval unavailable: evaluated version proof is incomplete.</p>}{selected.experimentSummary && <div className="tool-notice experiment-summary"><strong>{selected.experimentSummary.collectingProgress === 'no_experiment' ? 'No experiment' : selected.experimentSummary.collectingProgress[0].toUpperCase() + selected.experimentSummary.collectingProgress.slice(1)} · {selected.experimentSummary.eligibleCount} eligible · {selected.experimentSummary.missingCount} missing</strong><span>Integrity: {selected.experimentSummary.treatmentIntegrity} · Guardrails: {selected.experimentSummary.guardrailStatus}</span>{selected.experimentSummary.terminalReason && <span>Decision: {selected.experimentSummary.terminalReason}</span>}{selected.experimentSummary.staleBeforeApplyConflict && <span role="alert">Candidate is stale before apply.</span>}</div>}{selected.kind === 'tool-install' && <ToolSafetyDetails proposal={selected} />}<footer>{revisable(selected) && <button className="secondary-button" type="button" onClick={() => { setRevisionNote(''); setRevision(selected); }} data-testid={`proposal-revise-${selected.id}`}>Revise</button>}{rejectable(selected) && <button className="secondary-button" type="button" onClick={() => setConfirmation({ proposal: selected, action: 'reject' })} data-testid={`proposal-reject-${selected.id}`}>Reject</button>}{approveable(selected) && <button className="primary-button" type="button" disabled={!canApprove(selected)} title={!canApprove(selected) ? selected.evaluationProofInvalid ? 'Evaluated version proof is incomplete.' : 'A safe or conditionally safe closed tool-safety projection is required.' : undefined} onClick={() => setConfirmation({ proposal: selected, action: selected.kind === 'tool-install' && selected.toolSafety?.verdict === 'conditional' ? 'conditional' : 'approve' })} data-testid={`proposal-approve-${selected.id}`}>Approve</button>}{selected.status === 'active' && <button className="danger-button" type="button" onClick={() => setConfirmation({ proposal: selected, action: 'revert' })} data-testid={`proposal-revert-${selected.id}`}>Revert</button>}</footer></article> : <p>Select a proposal to inspect its evidence and available review actions.</p>}
     />
     <FocusDialog open={Boolean(confirmation)} onClose={() => setConfirmation(null)} title={title} description={description} testId={confirmation?.action === 'conditional' ? 'proposal-conditional-dialog' : confirmation?.action === 'revert' ? 'proposal-revert-dialog' : 'proposal-confirm-dialog'}><div className="dialog-actions"><button className="secondary-button" type="button" onClick={() => setConfirmation(null)}>Cancel</button><button className={confirmation?.action === 'revert' ? 'danger-button' : 'primary-button'} type="button" onClick={() => void mutate()} data-testid={confirmation?.action === 'conditional' ? 'proposal-conditional-confirm' : confirmation?.action === 'revert' ? 'proposal-revert-confirm' : 'proposal-confirm'}>Confirm</button></div></FocusDialog>
+    <FocusDialog open={Boolean(revision)} onClose={() => { setRevision(null); setRevisionNote(''); }} title="Request revision?" description="The evaluated proposal will be retired from approval and re-evaluated against this reviewer note." testId="proposal-revise-dialog"><form className="form-grid" onSubmit={(event) => void requestRevision(event)}><label className="field span-2">Revision note<textarea value={revisionNote} onChange={(event) => setRevisionNote(event.target.value)} maxLength={revisionNoteMaxBytes} required rows={5} data-autofocus aria-invalid={revisionNoteTooLong || undefined} aria-describedby="proposal-revision-note-limit" data-testid="proposal-revision-note" /></label><p id="proposal-revision-note-limit" className={revisionNoteTooLong ? 'tool-notice error' : 'tool-notice'} role={revisionNoteTooLong ? 'alert' : undefined}>Revision notes may use up to 4,000 UTF-8 bytes.</p><footer className="dialog-actions span-2"><button className="secondary-button" type="button" onClick={() => { setRevision(null); setRevisionNote(''); }}>Cancel</button><button className="primary-button" type="submit" disabled={revisionPending || revisionNote.trim().length === 0 || revisionNoteTooLong} aria-busy={revisionPending || undefined} data-testid="proposal-revise-confirm">{revisionPending ? 'Requesting…' : 'Request revision'}</button></footer></form></FocusDialog>
   </ToolFrame>;
 }
 
@@ -1737,6 +1766,28 @@ function useDesignAsset(path: string | null) {
   return state.path === path ? state : { url: null, failed: false };
 }
 
+function GalleryViewerVideo({ url, onFailure }: { url: string; onFailure(): void }) {
+  const media = useRef<HTMLVideoElement>(null);
+  const failure = useRef(onFailure);
+  failure.current = onFailure;
+  useEffect(() => {
+    const player = media.current;
+    if (!player) return;
+    let active = true;
+    const handlePlayRejection = (error: unknown) => {
+      const name = typeof error === 'object' && error !== null && 'name' in error && typeof error.name === 'string' ? error.name : undefined;
+      // Autoplay policy and unmount can reject play(); actual source failures remain fatal.
+      if (active && name !== 'NotAllowedError' && name !== 'AbortError') failure.current();
+    };
+    try {
+      const playback = player.play();
+      if (playback) void playback.catch(handlePlayRejection);
+    } catch (error) { handlePlayRejection(error); }
+    return () => { active = false; };
+  }, [url]);
+  return <video ref={media} className="gallery-viewer-media" src={url} controls autoPlay data-testid="gallery-viewer-video" onError={onFailure} />;
+}
+
 function DesignPreview({ design }: { design: AgentDesign }) {
   const isVideo = videoArtifactTypes.has(designType(design));
   // ponytail: a video without a poster previews from its full artifact bytes; the API always sends an mp4 poster.
@@ -1838,11 +1889,28 @@ function LiveGalleryTool() {
   };
   useEffect(() => { void load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const [viewer, setViewer] = useState<{ design: AgentDesign; url: string } | null>(null);
-  const closeViewer = () => setViewer((current) => { if (current?.url.startsWith('blob:')) URL.revokeObjectURL(current.url); return null; });
+  const [viewer, setViewer] = useState<{ design: AgentDesign; request: number; url: string | null } | null>(null);
+  const [viewerError, setViewerError] = useState<string | null>(null);
+  const viewerRequest = useRef(0);
+  const viewerUrl = useRef<string | null>(null);
+  const closeViewer = () => {
+    viewerRequest.current += 1;
+    const url = viewerUrl.current;
+    viewerUrl.current = null;
+    if (url?.startsWith('blob:')) URL.revokeObjectURL(url);
+    setViewerError(null);
+    setViewer(null);
+  };
+  useEffect(() => () => {
+    viewerRequest.current += 1;
+    const url = viewerUrl.current;
+    viewerUrl.current = null;
+    if (url?.startsWith('blob:')) URL.revokeObjectURL(url);
+  }, []);
   const browserUrl = selected ? designBrowserUrl(selected, gateway.environment?.apiBase) : null;
   const openExternal = window.rhythmShell?.openExternal;
   const open = async (design: AgentDesign) => {
+    let request: number | null = null;
     try {
       const path = design.artifactUrl ?? '';
       // Research magazines are live artifacts: open them in the sandboxed artifact viewer.
@@ -1850,12 +1918,34 @@ function LiveGalleryTool() {
       if (liveArtifactId) { navigate(`/dashboard?artifactId=${encodeURIComponent(liveArtifactId)}`); return; }
       if (isMediaDesign(design) && path) {
         // Videos/images open in-app; the blob URL sidesteps the no-cors guard block (see DesignsGateway.asset).
-        const url = path.startsWith('/') ? URL.createObjectURL(await gateway.domains.designs!.asset(path)) : path;
         closeViewer();
-        setViewer({ design, url });
+        request = viewerRequest.current;
+        setViewer({ design, request, url: null });
+        // Give every open a distinct request so retry reads repaired bytes rather than a cached failed response.
+        const assetPath = `${path}${path.includes('?') ? '&' : '?'}viewerRequest=${request}`;
+        const url = path.startsWith('/') ? URL.createObjectURL(await gateway.domains.designs!.asset(assetPath)) : path;
+        if (request !== viewerRequest.current) {
+          if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+          return;
+        }
+        viewerUrl.current = url;
+        setViewer({ design, request, url });
       } else await gateway.domains.designs!.asset(path);
       setTrace({ method: 'GET', route: design.artifactUrl ?? `/agent-designs/${design.id}/artifact`, detail: `Opened ${design.title ?? design.id} deliverable` });
-    } catch (err) { notify(err instanceof Error ? err.message : 'Deliverable could not be opened'); }
+    } catch (err) {
+      if (isMediaDesign(design)) {
+        if (request === viewerRequest.current) setViewerError('This media could not be loaded. Try again or close this preview.');
+      } else notify(err instanceof Error ? err.message : 'Deliverable could not be opened');
+    }
+  };
+  const retryViewer = () => { if (viewer) void open(viewer.design); };
+  const mediaFailure = (request: number) => {
+    if (request !== viewerRequest.current) return;
+    const url = viewerUrl.current;
+    viewerUrl.current = null;
+    if (url?.startsWith('blob:')) URL.revokeObjectURL(url);
+    setViewer((current) => current?.request === request ? { ...current, url: null } : current);
+    setViewerError('This media could not be decoded or loaded. Try again or close this preview.');
   };
 
   const launch = async () => {
@@ -1895,9 +1985,13 @@ function LiveGalleryTool() {
     />
     </div>
     <FocusDialog open={viewer !== null} title={viewer?.design.title ?? 'Deliverable'} onClose={closeViewer} testId="gallery-viewer" wide>
-      {viewer && (videoArtifactTypes.has(designType(viewer.design))
-        ? <video className="gallery-viewer-media" src={viewer.url} controls autoPlay data-testid="gallery-viewer-video" />
-        : <img className="gallery-viewer-media" src={viewer.url} alt={viewer.design.title ?? 'Deliverable'} data-testid="gallery-viewer-image" />)}
+      {viewer && (viewerError
+        ? <section className="tool-state-panel error" role="alert" data-testid="page-state-media-error"><span className="tool-state-code">Media</span><span className="eyebrow">Playback unavailable</span><h3>Deliverable could not be played</h3><p>{viewerError}</p><button className="primary-button" type="button" autoFocus onClick={retryViewer} data-testid="gallery-viewer-retry">Try again</button></section>
+        : !viewer.url
+          ? <section className="tool-state-panel loading" role="status" aria-live="polite" data-testid="page-state-loading"><span className="tool-state-spinner" /><p>Loading deliverable…</p></section>
+          : videoArtifactTypes.has(designType(viewer.design))
+            ? <GalleryViewerVideo url={viewer.url} onFailure={() => mediaFailure(viewer.request)} />
+            : <img className="gallery-viewer-media" src={viewer.url} alt={viewer.design.title ?? 'Deliverable'} data-testid="gallery-viewer-image" onError={() => mediaFailure(viewer.request)} />)}
     </FocusDialog>
     <FocusDialog open={confirm !== null} title={confirm ? ('folder' in confirm ? `Delete folder “${confirm.folder.name}”?` : `Delete “${confirm.design.title ?? confirm.design.id}”?`) : 'Delete'} onClose={() => setConfirm(null)} testId="gallery-confirm">
       {confirm && <p data-testid="gallery-confirm-text">{'folder' in confirm

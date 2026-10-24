@@ -17,9 +17,13 @@
  * `agent_skill_versions` plays for skills — the exact prior state to restore
  * on revert.
  *
- * Status state machine (enforced by AgentOrgProposalsRepository.updateStatusAsync):
+ * Status state machine. AgentOrgProposalsRepository.updateStatusAsync enforces
+ * the generic edges; the revision handoff is an exclusive atomic transition in
+ * OrgProposalRevisionRepository so it cannot strand a retired proposal without
+ * its durable request record:
  *
  *   proposed  -> approved | rejected | applied | failed | sandbox-running
+ *   proposed  -> revision-requested  (OrgProposalRevisionRepository only)
  *   sandbox-running -> sandbox-vetted | rejected | pending  (D1.4 tool-install only)
  *   sandbox-vetted -> approved | rejected                     (D1.4 tool-install only)
  *   approved  -> applied
@@ -58,7 +62,7 @@ export interface AgentOrgProposal {
   /** 1 for external-adoption (extra vetting gate); 0 otherwise. */
   external: number;
   /**
-   * proposed|sandbox-running|sandbox-vetted|pending|approved|rejected|applied|measuring|active|reverted|failed.
+   * proposed|sandbox-running|sandbox-vetted|pending|approved|rejected|applied|measuring|active|reverted|failed|revision-requested.
    * See the state machine documented above.
    */
   status: string;

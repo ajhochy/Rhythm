@@ -422,7 +422,8 @@ describe('OrgReviewerService proposal boundary', () => {
     expect(await service.submit(await payload(), reviewer)).toMatchObject({ duplicate: false, proposal: { status: 'proposed' } });
   });
 
-  it.each(['proposed', 'rejected', 'applied'])('reuses an equivalent legacy-key %s proposal despite different client dedup and JSON order', async (status) => {
+  it.each(['proposed', 'rejected', 'applied', 'revision-requested'])('reuses an equivalent legacy-key %s proposal despite different client dedup and JSON order', async (status) => {
+    // Bug this catches: a retired revision-requested proposal was invisible to both reviewer queue and equivalent-root-cause dedup.
     const legacy = await proposals.createAsync({
       kind: 'refine-config', risk: 'high', status, title: 'Legacy heading diagnosis',
       targetRef: `agent_config:${targetId}`, dedupKey: 'legacy-audit:heading:v2', ownerUserId: null,
@@ -436,6 +437,10 @@ describe('OrgReviewerService proposal boundary', () => {
     expect(result).toMatchObject({ duplicate: true, proposal: { id: legacy.id, status } });
     expect(await proposals.listByStatusAsync(status)).toHaveLength(1);
     expect(await proposals.listProposedAsync()).toHaveLength(status === 'proposed' ? 1 : 0);
+    const context = await service.context({}, reviewer);
+    expect(context.queue).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: legacy.id, status }),
+    ]));
   });
 
   it('reuses the same verified root cause and current state when repair wording varies', async () => {

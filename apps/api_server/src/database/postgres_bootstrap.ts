@@ -2581,4 +2581,73 @@ export async function runPostgresBootstrap(pool: Pool): Promise<void> {
   `);
   await pool.query(POSTGRES_ORG_EVALUATION_SCHEMA);
 
+  // RW6 — Postgres twin of migrations.ts's durable, owner-scoped revision
+  // handoff. A terminal request names the qualified cycle and replacement that
+  // made retiring the old proposal safe.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS org_proposal_revision_requests (
+      id TEXT PRIMARY KEY,
+      proposal_id TEXT NOT NULL UNIQUE REFERENCES agent_org_proposals(id),
+      evaluation_id TEXT NOT NULL REFERENCES org_evaluation_jobs(id),
+      owner_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      target_ref TEXT NOT NULL,
+      reviewer_note TEXT NOT NULL,
+      dispatch_state TEXT NOT NULL DEFAULT 'pending'
+        CHECK (dispatch_state IN ('pending', 'leased', 'completed')),
+      lease_token TEXT,
+      lease_expires_at TEXT,
+      cycle_id TEXT REFERENCES org_evaluation_jobs(id),
+      replacement_proposal_id TEXT REFERENCES agent_org_proposals(id),
+      completed_at TEXT,
+      dispatched_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (${UTC_TEXT_NOW}),
+      updated_at TEXT NOT NULL DEFAULT (${UTC_TEXT_NOW})
+    )
+  `);
+  // Upgrade the just-added wave-one table without discarding any request. A
+  // legacy `dispatched` row has no durable completion marker, so it is made
+  // runnable again rather than remaining terminal forever.
+  await pool.query(`
+    ALTER TABLE org_proposal_revision_requests
+      ADD COLUMN IF NOT EXISTS lease_token TEXT,
+      ADD COLUMN IF NOT EXISTS lease_expires_at TEXT,
+      ADD COLUMN IF NOT EXISTS cycle_id TEXT REFERENCES org_evaluation_jobs(id),
+      ADD COLUMN IF NOT EXISTS replacement_proposal_id TEXT REFERENCES agent_org_proposals(id),
+      ADD COLUMN IF NOT EXISTS completed_at TEXT
+  `);
+  await pool.query(`UPDATE org_proposal_revision_requests
+    SET dispatch_state = 'pending', dispatched_at = NULL, lease_token = NULL,
+        lease_expires_at = NULL
+    WHERE dispatch_state = 'dispatched'`);
+  await pool.query(`
+    DO $$
+    DECLARE outdated_constraint TEXT;
+    BEGIN
+      SELECT conname INTO outdated_constraint
+      FROM pg_constraint
+      WHERE conrelid = 'org_proposal_revision_requests'::regclass
+        AND contype = 'c'
+        AND pg_get_constraintdef(oid) LIKE '%dispatch_state%'
+        AND pg_get_constraintdef(oid) NOT LIKE '%leased%'
+      LIMIT 1;
+      IF outdated_constraint IS NOT NULL THEN
+        EXECUTE format('ALTER TABLE org_proposal_revision_requests DROP CONSTRAINT %I', outdated_constraint);
+      END IF;
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'org_proposal_revision_requests'::regclass
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) LIKE '%dispatch_state%'
+          AND pg_get_constraintdef(oid) LIKE '%leased%'
+      ) THEN
+        ALTER TABLE org_proposal_revision_requests
+          ADD CONSTRAINT org_proposal_revision_requests_dispatch_state_check
+          CHECK (dispatch_state IN ('pending', 'leased', 'completed'));
+      END IF;
+    END $$;
+  `);
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS idx_org_proposal_revision_requests_pending
+       ON org_proposal_revision_requests(owner_user_id, dispatch_state, lease_expires_at, created_at, id)`,
+  );
 }

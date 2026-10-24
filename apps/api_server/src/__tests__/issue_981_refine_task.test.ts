@@ -136,7 +136,12 @@ describe('#981-apply/revert: mutate the scheduled task, then restore it', () => 
     expect(result.measurable).toBe(true);
     expect(result.beforeSnapshotJson).toBeTruthy();
     const snapshot = JSON.parse(result.beforeSnapshotJson!);
-    expect(snapshot).toEqual({ scheduledTaskId: task.id, field: 'prompt', priorValue: 'old instructions' });
+    expect(snapshot).toEqual({
+      scheduledTaskId: task.id,
+      field: 'prompt',
+      priorValue: 'old instructions',
+      expectedAppliedValue: 'new instructions',
+    });
     // A text edit reshapes change_json into the BodyRefinementChange the
     // LLM-judge measure path reads (additively — taskPatch is preserved).
     const reshaped = JSON.parse(result.changeJson!);
