@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { test as unverified } from '@playwright/test';
-import { test, expect, API, ObservedApi, expectedRevision, responseFor, assertResponse } from './feature-test';
+import { test, expect, API, ObservedApi, expectedRevision, responseFor, assertResponse, expectRetiredProposalApprovalConflict } from './feature-test';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
 import { evaluationCanonicalJson, evaluationDigest } from '../../../api_server/src/services/org_evaluation_integrity';
 import { assertOwnedReviewerSchedule, terminalReviewerScheduleError,
@@ -293,6 +293,7 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
       lease_token: null, lease_expires_at: null, cycle_id: null, replacement_proposal_id: null,
       completed_at: null, dispatched_at: null }]);
 
+    expectRetiredProposalApprovalConflict(proposalId, manifest.ownerUserId);
     const oldApproval = await api.fetch(`/agent-org-proposals/${proposalId}/approve`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ expectedEvaluationId: approvalProof.evaluationId,

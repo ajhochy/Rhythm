@@ -18,6 +18,7 @@ const deletedOwnTasks = new Map<string, number>();
 const expiredOwnedApprovalIds = new Set<string>();
 const absentPrivateArtifactIds = new Map<string, number>();
 const stalePrivateProfileIds = new Set<string>();
+const retiredProposalApprovals = new Map<string, number>();
 export const expectedRevision = process.env.RHYTHM_FEATURE_EXPECTED_REVISION
   ?? execFileSync('git', ['rev-parse', 'mega/2026-09-29-consolidation'], { encoding: 'utf8' }).trim();
 process.env.RHYTHM_FEATURE_EXPECTED_REVISION ??= expectedRevision;
@@ -287,6 +288,13 @@ export function expectStalePrivateProfileConflict(id: string, winnerLabel: strin
   stalePrivateProfileIds.add(id);
 }
 
+/** Permit only the exact 409 from approving a nonce-created proposal already retired by a revision request. */
+export function expectRetiredProposalApprovalConflict(proposalId: string, ownerUserId: number) {
+  expect(proposalId).toMatch(/^smoke-revision-proposal-[a-f0-9]+$/);
+  expect(localRows('SELECT status FROM agent_org_proposals WHERE id=?', proposalId)).toEqual([{ status: 'revision-requested' }]);
+  retiredProposalApprovals.set(proposalId, ownerUserId);
+}
+
 export const test = packagedTest.extend<{ tasks: OwnedRecords; sessions: OwnedRecords; audit: void }>({
   tasks: async ({ page }, use) => { const records = new OwnedRecords(page, 'tasks'); try { await use(records); } finally { await records.cleanup(); } },
   sessions: async ({ page }, use) => { const records = new OwnedRecords(page, 'sessions'); try { await use(records); } finally { await records.cleanup(); } },
@@ -305,6 +313,7 @@ export const test = packagedTest.extend<{ tasks: OwnedRecords; sessions: OwnedRe
     expiredOwnedApprovalIds.clear();
     absentPrivateArtifactIds.clear();
     stalePrivateProfileIds.clear();
+    retiredProposalApprovals.clear();
     try { await use(); } finally {
       await page.unrouteAll({ behavior: 'wait' });
       // Private per-case evidence survives the next worker truncating the shared app log.
@@ -332,7 +341,9 @@ export const test = packagedTest.extend<{ tasks: OwnedRecords; sessions: OwnedRe
         return ![...absentPrivateArtifactIds].some(([id, owner]) =>
           line === `[api_server] [ERROR] Handled NOT_FOUND GET /live-artifacts/${id} — Live artifact not found { authUserId: ${owner} }`)
           && ![...stalePrivateProfileIds].some(id =>
-            line === `[api_server] [ERROR] Handled CONFLICT PATCH /agent-configs/${id} — Agent config changed; reload before saving { authUserId: null }`);
+            line === `[api_server] [ERROR] Handled CONFLICT PATCH /agent-configs/${id} — Agent config changed; reload before saving { authUserId: null }`)
+          && ![...retiredProposalApprovals].some(([id, owner]) =>
+            line === `[api_server] [ERROR] Handled CONFLICT POST /agent-org-proposals/${id}/approve — A revision was requested for this evaluated proposal; the original cannot be approved { authUserId: ${owner} }`);
       });
       expect(errors, 'unexpected app errors in this test window').toEqual([]);
     }
