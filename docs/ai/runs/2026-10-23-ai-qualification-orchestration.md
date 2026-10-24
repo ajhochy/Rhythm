@@ -99,3 +99,71 @@ Not run, because packaged and live runs need Rhythm quit (4001/4002/4096) and a 
 ## Cleanup
 
 Scratch prompts/logs live in the session scratchpad; no fixtures were created and no build outputs were produced yet.
+
+## Packaged and real-model qualification (same day, after the source checkpoint)
+
+The operator's `com.ajhochhalter.rhythm-web-host` launch agent (KeepAlive, the `eager-star` app on 4001) was paused with `launchctl bootout` for the test window, with explicit approval, and then restored. It was restored once mid-window to refresh the Anthropic token. Final state: bootstrapped, launchd-running, `/health` ok.
+
+### Builds
+
+All builds were local, Developer ID (`56Q69NYP9H`), deep-strict verified, and used the build guard. The run used `5f286bd1f5`, `e121499312` and the final `99a5c8bba2`.
+- Retired build outputs had to be removed through an operator-run script, because `rm -rf` is denied and the 10 GiB guard cap was exceeded by about 3 MB.
+- Exact-revision wrapper/layout reuse was added (receipt `sourceCommit` must equal HEAD).
+
+### Fixes found only by the packaged and real-model runs (all committed, with RED/GREEN)
+
+- `ca80818840`: Playwright workers re-evaluated the tier config without `--project`, so every qualifying test failed setup.
+- `856be532a0`, `6f2b9348fc`: packaged MCP specs pinned 114 tools; mega `a018589282` registered 116.
+- `5f286bd1f5`: the live identity closure rejected imported JSON (`router_grid.default.json`), so gated live tests could never run.
+- `0b443a16f5`, `99a5c8bba2`: the real Anthropic reviewer echoes `kind` and `targetRef` beside the change. The strict projection made every real candidate inconclusive. Matching echoes are now accepted; mismatches are refused; the generator prompt asks for change fields only.
+- `e121499312`: revise spec exact-409 allowance.
+
+### Results
+
+No-model AI tier on exact `99a5c8bba2`, with a disposable fixture (`run_packaged_ai.mjs --project=no-model`, 18.6 min):
+- **79 passed, 102 failed.** 85 of the failures are `UNVERIFIED` gap markers.
+- **The other 17:**
+  - Bot Crossing scene and inventory ×9. These are pre-existing: the earlier `53a2c94b8e` build fails the same test identically in a temporary checkout, since removed.
+  - Dayflow artifact/attach ×2.
+  - Hermes navigate-intent product gap (UNVERIFIED).
+  - Coordinator runs need a real run (UNVERIFIED).
+  - The router settings test expects the operator's `grid` engine but the no-model fixture defaults to `legacy`; it passes 16/16 under the paid tier. This is a tier-classification issue.
+  - The primary-chat retry test hit an intermittent `engine_unverified` catalog error.
+
+Paid tier: loans are hard-capped at 10 minutes, so specs ran one per fresh loan through `/private/tmp/rhythm-model-loan-runner.mjs` (`prepare`/`run`/`scrub --evidence-captured`). These are diagnostic single-spec runs, not one qualification run. Every scrub reported `sourceHashesUnchanged: true`.
+
+OpenAI (`openai-2`), on `5f286bd1f5`:
+
+| Spec | Result |
+|---|---|
+| Primary router | 1/1 pass |
+| Coordinator two-goal | 1/1 pass |
+| Natural once | 1/1 pass |
+| Profile policy | 1/1 pass |
+| Skill extraction | 1/1 pass |
+| Model router | 16/16 pass |
+| Conversation | 3/3 pass |
+| MCP profile scope | 1/1 pass after the count fix |
+| Session auto-name | 1/1 pass on rerun; the first run was timing |
+| Hermes Luna | Not run: needs a static-key audience-grant launcher that was not reviewed this session |
+| Smoke | Not in the AI suite |
+
+Anthropic (`personal`):
+
+| Spec / test | Build | Result |
+|---|---|---|
+| Org evaluation journey | `99a5c8bba2` | Inconclusive: "Retained composition portion has no improved probe evidence". An honest withhold, not a crash. |
+| Revise | `99a5c8bba2` | Retire, 409 and durable request proven. The re-evaluation was inconclusive (an earlier run: the model emitted an invalid diagnosis case), so the request correctly stayed `pending`. |
+| Actual-config snapshot | `99a5c8bba2` | Fails: the seeded projection of `AI-Trend-Researcher` differs from the capture even with a fresh capture. Spec-side projection defect, open. |
+| Gated live `managed` | `99a5c8bba2` | 1/2. The original/candidate pair passes; the new rhythm-only held-out scope case fails in the sandbox worker. |
+| Gated live `routed` | `99a5c8bba2` | 2/6. Failures: "Private engine did not complete the selected work" ×2 (also seen on `a1c906`); "effective configuration changed between prepare and run" on the scheduled-time case (possible interaction with this branch's `next_run_at` recompute); provider usage incomplete on webhook (loan window). |
+
+`runtime.live` is not wired into the loan runner and was not run.
+
+Actual-replay case: not selectable. In the 14-day capture, the Oct 22 email-triage and morning-briefing failures are `OAuth access token has expired` (credential infrastructure, which no config change can fix), and the Oct 23 triage succeeded. The spec stays UNRUN by design.
+
+Evidence (scrubbed of loans): `/private/tmp/rhythm-paid-evidence-{5f286bd1f5,e121499312,99a5c8bba2}-20261023`, plus the session scratchpad logs.
+
+### Gate
+
+verification-gate **FAIL**: smoke completeness has UNVERIFIED entries, and the live behavioral tests above fail. This is not a completion state.

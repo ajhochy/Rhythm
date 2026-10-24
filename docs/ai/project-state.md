@@ -11,6 +11,8 @@ AI feature qualification against the current mega source: improvement-system (Or
 
 ## In progress
 
+- 2026-10-23 packaged/real-model results are in `docs/ai/runs/2026-10-23-ai-qualification-orchestration.md`. Final local signed build `99a5c8bba2`. verification-gate FAIL (UNVERIFIED gaps, routed/managed live failures, journey and revise inconclusive).
+
 - Build and sign locally from the committed revision (`/private/tmp/rhythm-ai-final-native-build-sign-20261020.sh` pattern, build guard), then write the org-evaluation live identity (`tools/testing/write_org_evaluation_live_identity.mjs`).
 - Packaged no-model tier, then the paid tier and gated live org-evaluation tests. These need Rhythm quit and a fresh Anthropic login.
 
@@ -26,4 +28,10 @@ Source only (see run log): API 9,269 pass (7 failures identical on HEAD); MCP 23
 
 ## Next step
 
-Build and sign `HEAD` locally. Then the user quits Rhythm and refreshes the Anthropic login. Then: run `npm run test:packaged:no-model`, run the paid tier, run the gated live org-evaluation and routed tests against the exact build, and choose the actual-replay case (morning-briefing vs read-only email-triage) from current evidence.
+Diagnose with the evidence directories (not fresh guesses):
+1. Routed live: "Private engine did not complete the selected work", and "effective configuration changed between prepare and run" on the scheduled-time case.
+2. Managed live: the rhythm-only held-out scope case fails in the sandbox worker.
+3. Actual-snapshot: profile projection mismatch on `AI-Trend-Researcher`.
+4. Bot Crossing scene inventory (pre-existing, also fails on `53a2c94b8e`).
+
+Each paid rerun needs a fresh 10-minute loan; Anthropic loans need the operator's Rhythm running to refresh the token first.
