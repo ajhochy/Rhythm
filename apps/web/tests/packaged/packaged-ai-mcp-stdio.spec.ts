@@ -46,9 +46,9 @@ test(inspectorTitle, async ({ page }) => {
   await expect(selected).toHaveAttribute('data-item-id', 'mcp:rhythm');
   await expect(page.getByTestId('agent-settings-mcp-status-rhythm')).toHaveText('Connected');
   await expect(page.getByTestId('agent-settings-mcp-rhythm')).toContainText(`${servers[0].tools.length} tools`);
-  // The cold final recon exposed 0 here despite a healthy bundled 114-tool server.
+  // The cold final recon exposed 0 here despite a healthy bundled 116-tool server (114 before a018589282 added the two managed-tool tools).
   // Keep this gap failing until a new cold-to-ready native recon establishes timing.
-  expect(servers[0].tools.length, 'UNVERIFIED: connected MCP inspector did not advertise the bundled tools').toBe(114);
+  expect(servers[0].tools.length, 'UNVERIFIED: connected MCP inspector did not advertise the bundled tools').toBe(116);
 });
 
 test(stdioTitle, async ({ page, packaged }) => {
@@ -71,8 +71,8 @@ test(stdioTitle, async ({ page, packaged }) => {
     await bounded(client.connect(transport), 'Packaged MCP stdio connect');
     const listed = await client.listTools({}, { timeout: 12_000 });
     const names = listed.tools.map((tool: { name: string }) => tool.name);
-    expect(names).toHaveLength(114);
-    expect(new Set(names).size).toBe(114);
+    expect(names).toHaveLength(116);
+    expect(new Set(names).size).toBe(116);
     expect(names).toContain('rhythm_ping');
     expect(names).toContain('rhythm_list_tasks');
     expect(names).toContain('rhythm_create_task');
