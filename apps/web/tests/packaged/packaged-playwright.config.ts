@@ -138,7 +138,12 @@ function assertEveryRunnableTestIsTiered() {
   }
 }
 
-if (auditMode) {
+// Playwright re-evaluates this config inside each worker, whose argv carries no --project or
+// test command; the main process has already validated the invocation before workers start.
+const playwrightWorker = process.env.TEST_WORKER_INDEX !== undefined;
+if (playwrightWorker) {
+  // Workers inherit the validated selection; nothing to re-check here.
+} else if (auditMode) {
   assertReservedAuditInvocation();
 } else {
   assertOneTierWasSelected();
