@@ -340,6 +340,19 @@ describe('pre-review coordinator sequencing and queue boundary', () => {
       .toEqual(['original', 'variant', 'variant']);
   });
 
+  it('accepts a candidate that echoes its own kind beside the payload, but not a different kind', async () => {
+    // Bug: a real model returned {kind:'refine-config', configPatch} and strict projection withheld every real candidate.
+    const echoed = harness({ compositionChange: { kind: 'refine-config', ...patch('Use Actions heading; preserve facts') } });
+    const qualified = await echoed.coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(qualified.evaluations[0].status, qualified.evaluations[0].failureReason ?? '').toBe('qualified');
+    const mismatched = harness({ compositionChange: { kind: 'refine-scope', ...patch('Use Actions heading; preserve facts') } });
+    const withheld = await mismatched.coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(withheld.evaluations[0].status).toBe('inconclusive');
+    expect(withheld.evaluations[0].failureReason).toContain("declares a different kind 'refine-scope'");
+  });
+
   it('withholds malformed allowlists instead of coercing them into a distinct alternative', async () => {
     // Bug: non-string entries were silently filtered by the apply path and could pad a candidate set.
     const { coordinator, calls } = harness({ createAgentAlternatives: true, alternativeChanges: [

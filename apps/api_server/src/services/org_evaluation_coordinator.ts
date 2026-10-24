@@ -131,6 +131,16 @@ function projectJsonStringSet(value: unknown, mode: CandidateProjectionMode, lab
 
 function projectCandidateAction(kind: OrgEvaluationProposalKind, change: Record<string, unknown>,
   mode: CandidateProjectionMode): Record<string, unknown> {
+  // Real models echo the evaluated kind beside the payload ({kind, configPatch}); appliers ignore it.
+  // A matching echo is not part of the action, but a different kind is a different proposal.
+  if (Object.hasOwn(change, 'kind')) {
+    if (change.kind !== kind) {
+      if (mode === 'strict') throw Error(`Candidate ${kind} declares a different kind '${String(change.kind)}'`);
+    } else {
+      const { kind: _echoedKind, ...payload } = change;
+      change = payload;
+    }
+  }
   if (kind === 'create-agent') {
     const action = projectActionFields(change,
       ['agentSlug', 'label', 'systemPrompt', 'allowedMcpsJson', 'allowedSkillsJson', 'allowedDelegatesJson'],
