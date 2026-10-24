@@ -2,34 +2,28 @@
 
 ## Current focus
 
-Org Reviewer pre-review evaluation (Harness²-style, all improvement kinds, one whole-run token cap), qualified with packaged Playwright and live private-engine tests, including a review of the actual Rhythm config. Qualification across all 18 kinds and all AI features is incomplete.
+AI feature qualification against the current mega source: improvement-system (Org Reviewer pre-review evaluation, all 18 kinds) correctness plus broader AI coverage. Source work is committed and source-verified; the local signed build and packaged/real-model qualification are next.
 
 ## Active branch / PR
 
-- Worktree `/private/tmp/rhythm-feature-playwright-2026-10-19`, branch `test/feature-playwright-2026-10-19`, HEAD `ea093809b2` plus docs. No push, PR, merge, install or release. The original checkout's dirt is preserved.
-- Local signed app: exact `edc8e8259e`, deep strict verified (`apps/electron/dist/Rhythm.app`).
+- Worktree `/private/tmp/rhythm-feature-playwright-2026-10-19`, branch `test/feature-playwright-2026-10-19`, based on mega `a018589282`. Commits `3cbab54467`..`6d716a507b` plus docs. No push, PR, merge, install or release.
+- The operator's daily Rhythm runs from the `eager-star` worktree (4001/4096); it was not touched.
 
 ## In progress
 
-- Default whole-run cap is now 1.5M (`edc8e8259e`). The packaged settings check passes. The routed, managed and actual-Secretary live reruns are **waiting on a fresh Anthropic token**: the loans need at least 30 minutes of token life and never refresh.
-- The full approve → fresh-use → revert journey (plan `docs/ai/plans/2026-10-21-org-reviewer-end-to-end-playwright.md`, O1–O10) is still unrun.
+- Build and sign locally from the committed revision (`/private/tmp/rhythm-ai-final-native-build-sign-20261020.sh` pattern, build guard), then write the org-evaluation live identity (`tools/testing/write_org_evaluation_live_identity.mjs`).
+- Packaged no-model tier, then the paid tier and gated live org-evaluation tests. These need Rhythm quit and a fresh Anthropic login.
 
 ## Risks / known issues
 
-- Intermittent: on the first actual-Secretary attempt (3332856) the engine stopped answering after `ensureRhythmMcp` persisted config. Schedule creation timed out at 20 s. It did not reproduce on rerun.
-- The actual Secretary scan passes safety checks and now sees the exact failure evidence, but it yields 0 diagnoses and 0 proposals. Do not rerun it unchanged hoping for a proposal.
-- Real external MCP integrations (Gmail/PCO/Obsidian) are not reproduced in evaluation. Only the controlled `evaluation-*` fixture tools are trusted.
-- The GitNexus index is about 340 commits stale and the new org-evaluation modules are unindexed. Manual blast-radius review applies.
-- About 50 no-model fixtures from Oct 20–21 (`/private/tmp/rhythm-ai-fixture-*`, disposable actor tokens only) await an explicit cleanup pass.
+- Recorded limitations: `docs/ai/runs/2026-10-23-ai-qualification-orchestration.md` and decisions `2026-10-23-*`. Most notable: chat exact-once delivery deferred; workflow-format recipes fail closed; real external MCP scope inconclusive.
+- The GitNexus index is stale (300+ commits).
+- About 50 old `/private/tmp/rhythm-ai-fixture-*` no-model fixtures from Oct 20–21 still await an explicit cleanup pass.
 
 ## Test status
 
-- Integrated org-eval checkpoint at edc8e8: 220 passed, 1 legacy-Docker skip, 40 files. MCP 3/3. API, MCP and web tsc pass. Packaged settings spec 1/1 (no model).
-- Live, signed bundle: managed tool original/candidate pair **passes** (1ab737 and a1c906); routed 4/4 **fail** on the old 100k budget (a1c906; not yet rerun at 1.5M); actual-Secretary Playwright **passes** (3332856 rerun); no-model installer sandbox **passes**.
-- Kind coverage: `docs/ai/plans/2026-10-21-org-evaluation-kind-coverage.md`. Runs: `docs/ai/runs/2026-10-21-org-reviewer-claude-takeover.md`, `2026-10-21-org-evaluation-implementation.md`.
+Source only (see run log): API 9,269 pass (7 failures identical on HEAD); MCP 237; web unit 100; rendered review queue 11/11; Flutter 745 + analyze clean; Electron colony 139 (10 HEAD-identical native-gated failures). Nothing is packaged-tested or real-model-tested yet.
 
 ## Next step
 
-**Testing paused 2026-10-22:** the user is using the local signed build for daily work, now `53a2c94b8e`: `edc8e8259e` plus the PR #1619 fixes (approval field-name binding; scheduled runs owned by the local operator, with a boot backfill) and a branch-only router fix (held free-mode scheduled runs are released under the same owner instead of being dropped). Packaged and live runs need Rhythm quit (ports 4001/4002/4096), so resume only when the user says so.
-
-After the user's Rhythm app refreshes the Anthropic login, rerun routed 4 cases, the managed pair and actual Secretary on `edc8e8259e`. Then qualify the routed kinds, run the packaged evaluation journey through approval and fresh use, and close the remaining per-kind gaps.
+Build and sign `HEAD` locally. Then the user quits Rhythm and refreshes the Anthropic login. Then: run `npm run test:packaged:no-model`, run the paid tier, run the gated live org-evaluation and routed tests against the exact build, and choose the actual-replay case (morning-briefing vs read-only email-triage) from current evidence.
