@@ -337,6 +337,8 @@ export class OpencodeStreamBridge {
   private globalSubscribeInFlight = false;
   private globalRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private globalRetryAttempt = 0;
+  /** Last engine-ready state observed by ensureGlobalStream(). */
+  private globalEnsureSawReady = false;
   private globalBridgeStatus: 'ready' | 'reconnecting' = 'ready';
   private globalStreamSuspendedForLiveTest = false;
   private disposed = false;
@@ -1228,7 +1230,18 @@ export class OpencodeStreamBridge {
    */
   async ensureGlobalStream(): Promise<void> {
     if (!useGlobalStream() || this.disposed || this.globalStreamSuspendedForLiveTest) return;
-    if (this.globalStream || this.globalRetryTimer || this.globalSubscribeInFlight) return;
+    const engineReady = opencodeClient.isReady;
+    const enteredReady = engineReady && !this.globalEnsureSawReady;
+    this.globalEnsureSawReady = engineReady;
+    if (this.globalStream || this.globalSubscribeInFlight) return;
+    // A confirmed engine-ready transition is new transport evidence, not an
+    // additional retry: let it preempt a stale bounded-backoff timer once.
+    // Keep the retry attempt count so a failed immediate probe still backs off.
+    if (this.globalRetryTimer) {
+      if (!enteredReady) return;
+      clearTimeout(this.globalRetryTimer);
+      this.globalRetryTimer = null;
+    }
     this.globalSubscribeInFlight = true;
     let sub: Awaited<ReturnType<typeof opencodeClient.subscribeToGlobalEvents>>;
     try {
@@ -1245,7 +1258,7 @@ export class OpencodeStreamBridge {
       this.scheduleGlobalRetry();
       return;
     }
-    if (this.globalStreamSuspendedForLiveTest) {
+    if (this.disposed || this.globalStreamSuspendedForLiveTest) {
       sub.abort();
       return;
     }

@@ -52,6 +52,7 @@ async function main() {
     { startSyncOrchestratorJob },
     { logger },
     { attachWsGateway },
+    { streamBridge },
     { startAgentSchedulerJob },
     { startRecipeWorkflowHeartbeat },
     { agentMemoryService },
@@ -99,6 +100,7 @@ async function main() {
     import('./jobs/sync_orchestrator_job'),
     import('./utils/logger'),
     import('./services/ws_gateway'),
+    import('./services/opencode_stream_bridge'),
     import('./services/agentSchedulerService'),
     import('./services/recipe_workflow_heartbeat'),
     import('./services/agentMemoryService'),
@@ -1731,10 +1733,15 @@ async function main() {
 
     try { relayUplink?.stop(); } catch (_) { /* ignore */ }
 
-    // 2. Dispose the Opencode SDK subprocess.
+    // 2. Abort the bridge before closing the engine. Its SSE listener retries
+    // transient endings, so reversing this order turns a deliberate shutdown
+    // into a reconnect attempt against a closed engine.
+    try { streamBridge.dispose(); } catch (_) { /* ignore */ }
+
+    // 2b. Dispose the Opencode SDK subprocess.
     try { opencodeClient.dispose(); } catch (_) { /* ignore */ }
 
-    // 2b. Shut down managed Chrome (no-op if Chrome was reused / not spawned).
+    // 2c. Shut down managed Chrome (no-op if Chrome was reused / not spawned).
     try { managedChromeService.shutdown(); } catch (_) { /* ignore */ }
 
     const forceExit = setTimeout(() => {
