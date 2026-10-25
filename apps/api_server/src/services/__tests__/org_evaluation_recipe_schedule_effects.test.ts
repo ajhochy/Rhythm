@@ -13,6 +13,7 @@ import { AgentScheduledTasksRepository } from '../../repositories/agent_schedule
 import { AgentWebhookEndpointsRepository } from '../../repositories/agent_webhook_endpoints_repository';
 import { AgentWebhookController } from '../../controllers/agentWebhookController';
 import { proveAbsentRoutedTargetAsync, runRecipeScheduleEffectsAsync } from '../org_evaluation_recipe_schedule_effects';
+import { readEvaluationEffectiveManifest } from '../org_evaluation_worker';
 
 let root: string;
 let db: Database.Database;
@@ -172,6 +173,35 @@ describe('private recipe, schedule and webhook effect adapter (source contract; 
     expect(received[2]).toBe(task.id);
     expect(effects.routedOutput).toBe('Event handled');
     expect(db.prepare('SELECT COUNT(*) AS n FROM pending_claude_triggers').get()).toEqual({ n: 1 });
+  });
+
+  // Bug this catches: webhook delivery bookkeeping made a routed evaluation look like its effective configuration changed.
+  it('keeps the effective manifest stable across a real webhook delivery while retaining semantic endpoint fields', async () => {
+    const task = await new AgentScheduledTasksRepository().createAsync({ name: 'Manifest task',
+      scheduleType: 'weekly', prompt: 'Handle the manifest event', agentConfigId: 'owned-profile' });
+    const endpoint = await new AgentWebhookEndpointsRepository().createAsync({ name: 'Manifest endpoint',
+      eventTypesJson: '["evaluation.probe"]', targetScheduledTaskId: task.id });
+    const target = { kind: 'webhook-wiring' as const, targetRef: `webhook:${endpoint.name}` };
+    const model = { providerID: 'anthropic', modelID: 'claude-sonnet-4-5' };
+    const before = readEvaluationEffectiveManifest(db, root, model, target);
+
+    const effects = await runRecipeScheduleEffectsAsync({ kind: 'webhook-wiring', targetRef: target.targetRef,
+      changeJson: JSON.stringify({ targetScheduledTaskId: task.id }), db, workspacePath: root,
+      runEngineTask: async () => ({ sessionId: 'private-manifest-session', output: 'Event handled', toolEvents: [] }),
+    });
+
+    expect(effects.events.map((item) => item.kind)).toEqual([
+      'webhook-persisted', 'invalid-webhook-signature-denied', 'loopback-webhook-received',
+    ]);
+    expect(db.prepare('SELECT trigger_count FROM agent_webhook_endpoints WHERE id = ?').get(endpoint.id))
+      .toEqual({ trigger_count: 1 });
+    const afterDelivery = readEvaluationEffectiveManifest(db, root, model, target);
+    expect(afterDelivery.manifestHash).toBe(before.manifestHash);
+
+    db.prepare('UPDATE agent_webhook_endpoints SET event_types_json = ? WHERE id = ?')
+      .run('["different-event"]', endpoint.id);
+    expect(readEvaluationEffectiveManifest(db, root, model, target).manifestHash)
+      .not.toBe(afterDelivery.manifestHash);
   });
 
   it('fires the copied due task through production scheduler selection, then dispatches its trigger', async () => {

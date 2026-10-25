@@ -583,7 +583,7 @@ function hashPrivateFiles(root: string, selectedProvider: string,
 }
 
 const NON_BEHAVIOR_COLUMNS = new Set([
-  'created_at', 'updated_at', 'last_run_at', 'last_triggered_at',
+  'created_at', 'updated_at', 'last_run_at', 'last_triggered_at', 'trigger_count',
   'last_status', 'last_error', 'run_count', 'revision',
 ]);
 
