@@ -1,11 +1,27 @@
-import { Router, Request, Response } from 'express';
-import { requireAuth } from '../middleware/auth_middleware';
+import { NextFunction, Request, Response, Router } from 'express';
+import { authenticateIfPresent, requireAuth } from '../middleware/auth_middleware';
 import { env } from '../config/env';
 import { getRunQualityRollup, ingestToolEvent, isToolTelemetryEnabled } from '../services/run_quality_service';
 
 export const runQualityRouter = Router();
 
 if (!env.agentLocal) runQualityRouter.use(requireAuth);
+
+function authenticateRunQualityRead(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): void {
+  // The paired mobile gateway has already verified Device identity. Keep it
+  // on requireAuth rather than parsing its Device token as a desktop Bearer.
+  if (req.mobileDevice) {
+    void requireAuth(req, res, next);
+    return;
+  }
+  void authenticateIfPresent(req, res, next);
+}
+
+const runQualityReadAuth = env.agentLocal ? [authenticateRunQualityRead] : [];
 
 /**
  * GET /agents/run-quality
@@ -20,17 +36,18 @@ if (!env.agentLocal) runQualityRouter.use(requireAuth);
  * Query params:
  *   windowDays  Lookback window in days (default 30).
  */
-runQualityRouter.get('/', (req: Request, res: Response) => {
+runQualityRouter.get('/', ...runQualityReadAuth, (req: Request, res: Response) => {
   try {
     const windowDaysRaw = req.query.windowDays;
     const windowDays =
       typeof windowDaysRaw === 'string' && Number.isFinite(Number(windowDaysRaw)) && Number(windowDaysRaw) > 0
         ? Number(windowDaysRaw)
         : undefined;
+    const ownerUserId = req.mobileDevice?.userId ?? req.auth?.user.id;
     const rollup = getRunQualityRollup({
       windowDays,
-      ...(req.mobileDevice
-        ? { ownerUserId: req.mobileDevice.userId }
+      ...(ownerUserId !== undefined
+        ? { ownerUserId }
         : {}),
     });
     res.json(rollup);
