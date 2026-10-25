@@ -49,7 +49,7 @@ export function AgentToolsCatalog({ availableIds, scope, onOpen, onPinnedChange 
           {!isAvailable ? <p className="agent-tool-unavailable" role="status">Not available in this version of Rhythm.</p> : null}
           <div className="agent-tool-actions">
             <button type="button" className="primary-button" disabled={!isAvailable} onClick={() => open(tool)}>Open</button>
-            <label className="agent-tool-pin"><input type="checkbox" checked={pinned} onChange={() => toggle(tool.id)} data-testid={`agent-tool-pin-${tool.id}`} /> Pin to tabs</label>
+            <label className="agent-tool-pin"><input type="checkbox" checked={pinned} disabled={!isAvailable} onChange={() => toggle(tool.id)} data-testid={`agent-tool-pin-${tool.id}`} /> Pin to tabs</label>
           </div>
         </article>;
       })}

@@ -415,8 +415,10 @@ export class RecipeWorkflowRepository {
   listNonTerminalRunIds(): string[] {
     const rows = getDb()
       .prepare(
+        // Positive status list so idx_recipe_workflow_runs_status serves this hot heartbeat
+        // query; NOT IN forced a full scan of every finished run on each sweep.
         `SELECT id FROM recipe_workflow_runs
-         WHERE status NOT IN ('succeeded', 'failed', 'budget_exhausted', 'workflow_disabled', 'cancelled')`,
+         WHERE status IN ('pending', 'running', 'blocked_approval', 'blocked_reconciliation')`,
       )
       .all() as { id: string }[];
     return rows.map((r) => r.id);

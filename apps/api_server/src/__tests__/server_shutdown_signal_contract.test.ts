@@ -17,6 +17,8 @@
  *
  * c1: SIGTERM and SIGINT are both registered and route to shutdown().
  * c2: shutdown() calls opencodeClient.dispose() before any process.exit.
+ * c2b: shutdown() disposes the event bridge before the client closes its SSE
+ *      transport, so the listener cannot schedule a shutdown-time reconnect.
  * c3: the #614b watchdog routes through the SAME shutdown (PARENT_GONE),
  *     so all three termination paths share one dispose sequence.
  * c4: shutdown() is idempotent (shuttingDown guard), so a double signal
@@ -75,6 +77,18 @@ describe('server.ts — #614 shutdown signal contract (opencode orphan preventio
       disposeAt,
       'dispose() must run before process.exit so the opencode child is reaped',
     ).toBeLessThan(exitAt);
+  });
+
+  it('shutdown-c2b: shutdown() disposes the event bridge before the opencode client', () => {
+    const block = shutdownBlock();
+    const bridgeDisposeAt = block.indexOf('streamBridge.dispose()');
+    const clientDisposeAt = block.indexOf('opencodeClient.dispose()');
+    expect(bridgeDisposeAt, 'shutdown() must dispose streamBridge').toBeGreaterThan(-1);
+    expect(clientDisposeAt, 'shutdown() must dispose opencodeClient').toBeGreaterThan(-1);
+    expect(
+      bridgeDisposeAt,
+      'streamBridge must stop its SSE listener before opencodeClient closes the engine',
+    ).toBeLessThan(clientDisposeAt);
   });
 
   it('shutdown-c3: the parent-PID watchdog reuses the same shutdown (PARENT_GONE)', () => {

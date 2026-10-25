@@ -5059,4 +5059,21 @@ If someone asks for creative work that needs a local capability:
   }
   db.exec(`CREATE INDEX IF NOT EXISTS idx_org_proposal_revision_requests_pending
     ON org_proposal_revision_requests(owner_user_id, dispatch_state, lease_expires_at, created_at, id)`);
+
+  // X5 — a webhook provider may retry after its original pending trigger has
+  // been consumed. Sender delivery IDs are durable; only the body-digest
+  // fallback expires after its short replay window.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS agent_webhook_delivery_receipts (
+      webhook_endpoint_id TEXT NOT NULL
+        REFERENCES agent_webhook_endpoints(id) ON DELETE CASCADE,
+      delivery_identity TEXT NOT NULL,
+      trigger_id INTEGER,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      expires_at TEXT,
+      PRIMARY KEY (webhook_endpoint_id, delivery_identity)
+    );
+  `);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_agent_webhook_delivery_receipts_expires_at
+    ON agent_webhook_delivery_receipts(expires_at)`);
 }

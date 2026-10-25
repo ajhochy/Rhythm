@@ -19,13 +19,40 @@ import { AgentCookbookRepository } from '../repositories/agent_cookbook_reposito
 import { compileAgentCookbookPrompt } from './agentCookbookController';
 import { ClaudeTriggersRepository } from '../repositories/claude_triggers_repository';
 import { logger } from '../utils/logger';
-import { getDb, getPostgresPool } from '../database/db';
-import { env } from '../config/env';
 import { scanContextContent } from '../security/context_scanner';
 import { untrustedContext } from '../security/untrusted_fence';
 
 const repo = new AgentWebhookEndpointsRepository();
 const triggersRepo = new ClaudeTriggersRepository();
+
+const WEBHOOK_REPLAY_WINDOW_MS = 5 * 60 * 1000;
+const DELIVERY_ID_HEADERS = [
+  'x-github-delivery',
+  'x-webhook-delivery-id',
+  'x-delivery-id',
+];
+
+function deliveryIdentity(req: Request, rawBody: string): { value: string; replayWindowLimited: boolean } {
+  const senderDeliveryId = DELIVERY_ID_HEADERS
+    .map((header) => req.get(header)?.trim())
+    .find(Boolean);
+  if (senderDeliveryId) {
+    return {
+      value: `sender:${crypto.createHash('sha256').update(senderDeliveryId).digest('hex')}`,
+      replayWindowLimited: false,
+    };
+  }
+
+  // No provider identity: retain this signed body digest for a rolling replay
+  // window. A fixed time bucket would let retries seconds apart straddle its
+  // boundary and queue duplicate work.
+  return {
+    value: `body:${crypto.createHash('sha256')
+      .update(rawBody)
+      .digest('hex')}`,
+    replayWindowLimited: true,
+  };
+}
 
 function endpointResponse(
   req: Request,
@@ -264,42 +291,27 @@ export class AgentWebhookController {
       });
       const prompt = placed ? templated : `${instructions}\n\n${fenced}`;
 
-      // Insert pending trigger
-      const now = new Date().toISOString();
-      if (env.dbClient === 'postgres') {
-        await getPostgresPool().query(
-          `INSERT INTO pending_claude_triggers
-             (task_id, triggered_by_user_id, scheduled_task_id, webhook_endpoint_id,
-              recipe_id, prompt, created_at)
-           VALUES (NULL, $1, $2, $3, $4, $5, $6)`,
-          [
-            endpoint.createdByUserId,
-            endpoint.targetScheduledTaskId ?? null,
-            id,
-            recipe?.id ?? null,
-            prompt,
-            now,
-          ],
-        );
+      // Insert one pending trigger per endpoint-scoped signed delivery.
+      const receivedAt = new Date();
+      const identity = deliveryIdentity(req, rawBody);
+      const delivery = await triggersRepo.enqueueWebhookOnceAsync({
+        triggeredByUserId: endpoint.createdByUserId,
+        scheduledTaskId: endpoint.targetScheduledTaskId,
+        webhookEndpointId: id,
+        recipeId: recipe?.id ?? null,
+        prompt,
+        deliveryIdentity: identity.value,
+        createdAt: receivedAt.toISOString(),
+        expiresAt: identity.replayWindowLimited
+          ? new Date(receivedAt.getTime() + WEBHOOK_REPLAY_WINDOW_MS).toISOString()
+          : null,
+      });
+      if (delivery.inserted) {
+        await repo.recordTriggerAsync(id);
+        logger.info(`[Webhook] Endpoint ${id} queued`);
       } else {
-        getDb().prepare(`
-          INSERT INTO pending_claude_triggers
-            (task_id, triggered_by_user_id, scheduled_task_id, webhook_endpoint_id,
-             recipe_id, prompt, created_at)
-          VALUES (NULL, ?, ?, ?, ?, ?, ?)
-        `).run(
-          endpoint.createdByUserId,
-          endpoint.targetScheduledTaskId ?? null,
-          id,
-          recipe?.id ?? null,
-          prompt,
-          now,
-        );
+        logger.info(`[Webhook] Endpoint ${id} reused trigger ${delivery.triggerId}`);
       }
-
-      await repo.recordTriggerAsync(id);
-
-      logger.info(`[Webhook] Endpoint ${id} queued`);
       res.json({ status: 'queued' });
     } catch (err) { next(err); }
   }

@@ -52,7 +52,9 @@ async function main() {
     { startSyncOrchestratorJob },
     { logger },
     { attachWsGateway },
+    { streamBridge },
     { startAgentSchedulerJob },
+    { startRecipeWorkflowHeartbeat },
     { agentMemoryService },
     { startMemoryVaultSyncJob },
     { sundayPrepService },
@@ -98,7 +100,9 @@ async function main() {
     import('./jobs/sync_orchestrator_job'),
     import('./utils/logger'),
     import('./services/ws_gateway'),
+    import('./services/opencode_stream_bridge'),
     import('./services/agentSchedulerService'),
+    import('./services/recipe_workflow_heartbeat'),
     import('./services/agentMemoryService'),
     import('./jobs/memory_vault_sync_job'),
     import('./services/sundayPrepService'),
@@ -743,6 +747,7 @@ async function main() {
   // behavior. `agentSchedulerJob`/`wss` stay declared (nullable / no-op WSS)
   // so the single shutdown handler below remains valid in every role.
   let agentSchedulerJob: { stop: () => void } | null = null;
+  let recipeWorkflowHeartbeat: { stop: () => void } | null = null;
   // Issue #770 WI6: the Memory-Vault mirror-sync writes into agent_memory, so it
   // is an agent-execution surface and is gated with the rest. Declared nullable
   // here so the shutdown handler's `memoryVaultSyncJob?.stop()` stays valid in
@@ -1058,6 +1063,7 @@ async function main() {
     } catch (err) {
       logger.warn(`[server] org-optimizer seed failed (non-fatal): ${String(err)}`);
     }
+    recipeWorkflowHeartbeat = startRecipeWorkflowHeartbeat();
     if (legacyOrgSchedulesRetired) {
       agentSchedulerJob = startAgentSchedulerJob({
         // Reuses the scheduler's existing minute tick; this callback owns no
@@ -1713,6 +1719,7 @@ async function main() {
     let engraphCleanup: Promise<void> = Promise.resolve();
     try { engraphCleanup = engraphManagerRef?.shutdown() ?? engraphCleanup; } catch (_) { /* ignore */ }
     try { agentSchedulerJob?.stop(); } catch (_) { /* ignore */ }
+    try { recipeWorkflowHeartbeat?.stop(); } catch (_) { /* ignore */ }
     // #856 — stop the auth.json watcher so a credential write during
     // shutdown can't trigger a bounce of an engine we're about to dispose.
     try { authCredentialWatcher?.stop(); } catch (_) { /* ignore */ }
@@ -1726,10 +1733,15 @@ async function main() {
 
     try { relayUplink?.stop(); } catch (_) { /* ignore */ }
 
-    // 2. Dispose the Opencode SDK subprocess.
+    // 2. Abort the bridge before closing the engine. Its SSE listener retries
+    // transient endings, so reversing this order turns a deliberate shutdown
+    // into a reconnect attempt against a closed engine.
+    try { streamBridge.dispose(); } catch (_) { /* ignore */ }
+
+    // 2b. Dispose the Opencode SDK subprocess.
     try { opencodeClient.dispose(); } catch (_) { /* ignore */ }
 
-    // 2b. Shut down managed Chrome (no-op if Chrome was reused / not spawned).
+    // 2c. Shut down managed Chrome (no-op if Chrome was reused / not spawned).
     try { managedChromeService.shutdown(); } catch (_) { /* ignore */ }
 
     const forceExit = setTimeout(() => {

@@ -2650,4 +2650,21 @@ export async function runPostgresBootstrap(pool: Pool): Promise<void> {
     `CREATE INDEX IF NOT EXISTS idx_org_proposal_revision_requests_pending
        ON org_proposal_revision_requests(owner_user_id, dispatch_state, lease_expires_at, created_at, id)`,
   );
+
+  // X5 — retain endpoint-scoped delivery identities after their queue rows are
+  // consumed so retries cannot create a second agent run. Sender delivery IDs
+  // are durable; only body-digest fallback receipts expire.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS agent_webhook_delivery_receipts (
+      webhook_endpoint_id TEXT NOT NULL
+        REFERENCES agent_webhook_endpoints(id) ON DELETE CASCADE,
+      delivery_identity TEXT NOT NULL,
+      trigger_id INTEGER,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      expires_at TIMESTAMPTZ,
+      PRIMARY KEY (webhook_endpoint_id, delivery_identity)
+    )
+  `);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_agent_webhook_delivery_receipts_expires_at
+    ON agent_webhook_delivery_receipts(expires_at)`);
 }
