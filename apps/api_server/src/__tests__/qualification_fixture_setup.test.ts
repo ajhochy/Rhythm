@@ -21,6 +21,7 @@ vi.mock('../services/async_delegation_completion_service', () => ({ asyncDelegat
 import { runMigrations } from '../database/migrations';
 import { setDb } from '../database/db';
 import { bootstrapQualificationFixture } from '../services/qualification_fixture_bootstrap';
+import { BACKFILL_MARKER, backfillObsidianReadScope } from '../services/obsidian_scope_backfill';
 import { QualificationFixtureService } from '../services/qualification_fixture_service';
 import { AgentConfigsRepository } from '../repositories/agent_configs_repository';
 import { AgentSessionsRepository } from '../repositories/agent_sessions_repository';
@@ -62,6 +63,19 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 function projectBoot() { (bootstrapQualificationFixture as (...args: any[]) => void)('project'); }
+function seedLegacySnapshotProfile(preserveCapturedProfileSemantics = false) {
+  const profile = { id: 'synthetic-legacy-snapshot-profile', revision: 7,
+    label: 'Synthetic legacy snapshot profile', icon: 'hub', enabled: true, isAgent: true,
+    systemPrompt: 'Use only the approved scope.', allowedMcpsJson: '["rhythm"]', allowedSkillsJson: '[]',
+    corePermissionsJson: '{"read":"allow","edit":"ask","bash":"ask"}', allowedDelegatesJson: '[]',
+    modelProvider: 'openai', modelId: 'gpt-6.1-sol', ocAgent: 'synthetic-legacy-snapshot-profile',
+    sessionSelectable: true, schedulable: true, reasoningEffort: 'xhigh', autoApproveActions: false };
+  writeFileSync(state.authority.profileSeedPath, JSON.stringify({ profiles: [profile],
+    ...(preserveCapturedProfileSemantics ? { preserveCapturedProfileSemantics: true } : {}) }));
+  db.prepare('DELETE FROM qualification_fixture_bootstrap WHERE source_revision=?').run(state.authority.sourceRevision);
+  bootstrapQualificationFixture();
+  return profile;
+}
 // The server's shared Dayflow seam, as composed in server.ts: one enrollment for every producer.
 function dayflowSeam() {
   const records = new DayflowReceivingContextRepository(db);
@@ -109,6 +123,31 @@ it('does not accept a projected file without its durable current-revision trust 
   db.exec("CREATE TRIGGER reject_projection BEFORE INSERT ON agent_profile_projections BEGIN SELECT RAISE(ABORT, 'unit durable projection refusal'); END");
   expect(() => projectBoot()).toThrow('qualification profile projection unavailable');
   expect(existsSync(join(root, 'opencode-config', 'agents', 'secretary.md'))).toBe(true);
+});
+it('preserves an opted-in captured selectable legacy profile through backfill and projection', () => {
+  // Bug: actual snapshot seeds gained obsidian and a new revision before strict comparison.
+  const profile = seedLegacySnapshotProfile(true);
+  const backfill = backfillObsidianReadScope();
+  projectBoot();
+  expect(new AgentConfigsRepository().getById(profile.id)).toMatchObject({
+    allowedMcpsJson: profile.allowedMcpsJson, revision: profile.revision,
+  });
+  expect(db.prepare('SELECT projection_state,file_projected_revision FROM agent_profile_projections WHERE profile_id=?').get(profile.id))
+    .toEqual({ projection_state: 'projected', file_projected_revision: profile.revision });
+  expect(backfill.alreadyDone).toBe(true);
+  expect(db.prepare('SELECT key FROM schema_meta WHERE key=?').get(BACKFILL_MARKER)).toEqual({ key: BACKFILL_MARKER });
+});
+it('leaves default qualification profile seeds eligible for the normal scope backfill', () => {
+  // Bug: a broad preservation marker would stop ordinary fixture scopes receiving obsidian.
+  const profile = seedLegacySnapshotProfile();
+  expect(db.prepare('SELECT key FROM schema_meta WHERE key=?').get(BACKFILL_MARKER)).toBeUndefined();
+  const backfill = backfillObsidianReadScope();
+  projectBoot();
+  expect(new AgentConfigsRepository().getById(profile.id)).toMatchObject({
+    allowedMcpsJson: '["rhythm","obsidian"]', revision: profile.revision + 1,
+  });
+  expect(backfill.alreadyDone).toBe(false);
+  expect(db.prepare('SELECT key FROM schema_meta WHERE key=?').get(BACKFILL_MARKER)).toEqual({ key: BACKFILL_MARKER });
 });
 it('seeds a synthetic actor through ordinary auth middleware and keeps other bearers invalid', async () => {
   const token = randomBytes(32).toString('hex');

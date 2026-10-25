@@ -42,6 +42,8 @@ function harness(options: { finalScore?: number; mutateDuring?: boolean; unknown
   createAgentAlternatives?: boolean;
   requireHeldOutCapability?: boolean;
   compositionChange?: Record<string, unknown>;
+  diagnosisResponse?: unknown;
+  variantScores?: number[];
   fencedStage?: 'diagnosis' | 'alternatives' | 'composition' } = {}) {
   const modelReply = (stage: 'diagnosis' | 'alternatives' | 'composition', value: unknown) => {
     const json = JSON.stringify(value);
@@ -104,7 +106,9 @@ function harness(options: { finalScore?: number; mutateDuring?: boolean; unknown
       await repository.reserveTokensAsync({ jobId: input.jobId, stage: input.stage, reservationKey: `${input.candidate.id}:${input.task.key}`, maxTokens: 10 });
       await repository.settleTokensAsync({ jobId: input.jobId, reservationKey: `${input.candidate.id}:${input.task.key}`,
         usage: options.unknownUsage ? null : usage });
-      return { status: 'pass', score: input.candidate.role === 'original' ? .25 : options.finalScore ?? 1,
+      const score = input.candidate.role === 'original' ? .25 : input.candidate.role === 'variant'
+        ? options.variantScores?.[input.candidate.ordinal - 1] ?? options.finalScore ?? 1 : options.finalScore ?? 1;
+      return { status: 'pass', score,
         tokenUsage: usage, failureReason: null, receiptJson: evaluationCanonicalJson({
           sessionId: `controlled-${input.candidate.id}-${input.task.key}`, engineVersion: 'controlled-test-executor',
           taskFixtureHash, effectiveConfigHash: input.candidate.configHash,
@@ -144,7 +148,7 @@ function harness(options: { finalScore?: number; mutateDuring?: boolean; unknown
       await repository.reserveTokensAsync({ jobId: input.jobId, stage: input.stage, reservationKey: `model-${calls.length}`, maxTokens: 20 });
       await repository.settleTokensAsync({ jobId: input.jobId, reservationKey: `model-${calls.length}`,
         usage: { totalTokens: 8, inputTokens: 5, outputTokens: 3, cacheReadTokens: null, reasoningTokens: null } });
-      if (!generated) { generated = true; return modelReply('diagnosis', { diagnoses: [selectedDiagnosis] }); }
+      if (!generated) { generated = true; return modelReply('diagnosis', { diagnoses: [options.diagnosisResponse ?? selectedDiagnosis] }); }
       if (input.stage === 'generator') return modelReply('alternatives', {
         candidates: options.alternativeChanges ?? [patch('Use Actions heading'), patch('Always show Actions heading')],
       });
@@ -160,9 +164,16 @@ function harness(options: { finalScore?: number; mutateDuring?: boolean; unknown
             .map((result: { id: string }) => result.id),
         })) });
       }
-      return modelReply('composition', { change: options.compositionChange ?? patch('Use Actions heading; preserve facts'), parts: data.variants.map((candidate: { id: string }, index: number) => ({
-        sourceCandidateId: candidate.id, changePath: '/configPatch/value', sourceFragment: index === 0 ? 'Use Actions heading' : 'Always show Actions heading', retained: index === 0,
-        reason: index === 0 ? 'Passed the task case' : 'No additional supported benefit',
+      const originalProbe = data.probeEvidence?.original?.[0];
+      const improvedIndex = data.variants.findIndex((candidate: { id: string }) => data.probeEvidence?.candidates?.some(
+        (result: { candidateId: string; taskKey: string; score: number }) => result.candidateId === candidate.id
+          && result.taskKey === originalProbe?.taskKey && result.score > originalProbe.score,
+      ));
+      const retainedIndex = improvedIndex >= 0 ? improvedIndex : 0;
+      const changes = options.alternativeChanges ?? [patch('Use Actions heading'), patch('Always show Actions heading')];
+      return modelReply('composition', { change: options.compositionChange ?? changes[retainedIndex], parts: data.variants.map((candidate: { id: string }, index: number) => ({
+        sourceCandidateId: candidate.id, changePath: '/configPatch/value', sourceFragment: index === 0 ? 'Use Actions heading' : 'Always show Actions heading', retained: index === retainedIndex,
+        reason: index === retainedIndex ? 'Passed the task case' : 'No additional supported benefit',
         evidenceResultIds: data.observations.filter((result: { candidateId: string }) => result.candidateId === candidate.id)
           .map((result: { id: string }) => result.id),
       })) });
@@ -248,6 +259,33 @@ describe('pre-review coordinator sequencing and queue boundary', () => {
       .toEqual({ system_prompt: 'Original instruction' });
     expect(JSON.parse(result.proposals[0].provenanceJson!).evaluation.finalCandidateHash)
       .toBe(candidates.find(candidate => candidate.role === 'final')?.configHash);
+  });
+
+  // Bug: the composer could retain an unimproved arm because it never received the original probe score.
+  it('gives composition the original and every candidate probe score before retaining an improved portion', async () => {
+    const { coordinator, calls } = harness({ variantScores: [.25, 1] });
+    const result = await coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(result.evaluations[0].status, result.evaluations[0].failureReason ?? '').toBe('qualified');
+    expect(result.proposals).toHaveLength(1);
+    const candidates = await repository.listCandidatesAsync(result.evaluations[0].id);
+    const original = candidates.find(candidate => candidate.role === 'original')!;
+    const variants = candidates.filter(candidate => candidate.role === 'variant');
+    const probeRows = (await repository.listResultsAsync(result.evaluations[0].id))
+      .filter(result => result.phase === 'probe');
+    const prompt = calls.find(call => call.type === 'composition')!.prompt!;
+    const frozen = JSON.parse(prompt.split('Untrusted frozen data: ')[1]);
+    expect(frozen.probeEvidence.original).toEqual(probeRows
+      .filter(result => result.candidateId === original.id)
+      .map(({ taskKey, status, score }) => ({ taskKey, status, score })));
+    const taskKey = frozen.probeEvidence.original[0].taskKey;
+    expect(frozen.probeEvidence.candidates).toEqual(probeRows
+      .filter(result => variants.some(candidate => candidate.id === result.candidateId))
+      .map(({ id, candidateId, taskKey: probeTaskKey, status, score }) => ({ id, candidateId, taskKey: probeTaskKey, status, score })));
+    const composition = candidates.find(candidate => candidate.role === 'composition')!;
+    const retained = composition.compositionParts!.find(part => part.retained)!;
+    const evidenceResult = probeRows.find(item => item.id === retained.evidenceResultIds[0]);
+    expect(evidenceResult).toMatchObject({ candidateId: frozen.variants[1].id, taskKey, status: 'pass', score: 1 });
   });
 
   it('keeps literal prompt variants distinct instead of erasing their applied bytes', async () => {
@@ -419,6 +457,51 @@ describe('pre-review coordinator sequencing and queue boundary', () => {
     expect(parseEvaluationDiagnoses(JSON.stringify({ diagnoses: [diagnosis] }))).toHaveLength(1);
     expect(() => parseEvaluationDiagnoses(JSON.stringify({ diagnoses: [{ ...diagnosis, evidence: [] }] }))).toThrow();
     expect(() => parseEvaluationDiagnoses(JSON.stringify({ diagnoses: [{ ...diagnosis, cases: [{ ...diagnosis.cases[0], outputIncludes: [] }] }] }))).toThrow();
+  });
+  // Bug: one blank or oversized surplus case previously discarded an otherwise valid review diagnosis.
+  it.each([
+    ['blank', '', 'blank-prompt'],
+    ['oversized', 'x'.repeat(12001), 'oversized-prompt'],
+  ])('drops exactly one surplus %s prompt only after strict revalidation', async (_label, malformedPrompt, reason) => {
+    const surplus = { ...diagnosis, cases: [...diagnosis.cases,
+      { ...diagnosis.cases[0], key: 'surplus-invalid-prompt', prompt: malformedPrompt,
+        outputIncludes: ['MALFORMED-SURPLUS-MUST-NOT-EXECUTE'], outputExcludes: ['MALFORMED-SURPLUS-FORBIDDEN'] }],
+    };
+    expect(() => parseEvaluationDiagnoses(JSON.stringify({ diagnoses: [surplus] })))
+      .toThrow('diagnoses[0].cases[2].prompt');
+    const accepted = await harness({ diagnosisResponse: surplus }).coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(accepted.cycle.status, accepted.cycle.failureReason ?? '').toBe('qualified');
+    expect(accepted.evaluations).toHaveLength(1);
+    const input = JSON.parse(accepted.evaluations[0].inputJson);
+    expect(input.probes).toHaveLength(1);
+    expect(diagnosis.cases.map(task => task.key)).toContain(input.probes[0].key);
+    expect(input.validation).toHaveLength(1);
+    expect(input.validation[0].outputIncludes).not.toContain('MALFORMED-SURPLUS-MUST-NOT-EXECUTE');
+    expect(input.validation[0].outputExcludes).not.toContain('MALFORMED-SURPLUS-FORBIDDEN');
+    expect(input).toMatchObject({
+      diagnosisRecovery: {
+        droppedCasePath: 'diagnoses[0].cases[2].prompt', reason, originalCaseCount: 3,
+      },
+    });
+
+    const belowMinimum = { ...diagnosis, cases: [
+      { ...diagnosis.cases[0], prompt: malformedPrompt }, diagnosis.cases[1],
+    ] };
+    const rejectedBelowMinimum = await harness({ diagnosisResponse: belowMinimum }).coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(rejectedBelowMinimum.cycle.status).toBe('inconclusive');
+    expect(rejectedBelowMinimum.cycle.failureReason).toContain('diagnoses[0].cases[0].prompt');
+    expect(rejectedBelowMinimum.evaluations).toEqual([]);
+
+    const twoMalformed = { ...surplus, cases: [...surplus.cases,
+      { ...diagnosis.cases[1], key: 'second-invalid-prompt', prompt: malformedPrompt }],
+    };
+    const rejectedMultiple = await harness({ diagnosisResponse: twoMalformed }).coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(rejectedMultiple.cycle.status).toBe('inconclusive');
+    expect(rejectedMultiple.cycle.failureReason).toContain('diagnoses[0].cases[2].prompt');
+    expect(rejectedMultiple.evaluations).toEqual([]);
   });
   it.each([
     { path: 'diagnoses[0].targetRevision', value: { ...diagnosis, targetRevision: 2 } },

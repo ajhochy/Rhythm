@@ -5,6 +5,7 @@ import { AgentConfigsRepository, type AgentConfigInput } from '../repositories/a
 import { WorkspaceRepository } from '../repositories/workspace_repository';
 import { loadQualificationFixtureAuthority, qualificationSyntheticActorToken } from './qualification_fixture_authority';
 import { projectAgentProfileAfterWrite } from './agent_profile_projection_service';
+import { BACKFILL_MARKER } from './obsidian_scope_backfill';
 /** Public identity/profile configuration, plus an opt-in disposable ordinary auth session. */
 export function bootstrapQualificationFixture(phase:'seed'|'project'='seed'):void {
   const m=loadQualificationFixtureAuthority();if(!m)return;
@@ -35,7 +36,8 @@ export function bootstrapQualificationFixture(phase:'seed'|'project'='seed'):voi
   if(!db.prepare('SELECT 1 FROM qualification_fixture_bootstrap WHERE source_revision=?').get(m.sourceRevision)){
     if(db.prepare('SELECT 1 FROM agent_sessions LIMIT 1').get())throw new Error('qualification bootstrap requires fresh session store');
     if(m.profileSeedPath){
-      const profiles=JSON.parse(readFileSync(m.profileSeedPath,'utf8')).profiles as Array<AgentConfigInput & {revision:number}>;
+      const seed=JSON.parse(readFileSync(m.profileSeedPath,'utf8')) as {profiles:Array<AgentConfigInput & {revision:number}>;preserveCapturedProfileSemantics?:boolean};
+      const profiles=seed.profiles;
       const keys=['label','icon','enabled','isAgent','isManager','systemPrompt','allowedMcpsJson','allowedSkillsJson','corePermissionsJson','allowedDelegatesJson','modelProvider','modelId','ocAgent','sessionSelectable','schedulable','reasoningEffort','autoApproveActions'] as const;
       if(!Array.isArray(profiles) || profiles.length>16)throw new Error('qualification profiles invalid');
       const repo=new AgentConfigsRepository();
@@ -45,6 +47,8 @@ export function bootstrapQualificationFixture(phase:'seed'|'project'='seed'):voi
         if(repo.getById(profile.id))repo.update(profile.id,input);else repo.insert({...input,id:profile.id});
         db.prepare('UPDATE agent_configs SET revision=? WHERE id=?').run(profile.revision,profile.id);
       }
+      if(seed.preserveCapturedProfileSemantics===true)db.prepare('INSERT INTO schema_meta(key,value) VALUES (?,?) ON CONFLICT(key) DO NOTHING')
+        .run(BACKFILL_MARKER,new Date().toISOString());
     }
     db.prepare('INSERT INTO qualification_fixture_bootstrap(source_revision) VALUES (?)').run(m.sourceRevision);
   }
