@@ -100,6 +100,145 @@ export class ClaudeTriggersRepository {
       .run(taskId, triggeredByUserId);
   }
 
+  /**
+   * Atomically creates one pending trigger for a signed webhook delivery.
+   * The receipt intentionally outlives the queue row: a provider can retry
+   * after the desktop client has already consumed the original trigger.
+   */
+  async enqueueWebhookOnceAsync(input: {
+    triggeredByUserId: number | null;
+    scheduledTaskId: string | null;
+    webhookEndpointId: string;
+    recipeId: string | null;
+    prompt: string;
+    deliveryIdentity: string;
+    createdAt: string;
+    expiresAt: string | null;
+  }): Promise<{ triggerId: number; inserted: boolean }> {
+    if (env.dbClient === 'postgres') {
+      const client = await getPostgresPool().connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(
+          `DELETE FROM agent_webhook_delivery_receipts
+            WHERE expires_at IS NOT NULL AND expires_at <= $1`,
+          [input.createdAt],
+        );
+        const receipt = await client.query(
+          `INSERT INTO agent_webhook_delivery_receipts
+             (webhook_endpoint_id, delivery_identity, created_at, expires_at)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (webhook_endpoint_id, delivery_identity) DO NOTHING
+           RETURNING trigger_id`,
+          [input.webhookEndpointId, input.deliveryIdentity, input.createdAt, input.expiresAt],
+        );
+        if (receipt.rows.length === 0) {
+          const existing = await client.query(
+            `SELECT trigger_id
+               FROM agent_webhook_delivery_receipts
+              WHERE webhook_endpoint_id = $1 AND delivery_identity = $2
+              FOR UPDATE`,
+            [input.webhookEndpointId, input.deliveryIdentity],
+          );
+          const triggerId = Number(existing.rows[0]?.trigger_id);
+          if (!Number.isSafeInteger(triggerId)) {
+            throw new Error('Webhook delivery receipt is missing its trigger');
+          }
+          await client.query('COMMIT');
+          return { triggerId, inserted: false };
+        }
+
+        const trigger = await client.query(
+          `INSERT INTO pending_claude_triggers
+             (task_id, triggered_by_user_id, scheduled_task_id, webhook_endpoint_id,
+              recipe_id, prompt, created_at)
+           VALUES (NULL, $1, $2, $3, $4, $5, $6)
+           RETURNING id`,
+          [
+            input.triggeredByUserId,
+            input.scheduledTaskId,
+            input.webhookEndpointId,
+            input.recipeId,
+            input.prompt,
+            input.createdAt,
+          ],
+        );
+        const triggerId = Number(trigger.rows[0]?.id);
+        if (!Number.isSafeInteger(triggerId)) {
+          throw new Error('Webhook trigger insert did not return an id');
+        }
+        await client.query(
+          `UPDATE agent_webhook_delivery_receipts
+              SET trigger_id = $1
+            WHERE webhook_endpoint_id = $2 AND delivery_identity = $3`,
+          [triggerId, input.webhookEndpointId, input.deliveryIdentity],
+        );
+        await client.query('COMMIT');
+        return { triggerId, inserted: true };
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      } finally {
+        client.release();
+      }
+    }
+
+    const db = getDb();
+    return db.transaction(() => {
+      db.prepare(
+        `DELETE FROM agent_webhook_delivery_receipts
+          WHERE expires_at IS NOT NULL AND expires_at <= ?`,
+      ).run(input.createdAt);
+      const receipt = db.prepare(
+        `INSERT INTO agent_webhook_delivery_receipts
+           (webhook_endpoint_id, delivery_identity, created_at, expires_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(webhook_endpoint_id, delivery_identity) DO NOTHING`,
+      ).run(
+        input.webhookEndpointId,
+        input.deliveryIdentity,
+        input.createdAt,
+        input.expiresAt,
+      );
+      if (receipt.changes === 0) {
+        const existing = db.prepare(
+          `SELECT trigger_id
+             FROM agent_webhook_delivery_receipts
+            WHERE webhook_endpoint_id = ? AND delivery_identity = ?`,
+        ).get(input.webhookEndpointId, input.deliveryIdentity) as { trigger_id: number } | undefined;
+        const triggerId = Number(existing?.trigger_id);
+        if (!Number.isSafeInteger(triggerId)) {
+          throw new Error('Webhook delivery receipt is missing its trigger');
+        }
+        return { triggerId, inserted: false };
+      }
+
+      const trigger = db.prepare(
+        `INSERT INTO pending_claude_triggers
+           (task_id, triggered_by_user_id, scheduled_task_id, webhook_endpoint_id,
+            recipe_id, prompt, created_at)
+         VALUES (NULL, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        input.triggeredByUserId,
+        input.scheduledTaskId,
+        input.webhookEndpointId,
+        input.recipeId,
+        input.prompt,
+        input.createdAt,
+      );
+      const triggerId = Number(trigger.lastInsertRowid);
+      if (!Number.isSafeInteger(triggerId)) {
+        throw new Error('Webhook trigger insert did not return an id');
+      }
+      db.prepare(
+        `UPDATE agent_webhook_delivery_receipts
+            SET trigger_id = ?
+          WHERE webhook_endpoint_id = ? AND delivery_identity = ?`,
+      ).run(triggerId, input.webhookEndpointId, input.deliveryIdentity);
+      return { triggerId, inserted: true };
+    }).immediate();
+  }
+
   async listAllAsync(): Promise<PendingClaudeTrigger[]> {
     const sql = `${selectSql()} ORDER BY pct.created_at ASC`;
     if (env.dbClient === 'postgres') {

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import Database from 'better-sqlite3';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createApp } from '../app';
 import { setDb } from '../database/db';
@@ -79,13 +79,18 @@ describe('coverage gap — webhook management and inbound trigger delivery', () 
     return endpoint;
   }
 
-  async function receive(endpoint: Endpoint, body: string) {
+  async function receive(
+    endpoint: Endpoint,
+    body: string,
+    extraHeaders: Record<string, string> = {},
+  ) {
     const signature = crypto.createHmac('sha256', endpoint.secret).update(body).digest('hex');
     return fetch(`${baseUrl}/agent-webhooks/${endpoint.id}/receive`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
         'x-signature-sha256': `sha256=${signature}`,
+        ...extraHeaders,
       },
       body,
     });
@@ -166,5 +171,94 @@ describe('coverage gap — webhook management and inbound trigger delivery', () 
       triggers,
       'A repeated signed inbound delivery must leave one durable trigger so it cannot start duplicate agent work.',
     ).toHaveLength(1);
+
+    const inspectedResponse = await fetch(`${baseUrl}/agent-webhooks/${endpoint.id}`, {
+      headers: authHeader,
+    });
+    expect(inspectedResponse.status).toBe(200);
+    expect(await inspectedResponse.json()).toMatchObject({ triggerCount: 1 });
   });
+
+  it('keeps a sender-identified retry consumed instead of requeuing it as new work', async () => {
+    // Bug this catches: expiring a provider's delivery ID requeues it after the original trigger is consumed.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-10-25T16:00:00.000Z'));
+      const endpoint = await createEndpoint('Durable delivery receipt endpoint');
+      const deliveryHeaders = { 'x-github-delivery': 'gap-webhook-delivery-001' };
+      const originalBody = JSON.stringify({
+        event: 'plan.updated',
+        summary: 'The original provider delivery',
+        notePath: 'Plans/Original.md',
+      });
+      const retryBody = JSON.stringify({
+        event: 'plan.updated',
+        summary: 'A retry must reuse the original delivery identity',
+        notePath: 'Plans/Retry.md',
+      });
+
+      const first = await receive(endpoint, originalBody, deliveryHeaders);
+      expect(first.status).toBe(200);
+      expect(await first.json()).toEqual({ status: 'queued' });
+
+      const immediateRetry = await receive(endpoint, retryBody, deliveryHeaders);
+      expect(immediateRetry.status).toBe(200);
+      expect(await immediateRetry.json()).toEqual({ status: 'queued' });
+
+      const initialTriggersResponse = await fetch(`${baseUrl}/claude-triggers`, { headers: authHeader });
+      expect(initialTriggersResponse.status).toBe(200);
+      const initialTriggers = await initialTriggersResponse.json() as Array<{ id: number; prompt: string }>;
+      expect(initialTriggers).toHaveLength(1);
+      const [initialTrigger] = initialTriggers;
+      expect(initialTrigger).toBeDefined();
+      expect(initialTrigger!.prompt).toContain('The original provider delivery');
+      expect(initialTrigger!.prompt).not.toContain('A retry must reuse the original delivery identity');
+      const consumed = await fetch(`${baseUrl}/claude-triggers/${initialTrigger!.id}`, {
+        method: 'DELETE',
+        headers: authHeader,
+      });
+      expect(consumed.status).toBe(204);
+
+      vi.setSystemTime(new Date('2026-10-25T16:05:00.001Z'));
+      const retry = await receive(endpoint, retryBody, deliveryHeaders);
+      expect(retry.status).toBe(200);
+      expect(await retry.json()).toEqual({ status: 'queued' });
+
+      const retriedTriggersResponse = await fetch(`${baseUrl}/claude-triggers`, { headers: authHeader });
+      expect(retriedTriggersResponse.status).toBe(200);
+      expect(await retriedTriggersResponse.json()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('deduplicates a headerless retry across a replay-window boundary', async () => {
+    // Bug this catches: a retry seconds apart can cross a fixed time bucket and queue duplicate work.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const endpoint = await createEndpoint('Rolling replay-window endpoint');
+      const body = JSON.stringify({
+        event: 'plan.updated',
+        summary: 'A headerless signed delivery at the replay boundary',
+        notePath: 'Plans/Boundary.md',
+      });
+
+      vi.setSystemTime(new Date('2026-10-25T16:49:59.999Z'));
+      const first = await receive(endpoint, body);
+      expect(first.status).toBe(200);
+      expect(await first.json()).toEqual({ status: 'queued' });
+
+      vi.setSystemTime(new Date('2026-10-25T16:50:00.001Z'));
+      const retry = await receive(endpoint, body);
+      expect(retry.status).toBe(200);
+      expect(await retry.json()).toEqual({ status: 'queued' });
+
+      const triggerResponse = await fetch(`${baseUrl}/claude-triggers`, { headers: authHeader });
+      expect(triggerResponse.status).toBe(200);
+      expect(await triggerResponse.json()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
 });
