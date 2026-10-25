@@ -8,7 +8,12 @@ import { runMigrations } from '../../database/migrations';
 import { AgentConfigsRepository } from '../../repositories/agent_configs_repository';
 import { AgentSkillsRepository } from '../../repositories/agent_skills_repository';
 
-const engineState = vi.hoisted(() => ({ reloaded: false, ledgerPath: '', unscoredRoot: false }));
+const engineState = vi.hoisted(() => ({
+  reloaded: false,
+  ledgerPath: '',
+  unscoredRoot: false,
+  routedLeaseRemaining: null as number | null,
+}));
 
 vi.mock('../agent_runner', () => ({
   resolveRunModel: () => ({ providerID: 'anthropic', modelID: 'claude-sonnet-4-6' }),
@@ -63,6 +68,11 @@ vi.mock('../opencode_client_service', () => ({
         ? { id: 'root-session' } : { error: 'evaluation fixture server was not scoped into the session' };
     }
     async prompt(sessionId: string) {
+      const leaseCost = sessionId === 'root-session' ? 8 : sessionId === 'routed-session' ? 9 : 0;
+      if (engineState.routedLeaseRemaining !== null && leaseCost > 0) {
+        if (engineState.routedLeaseRemaining < leaseCost) return null;
+        engineState.routedLeaseRemaining -= leaseCost;
+      }
       if (sessionId === 'routed-session') {
         writeFileSync(engineState.ledgerPath, JSON.stringify({
           server: 'evaluation-heldout', tool: 'read_heldout', callId: 'routed-read-heldout',
@@ -144,6 +154,7 @@ const originalKill = process.kill;
 afterEach(() => {
   globalThis.fetch = originalFetch;
   process.kill = originalKill;
+  engineState.routedLeaseRemaining = null;
   vi.restoreAllMocks();
 });
 
@@ -269,11 +280,12 @@ describe('evaluation worker runtime receipt contract', () => {
       expect(execution.delegationHistory?.root.messages[0]?.info.id).toBe('validation-tool-message');
 
       writeFileSync(engineState.ledgerPath, '');
-      // Bug: a routed effect could fail while the unrelated root session supplied the scored held-out answer.
+      // Bug this catches: an unscored root prompt spent eight of a 16-call lease before the nine-call selected child.
       const routedBase = { ...base, candidateId: 'recipe-original', kind: 'refine-recipe' as const,
         targetRef: 'recipe:daily-brief', changeJson: null };
       const routedPrepared = await materializeOrgEvaluationCandidateAsync(routedBase);
       engineState.unscoredRoot = true;
+      engineState.routedLeaseRemaining = 16;
       const routed = await executeOrgEvaluationTaskAsync({
         ...routedBase, expectedManifestHash: routedPrepared.manifestHash,
         task: { key: 'held-fixture-case', prompt: 'Return the held-out answer.', outputIncludes: [], outputExcludes: [] },
@@ -290,6 +302,7 @@ describe('evaluation worker runtime receipt contract', () => {
       expect(routedHeldout?.turnId).toBe(routed.scoredAnswer?.turnId);
       expect(routedHeldout?.partIndex).toBeLessThan(routed.scoredAnswer?.partIndex ?? -1);
       engineState.unscoredRoot = false;
+      engineState.routedLeaseRemaining = null;
 
       writeFileSync(engineState.ledgerPath, JSON.stringify({
         server: 'evaluation-heldout', tool: 'read_heldout', callId: 'read-heldout',

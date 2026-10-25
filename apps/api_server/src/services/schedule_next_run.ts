@@ -38,7 +38,11 @@ export function computeNextRun(opts: {
       // Strategy: use Intl to format the original afterDate in the target tz,
       // compute the offset, and apply it.
       const offset = afterDate.getTime() - localNow.getTime();
-      return new Date(d.getTime() + offset).toISOString();
+      const utc = new Date(d.getTime() + offset);
+      // Recurring schedules are minute-granular, so their derived storage
+      // value must not depend on when this calculation happens within a second.
+      utc.setUTCMilliseconds(0);
+      return utc.toISOString();
     };
 
     if (scheduleType === 'once') {

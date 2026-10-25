@@ -912,9 +912,9 @@ export async function executeOrgEvaluationTaskAsync(request: EvaluationExecuteRe
       request.model.providerID, undefined, 'default',
     );
     if (!session.id) throw new Error(session.error ?? 'Evaluation engine did not create a session');
-    // An evaluation creates one root session for this prompt. Engine history may split its
-    // tool call and terminal text into separate message records, so receipt ordering uses
-    // this root-session logical turn while each persisted part retains its real message ID.
+    // A root-scored evaluation may split its tool call and terminal text into separate
+    // message records, so receipt ordering uses this logical turn while each persisted
+    // part retains its real message ID.
     const logicalTurnId = session.id;
     if (request.kind === 'tool-install') {
       if (!profileId) throw new Error('Managed tool test lacks an exact profile');
@@ -929,17 +929,24 @@ export async function executeOrgEvaluationTaskAsync(request: EvaluationExecuteRe
       sessions.setSdkSessionId(copied.id, session.id);
       sessions.updateStatus(copied.id, 'working');
     }
-    const response = await engine.prompt(
-      session.id, externalAdoptionTaskPrompt(request), request.model, request.workspacePath,
-      profileId ? { agent: profileId } : {},
-    );
-    if (!response) throw new Error('Evaluation engine produced no response');
-    const rootHistory = await strictEngineHistoryAsync(engine, session.id, request.workspacePath);
+    let rootHistory: DelegationEngineMessage[] = [];
+    let output = '';
+    let toolEvents: EvaluationWorkerToolEvent[] = [];
+    if (!selectedRouteUsesHeldout) {
+      const response = await engine.prompt(
+        session.id, externalAdoptionTaskPrompt(request), request.model, request.workspacePath,
+        profileId ? { agent: profileId } : {},
+      );
+      if (!response) throw new Error('Evaluation engine produced no response');
+      rootHistory = await strictEngineHistoryAsync(engine, session.id, request.workspacePath);
+      if (rootHistory.flatMap((message) => message.parts).length === 0) {
+        throw new Error('Evaluation engine history was empty');
+      }
+      output = response.parts.filter((part) => part.type === 'text')
+        .map((part) => 'text' in part ? String(part.text) : '').join('\n');
+      toolEvents = toolEventsFromHistory(rootHistory, logicalTurnId);
+    }
     const historyParts = rootHistory.flatMap((message) => message.parts);
-    if (historyParts.length === 0) throw new Error('Evaluation engine history was empty');
-    const output = response.parts.filter((part) => part.type === 'text')
-      .map((part) => 'text' in part ? String(part.text) : '').join('\n');
-    const toolEvents = toolEventsFromHistory(rootHistory, logicalTurnId);
     const ledgerPath = join(request.workerRoot, 'mcp-fixture', 'effects.jsonl');
     let fixtureToolEvents = fixtureToolEventsFromLedger(ledgerPath);
     const graph = projectedDelegationGraph(request, db);

@@ -423,7 +423,7 @@ function configureHeldOutFixtureServer(configPath: string, baseURL: string): voi
   parsed.mcp[EVALUATION_HELDOUT_SERVER] = { type: 'remote', url: baseURL, oauth: false };
   chmodSync(configPath, 0o600);
   try { writeFileSync(configPath, JSON.stringify(parsed), { mode: 0o600 }); }
-  finally { chmodSync(configPath, 0o400); }
+  finally { chmodSync(configPath, 0o600); }
 }
 
 async function requestBody(request: IncomingMessage): Promise<string> {

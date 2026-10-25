@@ -1,9 +1,35 @@
 import { describe, expect, it } from 'vitest';
 import { compareScheduleTiming } from '../org_evaluation_schedule_timing';
+import { computeNextRun } from '../schedule_next_run';
 
 const afterSpringForwardWeekend = new Date('2026-03-06T16:00:00.000Z');
 
 describe('org evaluation schedule timing', () => {
+  // Bug this catches: .123/.987 prepare/run clocks hashed different next_run_at values for one recurring schedule.
+  it('normalizes recurring prepare/run milliseconds but preserves an explicit one-shot instant', () => {
+    const schedule = {
+      scheduleType: 'daily',
+      scheduledTime: '07:30',
+      timezone: 'America/Los_Angeles',
+    };
+    const preparedNextRunAt = computeNextRun({
+      ...schedule,
+      after: new Date('2026-01-15T15:00:00.123Z'),
+    });
+    const runNextRunAt = computeNextRun({
+      ...schedule,
+      after: new Date('2026-01-15T15:00:00.987Z'),
+    });
+
+    expect(preparedNextRunAt).toBe('2026-01-15T15:30:00.000Z');
+    expect(runNextRunAt).toBe(preparedNextRunAt);
+    expect(computeNextRun({
+      scheduleType: 'once',
+      runAt: '2026-01-15T15:30:00.987Z',
+      after: new Date('2026-01-15T15:00:00.123Z'),
+    })).toBe('2026-01-15T15:30:00.987Z');
+  });
+
   // Bug this catches: UTC-only comparison missed a changed Los Angeles cron after the DST offset changes.
   it('compares two production-scheduler fires across the Los Angeles spring DST boundary', () => {
     const result = compareScheduleTiming({

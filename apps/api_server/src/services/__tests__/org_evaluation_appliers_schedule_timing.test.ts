@@ -12,6 +12,7 @@ import {
   registerProposalValidator,
   resetProposalPluginsForTests,
 } from '../org_proposal_apply_service';
+import { revertProposal } from '../org_proposal_apply';
 import { computeNextRun } from '../agentSchedulerService';
 import { registerAllProposalAppliers } from '../org_proposal_appliers_wiring';
 import { runRecipeScheduleEffectsAsync } from '../org_evaluation_recipe_schedule_effects';
@@ -57,6 +58,45 @@ afterEach(() => {
 });
 
 describe('evaluated refine-task schedule timing', () => {
+  // Bug this catches: refine-task apply and revert persisted clock milliseconds into hashed next_run_at values.
+  it('persists normalized recurring next runs across sub-second apply and revert clocks', async () => {
+    vi.setSystemTime(new Date('2026-01-15T15:00:00.123Z'));
+    const tasks = new AgentScheduledTasksRepository();
+    const task = await tasks.createAsync({
+      name: 'Sub-second evaluation digest',
+      scheduleType: 'daily',
+      scheduledTime: '06:30',
+      timezone: 'America/Los_Angeles',
+      prompt: 'Produce the digest.',
+    });
+    const proposals = new AgentOrgProposalsRepository();
+    const proposal = await proposals.createAsync({
+      kind: 'refine-task',
+      risk: 'high',
+      title: 'Move digest to 07:30',
+      targetRef: `scheduled_task:${task.id}`,
+      changeJson: JSON.stringify({ taskPatch: {
+        scheduledTaskId: task.id,
+        field: 'scheduledTime',
+        value: '07:30',
+      } }),
+    });
+
+    const outcome = await applyApprovedProposalAsync({
+      proposal,
+      decidedByUserId: 0,
+      finalizePostApply: async () => null,
+      measure: async () => 'skipped',
+    });
+    expect(outcome.kind).toBe('applied');
+    if (outcome.kind !== 'applied') throw new Error('Expected refine-task approval to apply');
+    expect((await tasks.findByIdAsync(task.id))?.nextRunAt).toBe('2026-01-15T15:30:00.000Z');
+
+    vi.setSystemTime(new Date('2026-01-15T15:00:00.987Z'));
+    expect(await revertProposal(outcome.proposal)).toBe('reverted');
+    expect((await tasks.findByIdAsync(task.id))?.nextRunAt).toBe('2026-01-16T14:30:00.000Z');
+  });
+
   // Bug this catches: approval changed a daily wall-clock field but left production dispatch at the old next_run_at.
   it('atomically persists the shared-scheduler next run for an approved Los Angeles time change', async () => {
     const tasks = new AgentScheduledTasksRepository();
