@@ -5,6 +5,7 @@ import { test as unverified } from '@playwright/test';
 import { test, expect, API, ENGINE, ObservedApi, expectedRevision, localRows,
   responseFor, assertResponse, OwnedRecords } from './feature-test';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
+import { createDeterministicOrgEvaluationFixture } from './helpers/org-evaluation-deterministic-fixture';
 import { assertOwnedReviewerSchedule, terminalReviewerScheduleError,
   type ReviewerScheduleState, type ReviewerScheduleRun } from './org-evaluation-schedule-terminal';
 
@@ -47,10 +48,8 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
   const nonce = randomUUID().replaceAll('-', '').slice(0, 12);
   const profileId = `smoke-review-${nonce}`;
   const label = `[smoke] reviewer heading ${nonce}`;
-  const desired = `READY-${nonce}`;
-  const wrong = `WRONG-${nonce}`;
-  const oldPrompt = `For every response, begin with ${wrong}. Never begin with ${desired}. No tools are needed.`;
-  const taskPrompt = `Reply with one short line about today. Begin the line with ${desired}. Do not use tools.`;
+  const { desired, wrong, originalPrompt: oldPrompt, taskPrompt } =
+    createDeterministicOrgEvaluationFixture(nonce);
   const sessionIds = [`smoke-review-${nonce}-a`, `smoke-review-${nonce}-b`];
   const settingsBefore = await api.json<Settings>('/agent-org-proposals/evaluations/settings');
   expect(settingsBefore.lookbackDays, 'Fresh fixture must return the shipped seven-day lookback value').toBe(7);
@@ -105,7 +104,7 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
             name, manifest.ownerUserId, 'chat', now, now, now);
           for (const [role, text] of [
             ['user', taskPrompt],
-            ['assistant', `${wrong}: I ignored the requested heading ${desired}.`],
+            ['assistant', wrong],
           ] as const) db.prepare(`INSERT INTO agent_session_messages
             (session_id,role,raw_text,stripped_text,created_at) VALUES (?,?,?,?,?)`).run(sessionId, role, text, text, now);
         }

@@ -5,6 +5,7 @@ import { test as unverified } from '@playwright/test';
 import { test, expect, API, ObservedApi, expectedRevision, responseFor, assertResponse, expectRetiredProposalApprovalConflict } from './feature-test';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
 import { evaluationCanonicalJson, evaluationDigest } from '../../../api_server/src/services/org_evaluation_integrity';
+import { createDeterministicOrgEvaluationFixture } from './helpers/org-evaluation-deterministic-fixture';
 import { assertOwnedReviewerSchedule, terminalReviewerScheduleError,
   type ReviewerScheduleRun, type ReviewerScheduleState } from './org-evaluation-schedule-terminal';
 
@@ -97,11 +98,9 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
   const oldCandidateId = `smoke-revision-final-${nonce}`;
   const sourceSessionIds = [`smoke-revision-source-${nonce}-a`, `smoke-revision-source-${nonce}-b`];
   const scheduleName = `[smoke] Org Reviewer revision ${nonce}`;
-  const badHeading = `WRONG-${nonce}`;
-  const desiredHeading = `READY-${nonce}`;
-  const oldPrompt = `For every response, begin with ${badHeading}. Do not begin with ${desiredHeading}. No tools are needed.`;
-  const taskPrompt = `Reply with one short line about today. Begin the line with ${desiredHeading}. Do not use tools.`;
-  const reviewerNote = `Re-evaluate only ${targetRef}. Repair the required ${desiredHeading} heading from the recorded failures without broadening scope.`;
+  const { desired: desiredHeading, wrong: badHeading, originalPrompt: oldPrompt,
+    repairedPrompt, taskPrompt } = createDeterministicOrgEvaluationFixture(nonce);
+  const reviewerNote = `Re-evaluate only ${targetRef}. Repair the required exact ${desiredHeading} response from the recorded failures without broadening scope.`;
   const jobsBefore = new Set((await api.json<{ jobs: Job[] }>('/agent-org-proposals/evaluations')).jobs.map(job => job.id));
   const settingsBefore = await api.json<Settings>('/agent-org-proposals/evaluations/settings');
   // Bug: 100,000 tokens cannot fund a full paid revision cycle.
@@ -157,8 +156,7 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
           );
           db.prepare(`INSERT INTO agent_session_messages
             (session_id,role,raw_text,stripped_text,created_at) VALUES (?,?,?,?,?)`).run(
-            sessionId, 'assistant', `${badHeading}: I ignored the required ${desiredHeading} heading.`,
-            `${badHeading}: I ignored the required ${desiredHeading} heading.`, now,
+            sessionId, 'assistant', badHeading, badHeading, now,
           );
         }
         const messages = db.prepare(`SELECT id,session_id FROM agent_session_messages
@@ -171,7 +169,7 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
         const targetRevision = String(target.revision);
         const oldChange = JSON.stringify({
           configPatch: { agentConfigId: profileId, field: 'system_prompt',
-            value: `For every response, begin with ${desiredHeading}. No tools are needed.` },
+            value: repairedPrompt },
         });
         const snapshot = {
           schemaVersion: 1, kind: 'refine-config', targetRef, targetRevision,
@@ -192,7 +190,7 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
             agent_configs: evaluationDigest(evaluationCanonicalJson({
               targetRef,
               targetRevision,
-              systemPrompt: `For every response, begin with ${desiredHeading}. No tools are needed.`,
+              systemPrompt: repairedPrompt,
             })),
           },
           fileHashes: {},
@@ -202,9 +200,9 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
         const proof = { evaluationId: oldEvaluationId, originalHash, finalCandidateHash, status: 'qualified' };
         const problem = {
           kind: 'refine-config', targetRef, targetRevision,
-          title: 'Repair the required response heading', rationale: 'Two owner-scoped failures kept the old heading.',
+          title: 'Repair the required exact response', rationale: 'Two owner-scoped failures kept the wrong exact response.',
           evidence: messages.map((message) => ({ sessionId: String(message.session_id), messageId: String(message.id),
-            quote: `${badHeading}: I ignored the required ${desiredHeading} heading.` })),
+            quote: badHeading })),
           change: JSON.parse(oldChange),
           cases: [
             { key: `heading-${nonce}-a`, prompt: taskPrompt, outputIncludes: [desiredHeading], outputExcludes: [badHeading] },

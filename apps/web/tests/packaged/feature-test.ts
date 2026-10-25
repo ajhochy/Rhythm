@@ -31,7 +31,7 @@ type ApiEngineHealth = {
   message?: unknown;
 };
 
-/** Wait for the API's engine and event-bridge readiness, not only the engine listener. */
+/** Wait for engine readiness; session setup can proceed while the event bridge is unavailable. */
 export async function waitForApiEngineReadiness(
   origin = API,
   { timeoutMs = 20_000, intervalMs = 250 }: { timeoutMs?: number; intervalMs?: number } = {},
@@ -48,7 +48,13 @@ export async function waitForApiEngineReadiness(
       const bridgeLive = payload.bridgeLive === true ? 'true' : String(payload.bridgeLive);
       const message = typeof payload.message === 'string' ? ` message=${payload.message}` : '';
       last = `HTTP ${response.status} status=${status} bridgeLive=${bridgeLive}${message}`;
-      if (response.ok && payload.status === 'ready' && payload.bridgeLive === true) return;
+      const engineReadyWhileBridgeReconnects = payload.status === 'unavailable'
+        && payload.bridgeLive === false
+        && payload.message === 'Opencode engine ready, event bridge unavailable';
+      if (response.ok && (
+        (payload.status === 'ready' && payload.bridgeLive === true)
+        || engineReadyWhileBridgeReconnects
+      )) return;
     } catch (error) {
       last = error instanceof Error ? error.message : String(error);
     }

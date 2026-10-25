@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
+import assert from 'node:assert/strict';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { test as sourceTest } from 'node:test';
 import { join, resolve } from 'node:path';
 import { test as unverified } from '@playwright/test';
 import { test as packagedTest, expect, API, ObservedApi, expectedRevision, responseFor, assertResponse } from './feature-test';
@@ -34,7 +36,9 @@ const sha256 = (bytes: Buffer | string) => createHash('sha256').update(bytes).di
 const snapshotPath = process.env.RHYTHM_ORG_EVALUATION_REAL_SNAPSHOT_PATH;
 const snapshotSha = process.env.RHYTHM_ORG_EVALUATION_REAL_SNAPSHOT_SHA256;
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
+const sourceTestMode = process.env.RHYTHM_ORG_EVALUATION_SOURCE_TEST === '1';
 const title = '[AI Org Reviewer] packaged owner snapshot preserves error history without claiming an improvement @tier:paid-model';
+const noCapturedFailures = 'UNRUN: actual owner snapshot contains no failure rows for selected profiles; recapture before spending a model loan';
 
 const seedFields = {
   label: 'label', icon: 'icon', enabled: 'enabled', isAgent: 'is_agent',
@@ -45,6 +49,29 @@ const seedFields = {
   schedulable: 'schedulable', reasoningEffort: 'reasoning_effort',
   autoApproveActions: 'auto_approve_actions',
 } as const;
+
+type SnapshotFailure = { sessionId: string; profileId: string; sourceStatus: string };
+type SnapshotFailureSource = { tables: Pick<Snapshot['tables'], 'agent_sessions'> };
+
+function selectedSnapshotFailures(snapshot: SnapshotFailureSource, selectedProfileIds: string[]): SnapshotFailure[] {
+  const selected = new Set(selectedProfileIds);
+  const failures = snapshot.tables.agent_sessions
+    .filter(row => selected.has(String(row.profile_id)) && row.status === 'error')
+    .map(row => ({ sessionId: String(row.id), profileId: String(row.profile_id), sourceStatus: String(row.status) }));
+  if (!failures.length) throw new Error(noCapturedFailures);
+  return failures;
+}
+
+function hasCompleteFailureDiagnosisBatches(failures: SnapshotFailure[], batches: Array<{
+  sessionEvidence?: Array<{ sessionId: string; profileId: string; status: string }>;
+}>): boolean {
+  return failures.every(failure => batches.some(batch => {
+    const evidence = batch.sessionEvidence ?? [];
+    return evidence.every(session => session.profileId === failure.profileId) &&
+      evidence.some(session => session.sessionId === failure.sessionId &&
+        session.profileId === failure.profileId && session.status === failure.sourceStatus);
+  }));
+}
 
 function selectedCases(snapshot: Snapshot): string[] {
   const cases = [...new Set(snapshot.provenance.map(item => item.profileId))].sort();
@@ -342,14 +369,54 @@ const test = packagedTest.extend<{}, { actualProfileSeed: void }>({
     if (!manifest.profileSeedPath || existsSync(manifest.dbPath))
       throw new Error('Actual profile seed must precede first private fixture bootstrap');
     const snapshot = readSnapshot(snapshotPath, snapshotSha, manifest.ownerUserId);
-    seedPlan = seedActualProfiles(snapshot, manifest.profileSeedPath, selectedCases(snapshot));
+    const requested = selectedCases(snapshot);
+    selectedSnapshotFailures(snapshot, requested);
+    seedPlan = seedActualProfiles(snapshot, manifest.profileSeedPath, requested);
     seedManagedSkills(snapshot, manifest.fixtureRoot);
     readQualificationFixture(manifestPath, expectedRevision);
     await use();
   }, { scope: 'worker', auto: true }],
 });
 
-if (!manifestPath || !snapshotPath || !snapshotSha || process.env.RHYTHM_FEATURE_MODEL !== '1') {
+if (sourceTestMode) {
+  const snapshot: SnapshotFailureSource = { tables: { agent_sessions: [
+    { id: 'secretary-error-a', profile_id: 'secretary', status: 'error' },
+    { id: 'secretary-counterexample', profile_id: 'secretary', status: 'completed' },
+    { id: 'workflow-error', profile_id: 'workflow-orchestrator', status: 'error' },
+    { id: 'secretary-error-b', profile_id: 'secretary', status: 'error' },
+    { id: 'unselected-error', profile_id: 'librarian', status: 'error' },
+  ] } };
+
+  // Bug R5: a rolling capture can split Secretary failures around a counterexample.
+  sourceTest('R5 derives selected failure rows without a shared historical Secretary batch', () => {
+    const failures = selectedSnapshotFailures(snapshot, ['secretary', 'workflow-orchestrator']);
+    assert.deepEqual(failures, [
+      { sessionId: 'secretary-error-a', profileId: 'secretary', sourceStatus: 'error' },
+      { sessionId: 'workflow-error', profileId: 'workflow-orchestrator', sourceStatus: 'error' },
+      { sessionId: 'secretary-error-b', profileId: 'secretary', sourceStatus: 'error' },
+    ]);
+    assert.equal(hasCompleteFailureDiagnosisBatches(failures, [
+      { sessionEvidence: [
+        { sessionId: 'secretary-error-a', profileId: 'secretary', status: 'error' },
+        { sessionId: 'secretary-counterexample', profileId: 'secretary', status: 'completed' },
+      ] },
+      { sessionEvidence: [
+        { sessionId: 'workflow-error', profileId: 'workflow-orchestrator', status: 'error' },
+      ] },
+      { sessionEvidence: [
+        { sessionId: 'secretary-error-b', profileId: 'secretary', status: 'error' },
+        { sessionId: 'secretary-counterexample', profileId: 'secretary', status: 'completed' },
+      ] },
+    ]), true, 'R5: each captured failure can occupy a separate complete same-profile batch');
+  });
+
+  // Bug R5: the rolling capture can contain no selected error-status sessions.
+  sourceTest('R5 marks an error-free selected capture UNRUN before model work', () => {
+    assert.throws(() => selectedSnapshotFailures({ tables: { agent_sessions: [
+      { id: 'counterexample', profile_id: 'secretary', status: 'completed' },
+    ] } }, ['secretary']), { message: noCapturedFailures });
+  });
+} else if (!manifestPath || !snapshotPath || !snapshotSha || process.env.RHYTHM_FEATURE_MODEL !== '1') {
   unverified(title, () => { throw new Error('UNVERIFIED: packaged fixture, real snapshot path/SHA, and real-model flag are required'); });
 } else test(title, async ({ page }, testInfo) => {
   test.setTimeout(600_000);
@@ -360,6 +427,7 @@ if (!manifestPath || !snapshotPath || !snapshotSha || process.env.RHYTHM_FEATURE
     loan.stopAt <= loan.expires - 1_200_000, 'A fresh bounded real-model loan is required').toBe(true);
   const snapshot = readSnapshot(snapshotPath, snapshotSha, manifest.ownerUserId);
   const requested = selectedCases(snapshot);
+  const capturedFailures = selectedSnapshotFailures(snapshot, requested);
   expect(seedPlan, 'The actual profile seed must run before packaged backend bootstrap').not.toBeNull();
   const selectedProvenance = snapshot.provenance.filter(row => requested.includes(row.profileId));
   const token = readFileSync(manifest.syntheticActor.tokenPath, 'utf8');
@@ -495,40 +563,31 @@ if (!manifestPath || !snapshotPath || !snapshotSha || process.env.RHYTHM_FEATURE
         typeof message.text === 'string' && message.text.trim().length > 0),
       `Actual ${item.selectionRole} ${item.sessionId} needs a citable stored message`).toBe(true);
     }
-    if (requested.includes('secretary')) {
-      const secretaryFailures = expectedRecent.filter(item => item.profileId === 'secretary' && item.selectionRole === 'failure');
-      expect(secretaryFailures.length).toBe(2);
-      expect(expectedRecent.filter(item => item.profileId === 'secretary' && item.selectionRole === 'counterexample').length).toBe(1);
-      expect(batches.some(batch => secretaryFailures.every(failure =>
-        batch.sessionEvidence?.some(session => session.sessionId === failure.sessionId))),
-      'Both actual Secretary failures must share one complete diagnosis batch').toBe(true);
-      // The earlier packaged scan included the session IDs but dropped the
-      // useful evidence: a 4,145-character reply and terminal system errors.
-      // Derive exact bytes from the private pinned snapshot, never commit them.
-      const failureReadback: Array<{ sessionId: string; messageId: string; role: string;
-        bytes: number; sha256: string }> = [];
-      for (const item of secretaryFailures) {
-        const rows = snapshot.tables.agent_session_messages.filter(row => row.session_id === item.sessionId);
-        const storedText = (row: Row) => String(row.stripped_text || row.raw_text || '');
-        const terminal = [...rows].reverse().find(row => row.role === 'system' && storedText(row).trim());
-        const longFailureReplies = rows.filter(row => row.role === 'output' &&
-          storedText(row).length > 4_000 && Buffer.byteLength(storedText(row)) <= 8 * 1024 &&
-          /\b(?:fail(?:ed|ure)?|error|cancel(?:led|ed|lation)?|timed? out|timeout)\b/i.test(storedText(row)));
-        for (const source of [...longFailureReplies, ...(terminal ? [terminal] : [])]) {
-          const messageId = String(source.sdk_message_id ?? source.id);
-          const text = storedText(source);
-          const visible = evidence.filter(session => session.sessionId === item.sessionId)
-            .flatMap(session => session.messages ?? []).find(message => message.messageId === messageId);
-          expect(visible, `Available failure evidence ${messageId} must reach the diagnosis input`).toBeDefined();
-          expect(sha256(visible!.text), `Failure evidence ${messageId} must preserve exact stored bytes`).toBe(sha256(text));
-          failureReadback.push({ sessionId: item.sessionId, messageId, role: String(source.role),
-            bytes: Buffer.byteLength(text), sha256: sha256(text) });
-        }
+    expect(hasCompleteFailureDiagnosisBatches(capturedFailures, batches),
+      'Each captured selected-profile failure must reach a complete same-profile diagnosis batch').toBe(true);
+    // Bug R5: capture membership changes daily, so retain exact bytes for every available failure artifact.
+    const failureReadback: Array<{ sessionId: string; messageId: string; role: string;
+      bytes: number; sha256: string }> = [];
+    for (const failure of capturedFailures) {
+      const rows = snapshot.tables.agent_session_messages.filter(row => row.session_id === failure.sessionId);
+      const storedText = (row: Row) => String(row.stripped_text || row.raw_text || '');
+      const terminal = [...rows].reverse().find(row => row.role === 'system' && storedText(row).trim());
+      const longFailureReplies = rows.filter(row => row.role === 'output' &&
+        storedText(row).length > 4_000 && Buffer.byteLength(storedText(row)) <= 8 * 1024 &&
+        /\b(?:fail(?:ed|ure)?|error|cancel(?:led|ed|lation)?|timed? out|timeout)\b/i.test(storedText(row)));
+      for (const source of [...longFailureReplies, ...(terminal ? [terminal] : [])]) {
+        const messageId = String(source.sdk_message_id ?? source.id);
+        const text = storedText(source);
+        const visible = evidence.filter(session => session.sessionId === failure.sessionId)
+          .flatMap(session => session.messages ?? []).find(message => message.messageId === messageId);
+        expect(visible, `Available failure evidence ${messageId} must reach the diagnosis input`).toBeDefined();
+        expect(sha256(visible!.text), `Failure evidence ${messageId} must preserve exact stored bytes`).toBe(sha256(text));
+        failureReadback.push({ sessionId: failure.sessionId, messageId, role: String(source.role),
+          bytes: Buffer.byteLength(text), sha256: sha256(text) });
       }
-      expect(failureReadback.some(row => row.role === 'system'), 'Pinned Secretary history must include its terminal error').toBe(true);
-      expect(failureReadback.some(row => row.bytes > 4_000), 'Pinned Secretary history must include its previously omitted long failure').toBe(true);
-      report.failureEvidenceReadback = failureReadback;
     }
+    report.capturedFailureSessionIds = capturedFailures.map(failure => failure.sessionId);
+    report.failureEvidenceReadback = failureReadback;
     for (const batch of batches) expect(Buffer.byteLength(JSON.stringify(batch)),
       'Failure evidence must retain the existing model-input byte limit').toBeLessThanOrEqual(23_000);
     report.contextIncludedSessionIds = evidence.map(row => row.sessionId);

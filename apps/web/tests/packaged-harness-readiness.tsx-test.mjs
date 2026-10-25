@@ -38,6 +38,26 @@ test('FH readiness: wait for the API health payload, not merely the engine liste
   assert.deepEqual(status.current, { status: 'ready', bridgeLive: true });
 });
 
+test('FH readiness: an engine-ready health payload does not wait for an unavailable event bridge', async (t) => {
+  // Regression caught: packaged session setup timed out despite the API reporting an engine-ready bridge outage.
+  const status = {
+    current: {
+      status: 'unavailable',
+      bridgeLive: false,
+      message: 'Opencode engine ready, event bridge unavailable',
+    },
+  };
+  const server = await healthServer(status);
+  t.after(server.close);
+
+  await waitForApiEngineReadiness(server.origin, { timeoutMs: 1500, intervalMs: 5 });
+  assert.deepEqual(status.current, {
+    status: 'unavailable',
+    bridgeLive: false,
+    message: 'Opencode engine ready, event bridge unavailable',
+  });
+});
+
 test('FH readiness: timeout identifies the last unavailable API state', async (t) => {
   // Regression caught: a dead API readiness poll left session setup hanging without a diagnosable readiness failure.
   const server = await healthServer({ current: { status: 'unavailable', bridgeLive: false } });
