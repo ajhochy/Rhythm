@@ -23,6 +23,7 @@ import {
   readMirrorSessionList,
   readMirrorTranscript,
 } from '../services/mobile_mirror_reads';
+import { boundMirrorTranscript } from '../services/mobile_transcript_bounds';
 import { MOBILE_OPENCODE_OPERATION_MANIFEST } from '../services/mobile_opencode_operations.generated';
 import {
   MOBILE_OPENCODE_RESPONSE_BODY_LIMIT_BYTES,
@@ -594,9 +595,11 @@ export function createRelayGatewayRouter(
           const operation = MOBILE_OPENCODE_OPERATION_MANIFEST.find(
             (candidate) => candidate.operationId === 'session.messages',
           )!;
+          // A mirror-served page skips the engine, so it skips the engine's
+          // byte bound too. Keep the offline relay seed deliverable.
           return shapeMobileOpenCodeResponse(
             operation,
-            messages,
+            boundMirrorTranscript(messages),
             requestProject,
             () => {
               throw AppError.internal(
