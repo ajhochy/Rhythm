@@ -11,8 +11,10 @@ import { assertOwnedReviewerSchedule, terminalReviewerScheduleError,
 type Profile = { id: string; label: string; revision: number; systemPrompt: string | null };
 type Job = { id: string; status: string; budgetRootId: string | null; targetRef: string;
   finalCandidateId: string | null; qualifiedProposalId: string | null; maxTokens: number; failureReason: string | null };
-type Detail = { job: Job; candidates: Array<{ id: string; role: string; configHash: string; changeJson: string }>;
-  results: Array<{ candidateId: string; taskKey: string; phase: string; status: string; score: number | null; receiptJson: string }>;
+type Candidate = { id: string; role: string; configHash: string; changeJson: string;
+  compositionParts: Array<{ sourceCandidateId: string; retained: boolean; evidenceResultIds: string[] }> };
+type Detail = { job: Job; candidates: Candidate[];
+  results: Array<{ id: string; candidateId: string; taskKey: string; phase: string; status: string; score: number | null; receiptJson: string }>;
   budget: { maxTokens: number; settledTokens: number; outstandingTokens: number; hasUnknownUsage: boolean } };
 type Proposal = { id: string; status: string; kind: string; targetRef: string; changeJson: string;
   preReviewEvaluation: { evaluationId: string; originalHash: string; finalCandidateHash: string; status: string } | null };
@@ -171,7 +173,8 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
     expect(detail.budget.settledTokens).toBeLessThanOrEqual(100_000);
     expect(detail.budget.outstandingTokens).toBe(0);
     expect(detail.budget.hasUnknownUsage).toBe(false);
-    expect(detail.candidates.filter(candidate => candidate.role === 'variant')).toHaveLength(2);
+    const variants = detail.candidates.filter(candidate => candidate.role === 'variant');
+    expect(variants).toHaveLength(2);
     const original = detail.candidates.find(candidate => candidate.role === 'original');
     const final = detail.candidates.find(candidate => candidate.role === 'final');
     expect(original).toBeDefined(); expect(final).toBeDefined();
@@ -198,7 +201,29 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
     expect(originalSessions.every(Boolean)).toBe(true);
     expect(finalSessions.every(Boolean)).toBe(true);
     expect(new Set([...originalSessions, ...finalSessions]).size).toBe(originalSessions.length + finalSessions.length);
-    expect(detail.results.filter(result => result.phase === 'probe').length).toBeGreaterThanOrEqual(4);
+    // Bug: a composer without original probe scores can retain an unproven fragment.
+    const probeResults = detail.results.filter(result => result.phase === 'probe');
+    const originalProbes = probeResults.filter(result => result.candidateId === original!.id);
+    expect(originalProbes.length).toBeGreaterThan(0);
+    const originalProbesByTask = new Map(originalProbes.map(result => [result.taskKey, result]));
+    for (const candidate of [original!, ...variants, composition!]) {
+      const probes = probeResults.filter(result => result.candidateId === candidate.id);
+      expect(new Set(probes.map(result => result.taskKey))).toEqual(new Set(originalProbesByTask.keys()));
+      expect(probes.every(result =>
+        result.taskKey.length > 0 && result.status === 'pass' && typeof result.score === 'number',
+      )).toBe(true);
+    }
+    const probesById = new Map(probeResults.map(result => [result.id, result]));
+    const retainedParts = composition!.compositionParts.filter(part => part.retained);
+    expect(retainedParts.length).toBeGreaterThan(0);
+    expect(retainedParts.every(part => part.evidenceResultIds.some((id) => {
+      const probe = probesById.get(id);
+      const baseline = probe ? originalProbesByTask.get(probe.taskKey) : undefined;
+      const baselineScore = baseline?.score;
+      return probe?.candidateId === part.sourceCandidateId && probe.status === 'pass'
+        && typeof probe.score === 'number' && typeof baselineScore === 'number'
+        && probe.score > baselineScore;
+    })), 'retained composition must cite an improved probe matched to the original task').toBe(true);
     proposalId = child!.qualifiedProposalId;
     expect(proposalId).toBeTruthy();
     const queue = await api.json<Proposal[]>('/agent-org-proposals?status=proposed');

@@ -141,7 +141,7 @@ function seedActualProfiles(snapshot: Snapshot, seedPath: string, selectedProfil
       throw new Error('Actual replay profile revision cannot be projected');
     return values;
   });
-  writeFileSync(seedPath, JSON.stringify({ profiles }, null, 2) + '\n', { mode: 0o600 });
+  writeFileSync(seedPath, JSON.stringify({ profiles, preserveCapturedProfileSemantics: true }, null, 2) + '\n', { mode: 0o600 });
   return { projectedIds: [...projected], unprojectedDependencies: [...new Set(dependencies)].filter(id => !projected.has(id)) };
 }
 

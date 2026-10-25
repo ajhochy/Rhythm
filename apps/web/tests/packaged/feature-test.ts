@@ -5,6 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { Frame, Page, Request, Response } from '@playwright/test';
 import { test as packagedTest, expect, waitForSignedIn } from './packaged-app';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
@@ -23,6 +24,40 @@ export const expectedRevision = process.env.RHYTHM_FEATURE_EXPECTED_REVISION
   ?? execFileSync('git', ['rev-parse', 'mega/2026-09-29-consolidation'], { encoding: 'utf8' }).trim();
 process.env.RHYTHM_FEATURE_EXPECTED_REVISION ??= expectedRevision;
 export type Row = Record<string, unknown> & { id: string; name?: string; title?: string };
+
+type ApiEngineHealth = {
+  status?: unknown;
+  bridgeLive?: unknown;
+  message?: unknown;
+};
+
+/** Wait for the API's engine and event-bridge readiness, not only the engine listener. */
+export async function waitForApiEngineReadiness(
+  origin = API,
+  { timeoutMs = 20_000, intervalMs = 250 }: { timeoutMs?: number; intervalMs?: number } = {},
+): Promise<void> {
+  const endpoint = `${origin}/opencode/health`;
+  const deadline = Date.now() + timeoutMs;
+  let last = 'no response';
+  do {
+    try {
+      const remaining = Math.max(1, deadline - Date.now());
+      const response = await fetch(endpoint, { signal: AbortSignal.timeout(Math.min(5_000, remaining)) });
+      const payload = await response.json() as ApiEngineHealth;
+      const status = typeof payload.status === 'string' ? payload.status : 'missing';
+      const bridgeLive = payload.bridgeLive === true ? 'true' : String(payload.bridgeLive);
+      const message = typeof payload.message === 'string' ? ` message=${payload.message}` : '';
+      last = `HTTP ${response.status} status=${status} bridgeLive=${bridgeLive}${message}`;
+      if (response.ok && payload.status === 'ready' && payload.bridgeLive === true) return;
+    } catch (error) {
+      last = error instanceof Error ? error.message : String(error);
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await delay(Math.min(intervalMs, remaining));
+  } while (Date.now() <= deadline);
+  throw new Error(`API engine readiness did not report ready within ${timeoutMs}ms at ${endpoint} (last: ${last})`);
+}
 
 /** Credentials stay in memory; readback follows the UI's actual service, never a guessed local DB. */
 export class ObservedApi {
@@ -207,6 +242,11 @@ export class OwnedRecords {
     if (row.id && this.owns(row.title ?? row.name)) this.remember(row);
     await assertResponse(response, 'POST', collection, 201);
     expect(row).toMatchObject(this.kind === 'tasks' ? { title: name } : { name, cwd: this.directory });
+    if (this.kind === 'sessions') {
+      // Regression caught: a visible 201 must identify the exact durable local row, not a response disconnected from persistence.
+      expect(typeof row.id, 'POST /agent-sessions must return a durable local id').toBe('string');
+      expect(await this.read(row.id)).toMatchObject({ id: row.id, name, cwd: this.directory });
+    }
     return row;
   }
   async cleanup(options: { keepDirectory?: boolean } = {}) {
@@ -304,6 +344,7 @@ export const test = packagedTest.extend<{ tasks: OwnedRecords; sessions: OwnedRe
     const health = await fetch(`${ENGINE}/global/health`, { signal: AbortSignal.timeout(20_000) });
     expect(health.status).toBe(200);
     expect(await health.json()).toMatchObject({ healthy: true, version: `0.0.0-rhythm-${expectedRevision}` });
+    await waitForApiEngineReadiness();
     await waitForSignedIn(page);
     const log = path.join(tmpdir(), 'rhythm-packaged-smoke.log');
     const offset = statSync(log).size;

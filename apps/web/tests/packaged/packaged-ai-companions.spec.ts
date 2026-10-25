@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { chmod, mkdtemp } from 'node:fs/promises';
+import path from 'node:path';
 import type { Page } from '@playwright/test';
-import { test as base, expect, expectedRevision } from './feature-test';
+import { test as base, expect, expectedRevision, type OwnedRecords } from './feature-test';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
 
 // Audit the real guest renderers as well as the host renderer audited by feature-test.
@@ -80,6 +82,24 @@ async function waitForColonyReady(scene: Page) {
   }), { timeout: 60_000, message: 'Bot Crossing did not reach a populated, non-failing scene state' }).toBe(true);
 }
 
+async function seedOwnedColonyInventory(sessions: OwnedRecords): Promise<string> {
+  // Regression caught: an otherwise healthy qualification scene had no persisted Rhythm session or cwd-backed project to scan.
+  await sessions.open();
+  const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
+  if (manifestPath) {
+    const { manifest } = readQualificationFixture(manifestPath, expectedRevision);
+    sessions.directory = await mkdtemp(path.join(manifest.fixtureRoot, 'colony-companions-'));
+    await chmod(sessions.directory, 0o700);
+  }
+  const session = await sessions.create(' colony inventory');
+  expect(await sessions.read(session.id)).toMatchObject({
+    id: session.id,
+    name: `${sessions.prefix} colony inventory`,
+    cwd: sessions.directory,
+  });
+  return session.id;
+}
+
 async function readPostReturnColonyInventory(scene: Page) {
   // The returning host and retained scene each own a snapshot slot. Observe only after
   // one completes; a third read cannot fit the worker's unchanged two-slot cap.
@@ -109,9 +129,10 @@ async function colonyOverview(scene: Page) {
   });
 }
 
-test('[AI CROSS] cold Hermes startup remains usable across immediate Colony inventory @tier:no-model', async ({ page }) => {
+test('[AI CROSS] cold Hermes startup remains usable across immediate Colony inventory @tier:no-model', async ({ page, sessions }) => {
   // Open the real child, then leave before waiting for its backend. This covers
   // the startup overlap missed by the warm retained-child test below.
+  const seededSessionId = await seedOwnedColonyInventory(sessions);
   const hermes = await companionPage(page, 'hermes');
   const openedAt = Date.now();
   const scene = await companionPage(page, 'colony');
@@ -122,6 +143,7 @@ test('[AI CROSS] cold Hermes startup remains usable across immediate Colony inve
     const inventory = await readPostReturnColonyInventory(scene);
     generation = inventory.generation;
     expect(inventory.records.length, 'real Colony inventory is empty').toBeGreaterThan(0);
+    expect(inventory.records.some((row: any) => row.id === `rhythm:${seededSessionId}`), 'owned Rhythm session is absent from the actual Colony inventory').toBe(true);
   } finally {
     if (generation) await scene.evaluate(async value => (window as any).colonyEmbedded.request('inventory.cancel', { generation: value }), generation);
   }
@@ -213,9 +235,10 @@ test('[AI Hermes] notification overlay preserves a usable native workspace and r
   await expect(desktop.getByRole('textbox', { name: 'Search sessions', exact: true })).toBeVisible();
 });
 
-test('[AI CROSS] Hermes remains responsive after Colony inventory while hidden beyond the backend timeout @tier:no-model', async ({ page }) => {
+test('[AI CROSS] Hermes remains responsive after Colony inventory while hidden beyond the backend timeout @tier:no-model', async ({ page, sessions }) => {
   // Keep history identities inside the native renderer so test output contains only counts/status.
   const historySlot = `__rhythmCrossHistory_${randomUUID().replaceAll('-', '')}`;
+  const seededSessionId = await seedOwnedColonyInventory(sessions);
   const hermes = await companionPage(page, 'hermes');
   let scene: Page | undefined;
   let generation: string | undefined;
@@ -240,6 +263,7 @@ test('[AI CROSS] Hermes remains responsive after Colony inventory while hidden b
       generation = inventory.generation;
       expect(inventory.collection).toBe('threads');
       expect(inventory.records.length, 'real Colony inventory is empty').toBeGreaterThan(0);
+      expect(inventory.records.some((row: any) => row.id === `rhythm:${seededSessionId}`), 'owned Rhythm session is absent from the retained Colony inventory').toBe(true);
       expect(inventory.scannedAt).toBeGreaterThan(0);
     } finally {
       if (generation) {
@@ -270,8 +294,9 @@ test('[AI CROSS] Hermes remains responsive after Colony inventory while hidden b
   }
 });
 
-test('[AI Bot Crossing] actual pinned scene reads paged local inventory @tier:no-model', async ({ page }) => {
+test('[AI Bot Crossing] actual pinned scene reads paged local inventory @tier:no-model', async ({ page, sessions }) => {
   // Catches a healthy-looking React host with no real scene or disconnected multi-harness inventory service.
+  const seededSessionId = await seedOwnedColonyInventory(sessions);
   const scene = await companionPage(page, 'colony');
   await waitForColonyReady(scene);
   await expect(scene.getByRole('searchbox', { name: 'Search projects and sessions', exact: true })).toBeVisible({ timeout: 60_000 });
@@ -289,6 +314,7 @@ test('[AI Bot Crossing] actual pinned scene reads paged local inventory @tier:no
     expect(first.records.length).toBeLessThanOrEqual(5);
     expect(first.scannedAt).toBeGreaterThan(0);
     expect(first.records.length, 'UNVERIFIED: Bot Crossing inventory fixture is empty').toBeGreaterThan(0);
+    expect(first.records.some((row: any) => row.id === `rhythm:${seededSessionId}`), 'owned Rhythm session is absent from the pinned host inventory').toBe(true);
     for (const row of first.records) expect(typeof row.id).toBe('string');
     expect(acquired.records.map((row: any) => row.id)).toEqual(first.records.map((row: any) => row.id));
     const fromScene = await scene.evaluate(async generation => (window as any).colonyEmbedded.request('inventory.page', { collection: 'threads', limit: 5, generation }), generation);
@@ -303,8 +329,9 @@ test('[AI Bot Crossing] actual pinned scene reads paged local inventory @tier:no
   }
 });
 
-test('[AI Bot Crossing] tab switch preserves one scene and restores usable inventory @tier:no-model', async ({ page }) => {
+test('[AI Bot Crossing] tab switch preserves one scene and restores usable inventory @tier:no-model', async ({ page, sessions }) => {
   // The native service intentionally suspends the scene on departure; return must restore real data access.
+  const seededSessionId = await seedOwnedColonyInventory(sessions);
   const old = await companionPage(page, 'colony');
   await waitForColonyReady(old);
   await expect(old.getByRole('searchbox', { name: 'Search projects and sessions', exact: true })).toBeVisible({ timeout: 60_000 });
@@ -320,6 +347,7 @@ test('[AI Bot Crossing] tab switch preserves one scene and restores usable inven
     generation = inventory.generation;
     expect(inventory.collection).toBe('threads');
     expect(inventory.records.length, 'UNVERIFIED: restored Bot Crossing inventory is empty').toBeGreaterThan(0);
+    expect(inventory.records.some((row: any) => row.id === `rhythm:${seededSessionId}`), 'owned Rhythm session is absent after the retained scene returns').toBe(true);
     expect(inventory.scannedAt).toBeGreaterThan(0);
     for (const row of inventory.records) expect(typeof row.id).toBe('string');
   } finally {
@@ -327,7 +355,8 @@ test('[AI Bot Crossing] tab switch preserves one scene and restores usable inven
   }
 });
 
-test('[AI Bot Crossing] no-match search clears back to the retained populated scene and live inventory @tier:no-model', async ({ page }) => {
+test('[AI Bot Crossing] no-match search clears back to the retained populated scene and live inventory @tier:no-model', async ({ page, sessions }) => {
+  const seededSessionId = await seedOwnedColonyInventory(sessions);
   const originalScene = await companionPage(page, 'colony');
   await waitForColonyReady(originalScene);
   const before = await colonyOverview(originalScene);
@@ -370,6 +399,7 @@ test('[AI Bot Crossing] no-match search clears back to the retained populated sc
     expect(inventory.collection).toBe('threads');
     expect(Array.isArray(inventory.records)).toBe(true);
     expect(inventory.records.length).toBeGreaterThan(0);
+    expect(inventory.records.some((row: any) => row.id === `rhythm:${seededSessionId}`), 'owned Rhythm session is absent after clearing the local search').toBe(true);
     expect(inventory.records.length).toBeLessThanOrEqual(5);
     expect(inventory.scannedAt).toBeGreaterThan(0);
   } finally {

@@ -136,7 +136,7 @@ const test = base.extend<{ router: OwnedRecords }>({
   },
 });
 
-test('[P0] model router: saved Grid/Luna/consent settings agree with the rendered controls @tier:no-model', async ({ page, sessions }) => {
+test('[P0] model router: saved Grid/Luna/consent settings agree with the rendered controls @tier:paid-model', async ({ page, sessions }) => {
   await sessions.open();
   const config = await sessions.api!.json<RouterConfig>('/agent-decisions/config');
   const grid = await sessions.api!.json<RouterGridView>('/agent-decisions/grid');

@@ -43,6 +43,18 @@ export type PackagedApp = {
   quit(): Promise<{ code: number | null; signal: string | null }>;
 };
 
+export function packagedLaunchEnvironment(
+  environment: NodeJS.ProcessEnv,
+  userDataPath: string,
+  fixtureRoot?: string,
+): NodeJS.ProcessEnv {
+  return {
+    ...environment,
+    ...(fixtureRoot ? { HOME: path.join(fixtureRoot, 'home') } : {}),
+    RHYTHM_SHELL_USER_DATA: userDataPath,
+  };
+}
+
 async function launch(): Promise<{ app: PackagedApp; browser: Browser }> {
   if (fixtureManifest) readQualificationFixture(fixtureManifest, process.env.RHYTHM_FEATURE_EXPECTED_REVISION);
   if (!appPath || !existsSync(path.join(appPath, 'Contents/MacOS/Rhythm'))) {
@@ -69,7 +81,7 @@ async function launch(): Promise<{ app: PackagedApp; browser: Browser }> {
   const logPath = path.join(tmpdir(), 'rhythm-packaged-smoke.log');
   const log = openSync(logPath, 'w');
   const child = spawn(path.join(appPath, 'Contents/MacOS/Rhythm'), ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0'], {
-    env: { ...process.env, RHYTHM_SHELL_USER_DATA: userData },
+    env: packagedLaunchEnvironment(process.env, userData, fixture?.manifest.fixtureRoot),
     stdio: ['ignore', log, log],
   });
   closeSync(log);

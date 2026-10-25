@@ -104,10 +104,9 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
   const reviewerNote = `Re-evaluate only ${targetRef}. Repair the required ${desiredHeading} heading from the recorded failures without broadening scope.`;
   const jobsBefore = new Set((await api.json<{ jobs: Job[] }>('/agent-org-proposals/evaluations')).jobs.map(job => job.id));
   const settingsBefore = await api.json<Settings>('/agent-org-proposals/evaluations/settings');
-  const cappedSettings: Settings = {
-    tokenLimit: Math.min(settingsBefore.tokenLimit, 100_000), candidateCount: 2,
-    lookbackDays: settingsBefore.lookbackDays,
-  };
+  // Bug: 100,000 tokens cannot fund a full paid revision cycle.
+  const productDefaultSettings: Settings = { tokenLimit: 1_500_000, candidateCount: 2, lookbackDays: 7 };
+  expect(settingsBefore, 'fresh private fixtures must start at the product full-cycle default').toEqual(productDefaultSettings);
   let settingsWritten = false;
   let createdProfile = false;
   let seededRows = false;
@@ -122,11 +121,11 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
 
   try {
     const settingsResponse = await api.fetch('/agent-org-proposals/evaluations/settings', {
-      method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(cappedSettings),
+      method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(productDefaultSettings),
     });
-    expect(settingsResponse.status, 'the paid revision path must lower, never raise, the evaluation budget').toBe(200);
+    expect(settingsResponse.status, 'the paid revision path must retain the product full-cycle budget').toBe(200);
     settingsWritten = true;
-    expect(await settingsResponse.json()).toEqual(cappedSettings);
+    expect(await settingsResponse.json()).toEqual(productDefaultSettings);
 
     const created = await api.fetch('/agent-configs', {
       method: 'POST', headers: { 'content-type': 'application/json' },
@@ -335,11 +334,11 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
         dispatch = db.prepare(`SELECT id,proposal_id,evaluation_id,owner_user_id,target_ref,reviewer_note,dispatch_state,
           lease_token,lease_expires_at,cycle_id,replacement_proposal_id,completed_at,dispatched_at
           FROM org_proposal_revision_requests WHERE id=?`).get(revisionRequestId!);
-        const roots = db.prepare(`SELECT id,budget_root_id,owner_user_id,target_ref,target_revision,input_json,status,qualified_proposal_id
+        const roots = db.prepare(`SELECT id,budget_root_id,owner_user_id,target_ref,target_revision,input_json,status,max_tokens,qualified_proposal_id
           FROM org_evaluation_jobs WHERE owner_user_id=? AND budget_root_id IS NULL
           AND target_ref LIKE 'org-review-cycle:%' ORDER BY created_at DESC`).all(manifest.ownerUserId);
         revisionRoot = roots.find(root => contextForRevision(String(root.input_json), revisionRequestId!));
-        revisionChildren = revisionRoot ? db.prepare(`SELECT id,budget_root_id,owner_user_id,target_ref,target_revision,input_json,status,qualified_proposal_id
+        revisionChildren = revisionRoot ? db.prepare(`SELECT id,budget_root_id,owner_user_id,target_ref,target_revision,input_json,status,max_tokens,qualified_proposal_id
           FROM org_evaluation_jobs WHERE budget_root_id=? ORDER BY created_at,id`).all(String(revisionRoot.id)) : [];
       } finally { db.close(); }
       evidence.dispatch = dispatch;
@@ -366,6 +365,7 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
     expect(dispatch?.completed_at, 'the durable exact-target outcome must complete its request').toBeTruthy();
     expect(revisionRoot, 'the pending revision must create one bounded review cycle').toBeDefined();
     expect(revisionRoot!.status, 'the paid exact-target cycle must reach a terminal qualified outcome').toBe('qualified');
+    expect(revisionRoot!.max_tokens, 'the spawned revision cycle must retain the product full-cycle budget').toBe(1_500_000);
     const trusted = contextForRevision(String(revisionRoot!.input_json), revisionRequestId!);
     expect(trusted, 'the exact request identity must remain in the bounded revision context').toMatchObject({
       id: revisionRequestId, proposalId, evaluationId: oldEvaluationId, targetRef,
