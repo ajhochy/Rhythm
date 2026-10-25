@@ -54,10 +54,11 @@ function makePinnedDefinition(): RecipeWorkflowDefinitionV1 {
   } as RecipeWorkflowDefinitionV1;
 }
 
-async function setup() {
+async function setup({ agentLocal = '' }: { agentLocal?: string } = {}) {
   vi.resetModules();
   vi.stubEnv('RHYTHM_RECIPE_WORKFLOWS_ENABLED', 'true');
   vi.stubEnv('DB_CLIENT', 'sqlite');
+  vi.stubEnv('AGENT_LOCAL', agentLocal);
 
   const { setDb } = await import('../../database/db');
   const { runMigrations } = await import('../../database/migrations');
@@ -383,5 +384,59 @@ describe('#1485 S3a-2 — restart reconciliation', () => {
     const dispatcher = vi.fn(async () => ({ status: 'succeeded' as const, outputFields: {} }));
     await runner.tick(runId, dispatcher);
     expect(dispatcher).not.toHaveBeenCalled();
+  });
+
+  it('recipe_workflow_heartbeat:1 — a fresh heartbeat resumes a persisted pending run after restart', async () => {
+    const s = await setup();
+    const { startRecipeWorkflowHeartbeat } = await import('../../services/recipe_workflow_heartbeat');
+    const dispatcher = async () => ({ status: 'succeeded' as const, outputFields: { outcome: 'pass' } });
+    const beforeRestart = startRecipeWorkflowHeartbeat({
+      runner: new s.RecipeWorkflowRunner(s.workflowRepo, s.cookbookRepo),
+      repository: s.workflowRepo,
+      dispatcher,
+      intervalMs: 60_000,
+    });
+    await beforeRestart?.boot;
+
+    // Catches the missing production heartbeat that left durable pre-restart runs pending forever.
+    const { runId } = await startRun(s, makeLinearDefinition());
+    beforeRestart?.stop();
+
+    const afterRestart = startRecipeWorkflowHeartbeat({
+      runner: new s.RecipeWorkflowRunner(s.workflowRepo, s.cookbookRepo),
+      repository: s.workflowRepo,
+      dispatcher,
+      intervalMs: 60_000,
+    });
+    try {
+      await afterRestart?.boot;
+      const dto = new s.RecipeWorkflowRunner(s.workflowRepo, s.cookbookRepo).getDto(runId)!;
+      expect(dto.status).toBe('succeeded');
+      expect(dto.stages[0].status).toBe('succeeded');
+    } finally {
+      afterRestart?.stop();
+    }
+  });
+
+  it('recipe_workflow_heartbeat:2 — a cold local engine keeps an agent stage pending for a later heartbeat', async () => {
+    vi.stubEnv('AGENT_SCHEDULER_BOOT_ENGINE_WAIT_MS', '0');
+    const s = await setup({ agentLocal: 'true' });
+    const { runner, runId } = await startRun(s, makeLinearDefinition());
+    const { startRecipeWorkflowHeartbeat } = await import('../../services/recipe_workflow_heartbeat');
+    const heartbeat = startRecipeWorkflowHeartbeat({
+      runner,
+      repository: s.workflowRepo,
+      dispatcher: async () => ({ status: 'succeeded' as const, outputFields: { outcome: 'pass' } }),
+      intervalMs: 60_000,
+    });
+    try {
+      await heartbeat?.boot;
+      // Catches a cold-start tick permanently failing a stage before the engine accepts sessions.
+      const stage = s.workflowRepo.listStageExecutions(runId)[0];
+      expect(stage.status).toBe('pending');
+      expect(stage.attemptCount).toBe(0);
+    } finally {
+      heartbeat?.stop();
+    }
   });
 });

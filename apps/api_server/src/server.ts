@@ -53,6 +53,7 @@ async function main() {
     { logger },
     { attachWsGateway },
     { startAgentSchedulerJob },
+    { startRecipeWorkflowHeartbeat },
     { agentMemoryService },
     { startMemoryVaultSyncJob },
     { sundayPrepService },
@@ -99,6 +100,7 @@ async function main() {
     import('./utils/logger'),
     import('./services/ws_gateway'),
     import('./services/agentSchedulerService'),
+    import('./services/recipe_workflow_heartbeat'),
     import('./services/agentMemoryService'),
     import('./jobs/memory_vault_sync_job'),
     import('./services/sundayPrepService'),
@@ -743,6 +745,7 @@ async function main() {
   // behavior. `agentSchedulerJob`/`wss` stay declared (nullable / no-op WSS)
   // so the single shutdown handler below remains valid in every role.
   let agentSchedulerJob: { stop: () => void } | null = null;
+  let recipeWorkflowHeartbeat: { stop: () => void } | null = null;
   // Issue #770 WI6: the Memory-Vault mirror-sync writes into agent_memory, so it
   // is an agent-execution surface and is gated with the rest. Declared nullable
   // here so the shutdown handler's `memoryVaultSyncJob?.stop()` stays valid in
@@ -1058,6 +1061,7 @@ async function main() {
     } catch (err) {
       logger.warn(`[server] org-optimizer seed failed (non-fatal): ${String(err)}`);
     }
+    recipeWorkflowHeartbeat = startRecipeWorkflowHeartbeat();
     if (legacyOrgSchedulesRetired) {
       agentSchedulerJob = startAgentSchedulerJob({
         // Reuses the scheduler's existing minute tick; this callback owns no
@@ -1713,6 +1717,7 @@ async function main() {
     let engraphCleanup: Promise<void> = Promise.resolve();
     try { engraphCleanup = engraphManagerRef?.shutdown() ?? engraphCleanup; } catch (_) { /* ignore */ }
     try { agentSchedulerJob?.stop(); } catch (_) { /* ignore */ }
+    try { recipeWorkflowHeartbeat?.stop(); } catch (_) { /* ignore */ }
     // #856 — stop the auth.json watcher so a credential write during
     // shutdown can't trigger a bounce of an engine we're about to dispose.
     try { authCredentialWatcher?.stop(); } catch (_) { /* ignore */ }

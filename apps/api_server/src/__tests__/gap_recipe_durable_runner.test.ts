@@ -73,6 +73,7 @@ describe('#1485 durable workflow runner — real HTTP scheduler handoff', () => 
     const { SessionsRepository } = await import('../repositories/sessions_repository');
     const { UsersRepository } = await import('../repositories/users_repository');
     const { createApp } = await import('../app');
+    const { startRecipeWorkflowHeartbeat } = await import('../services/recipe_workflow_heartbeat');
     const { startTestServer } = await import('./helpers/real_server');
 
     const user = new UsersRepository().create({
@@ -85,6 +86,10 @@ describe('#1485 durable workflow runner — real HTTP scheduler handoff', () => 
       schemaVersion: 1,
       definitionJson: JSON.stringify(approvalOnlyWorkflow),
     });
+    // createApp() intentionally excludes server.ts background jobs; own the same heartbeat lifecycle here.
+    // Keep its recurring scan outside this test's poll window: this catches a POST that persists but never enqueues.
+    const heartbeat = startRecipeWorkflowHeartbeat({ intervalMs: 60_000 });
+    await heartbeat?.boot;
     const { baseUrl, close } = await startTestServer(createApp());
 
     try {
@@ -115,8 +120,10 @@ describe('#1485 durable workflow runner — real HTTP scheduler handoff', () => 
         );
       }
       expect(dto.pendingApprovalId).toBeTruthy();
-      expect(dto.stages).toContainEqual({ stageId: 'approval', status: 'blocked_approval' });
+      expect(dto.stages.map(({ stageId, status }) => ({ stageId, status })))
+        .toContainEqual({ stageId: 'approval', status: 'blocked_approval' });
     } finally {
+      heartbeat?.stop();
       await close();
     }
   });

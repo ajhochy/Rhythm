@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { AppError } from '../errors/app_error';
+import { enqueueRecipeWorkflowRun } from '../services/recipe_workflow_heartbeat';
 import { RecipeWorkflowRunner } from '../services/recipe_workflow_runner';
 import type { RunInput } from '../contracts/recipe_workflow_contract';
 
@@ -33,6 +34,7 @@ export class AgentWorkflowController {
         throw AppError.badRequest(`Invalid recipe: ${result.reason}`);
       }
       res.status(202).json({ runId: result.runId, status: result.status });
+      enqueueRecipeWorkflowRun(result.runId);
     } catch (err) {
       next(err);
     }
