@@ -40,8 +40,12 @@ export async function waitForApiEngineReadiness(
   const deadline = Date.now() + timeoutMs;
   let last = 'no response';
   do {
+    const budget = deadline - Date.now();
+    // A request that cannot finish before the deadline would only replace the last real
+    // health observation with a deadline abort; report what was actually observed instead.
+    if (budget < 50 && last !== 'no response') break;
     try {
-      const remaining = Math.max(1, deadline - Date.now());
+      const remaining = Math.max(1, budget);
       const response = await fetch(endpoint, { signal: AbortSignal.timeout(Math.min(5_000, remaining)) });
       const payload = await response.json() as ApiEngineHealth;
       const status = typeof payload.status === 'string' ? payload.status : 'missing';
@@ -56,7 +60,9 @@ export async function waitForApiEngineReadiness(
         || engineReadyWhileBridgeReconnects
       )) return;
     } catch (error) {
-      last = error instanceof Error ? error.message : String(error);
+      const message = error instanceof Error ? error.message : String(error);
+      const deadlineAbort = Date.now() >= deadline - 5 && last.startsWith('HTTP ');
+      if (!deadlineAbort) last = message;
     }
     const remaining = deadline - Date.now();
     if (remaining <= 0) break;
