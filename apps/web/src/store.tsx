@@ -712,7 +712,9 @@ export function FixtureProvider({ children }: { children: React.ReactNode }) {
         }));
         if (!working) {
           for (const key of streamedPartsRef.current) if (key.startsWith(`${event.id}:`)) streamedPartsRef.current.delete(key);
-          void sessionGateway.detail(event.id).then((detail) => { if (active) replaceLiveSession(detail); }).catch(onError);
+          // The bridge falls back to the engine's own `ses_` id for an engine session with no
+          // local row; there is no local detail to reload (it would only 404).
+          if (!event.id.startsWith('ses_')) void sessionGateway.detail(event.id).then((detail) => { if (active) replaceLiveSession(detail); }).catch(onError);
         }
       }
       if (event.type === 'agent-configs.changed') {

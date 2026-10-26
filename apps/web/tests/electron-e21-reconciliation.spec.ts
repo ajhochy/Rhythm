@@ -193,3 +193,12 @@ test('fallback-c3 a same-provider Anthropic account failover names the destinati
   });
   await expect.poll(async () => (await state(page)).toast?.message).toContain('team');
 });
+
+test('E21 an idle status for an engine-only session id never requests a local session detail', async ({ page }) => {
+  const h = await open(page);
+  // The stream bridge falls back to the engine's ses_ id when no local row maps to it.
+  h.emit({ type: 'session.status', id: 'ses_engineOnlyFallback', working: false });
+  h.emit({ type: 'session.status', id: 'selected', working: false });
+  await expect.poll(() => h.details.filter((id) => id === 'selected').length).toBeGreaterThan(1);
+  expect(h.details).not.toContain('ses_engineOnlyFallback');
+});
