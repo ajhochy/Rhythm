@@ -13,9 +13,10 @@ const threads = [
   { id: 'task-quiet', title: 'Quiet repository task', harness: 'hermes', projectName: 'Rhythm', cwd: '/work/Rhythm', activity: 'idle', running: false, hasError: false, checkout: { repositoryId: 'repo-1', missing: false } },
 ];
 
-async function mockColony(page: Page, options: { warnings?: string[]; pageDelayMs?: number } = {}) {
+async function mockColony(page: Page, options: { warnings?: string[]; pageDelayMs?: number; attachDelayMs?: number } = {}) {
   await page.addInitScript((init) => {
     const calls: Call[] = [];
+    let epoch = 0;
     const subscribers = new Set<(message: { event: 'scene.select' | 'scene.status'; payload: Record<string, unknown> }) => void>();
     Object.assign(window, {
       __colonyCalls: calls,
@@ -25,9 +26,15 @@ async function mockColony(page: Page, options: { warnings?: string[]; pageDelayM
         discoverSources: async () => [],
         setSource: async () => ({}),
         setEnabled: async () => ({ v: 1, available: true, enabled: true, sources: [] }),
-        attach: async (attachOptions?: { headless?: boolean }) => { calls.push({ action: 'attach', payload: attachOptions ?? {} }); return { ok: true }; },
+        // Mirrors preload.cjs: any detach while an attach is pending revokes that attach.
+        attach: async (attachOptions?: { headless?: boolean }) => {
+          const attempt = ++epoch;
+          calls.push({ action: 'attach', payload: attachOptions ?? {} });
+          if (init.attachDelayMs) await new Promise((resolve) => window.setTimeout(resolve, init.attachDelayMs));
+          return attempt === epoch ? { ok: true } : { ok: false, reason: 'detached' };
+        },
         setBounds: async () => true,
-        detach: async () => { calls.push({ action: 'detach' }); return true; },
+        detach: async () => { epoch++; calls.push({ action: 'detach' }); return true; },
         inventoryPage: async (page: { collection?: string }) => {
           calls.push({ action: 'inventoryPage', payload: page });
           // Only the collection(s) after 'threads' stall, so a generation is already known
@@ -44,7 +51,7 @@ async function mockColony(page: Page, options: { warnings?: string[]; pageDelayM
         onReset: () => () => {},
       } },
     });
-  }, { threads, warnings: options.warnings ?? [], pageDelayMs: options.pageDelayMs ?? 0 });
+  }, { threads, warnings: options.warnings ?? [], pageDelayMs: options.pageDelayMs ?? 0, attachDelayMs: options.attachDelayMs ?? 0 });
 }
 
 const calls = (page: Page, action: string) => page.evaluate((name) => (window as unknown as ColonyWindow).__colonyCalls.filter((call) => call.action === name), action);
@@ -126,4 +133,21 @@ test('1533:list-fallback:6 a headless attach keeps the View menu scene controls 
   // No host.view intent was ever sent for the reduced-motion preference: a headless scene
   // has nothing listening for it.
   expect((await calls(page, 'intent')).some((call) => JSON.stringify(call.payload).includes('host.view'))).toBe(false);
+});
+
+test('1533:list-fallback:7 webgl loss swaps to a headless attach that the departing scene host cannot revoke', async ({ page }) => {
+  // Regression (COLONY-05 packaged): the scene host's deferred detach ran while the replacement
+  // headless attach was pending, so the preload returned `detached` and the page showed
+  // "Bot Crossing could not open" instead of the list fallback.
+  await mockColony(page, { attachDelayMs: 100 });
+  await openPage(page, '/colony');
+  await expect.poll(async () => (await calls(page, 'inventoryPage')).length).toBeGreaterThan(0);
+  const scenePages = (await calls(page, 'inventoryPage')).length;
+  await page.evaluate(() => (window as unknown as ColonyWindow).__colonyEmit({ event: 'scene.status', payload: { webgl: 'lost' } }));
+  // Only a surviving headless attach reports attached and re-reads the inventory.
+  await expect.poll(async () => (await calls(page, 'inventoryPage')).length).toBeGreaterThan(scenePages);
+  await expect(page.getByTestId('task-active')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Bot Crossing could not open' })).toHaveCount(0);
+  expect(await calls(page, 'attach')).toEqual([{ action: 'attach', payload: {} }, { action: 'attach', payload: { headless: true } }]);
+  expect(await calls(page, 'detach')).toEqual([]);
 });

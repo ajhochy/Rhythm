@@ -118,6 +118,17 @@ test('1530:host-inventory-path-task-rail-and-inspector:5 splitters persist/reset
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 })
 
+test('a restored selection absent from the inventory still attaches, loads the list and clears', async ({ page }) => {
+  // Regression (packaged colony-sources): a persisted selection for a deleted record rendered
+  // "Item not found" in place of the detail pane that hosted the headless attach, so the
+  // inventory that would reconcile the selection never loaded.
+  await mockColony(page);
+  await page.addInitScript(() => window.localStorage.setItem('colony.selection', 'rhythm:deleted-session'));
+  await openPage(page, '/colony');
+  await expect(page.getByTestId('task-active')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Item not found' })).toHaveCount(0);
+})
+
 test('model contract keeps historical and stale/unknown rows out of active and attention counts', () => {
   const model = buildColonyRailModel(threads, { query: '', harness: [], activity: [], includeHistorical: true });
   expect(model.counts).toEqual({ active: 1, needsAttention: 1 });

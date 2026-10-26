@@ -21,6 +21,11 @@ function blockingModalOpen() {
   return Boolean(document.querySelector('[role="dialog"][aria-modal="true"], [data-native-blocking-modal="true"]'));
 }
 
+// One Colony host may be mounted per document. A previous host's deferred detach must not
+// revoke the attach of a newer one (e.g. the scene->list fallback mounts a headless host
+// in the same commit that unmounts the scene host); the newer attach replaces it in main.
+let latestHostGeneration = 0;
+
 function ColonyHost({ headless, onError, onAttached, onSceneSelect, onSceneStatus, onSceneAction, onShortcut }: { headless: boolean; onError(message: string): void; onAttached(): void; onSceneSelect(threadId: string): void; onSceneStatus(available: boolean): void; onSceneAction(result: Record<string, unknown>): void; onShortcut(key: 'archive' | 'restore' | 'viewed'): void }) {
   const host = useRef<HTMLDivElement>(null);
   const active = useRef(false);
@@ -31,6 +36,7 @@ function ColonyHost({ headless, onError, onAttached, onSceneSelect, onSceneStatu
   const visibility = useRef<boolean | null>(null);
   useEffect(() => {
     const bridge = colonyShell()?.colonyView;
+    const generation = ++latestHostGeneration;
     active.current = true;
     if (detachTimer.current !== undefined) window.clearTimeout(detachTimer.current);
     let frame = 0;
@@ -91,9 +97,9 @@ function ColonyHost({ headless, onError, onAttached, onSceneSelect, onSceneStatu
       // lets that replay reuse the in-flight attachment while real route departure
       // still tears down exactly once.
       detachTimer.current = window.setTimeout(() => {
-        if (active.current) return;
+        if (active.current || generation !== latestHostGeneration) return;
         void attachment.current?.then(async () => {
-          if (active.current || !attached.current) return;
+          if (active.current || !attached.current || generation !== latestHostGeneration) return;
           visibility.current = true;
           bridge?.sendIntent?.({ event: 'host.visibility', payload: { hidden: true } });
           await bridge?.setBounds({ x: 0, y: 0, width: 0, height: 0 }).catch(() => undefined);
@@ -398,8 +404,12 @@ export function ColonyPage() {
                 scene finishes attaching, so passing it through here would tear down and re-attach the
                 view/worker on every inventory load or retry (COL-08's "no second scanner"). The
                 ColonyFreshnessBanner above communicates load state instead. */}
+            {/* Headless renders nothing, so it stays outside ListInspector: a restored selection that
+                is not (yet) in the inventory renders "Item not found" instead of the detail pane, which
+                must not prevent the attach that loads the inventory and reconciles that selection. Its own key
+                keeps React from reusing the scene host's instance (and its scene attachment) here. */}
+            <ColonyHost key={`list-${attempt}`} headless={true} onError={handleError} onAttached={attached} onSceneSelect={sceneSelect} onSceneStatus={sceneStatus} onSceneAction={sceneAction} onShortcut={(kind) => void runAction(kind)} />
             <ColonyRail threads={threads} filters={filters} selectedId={selectedId} loading={false} error={inventoryError || undefined} onFilters={setFilters} onSelect={selectThread} detail={(thread) => <div className={`colony-stage${listOnly ? ' colony-stage-list-only' : thread ? ' has-inspector' : ''}`} style={{ '--colony-inspector-width': `${inspectorWidth}px` } as CSSProperties}>
-              <ColonyHost key={attempt} headless={true} onError={handleError} onAttached={attached} onSceneSelect={sceneSelect} onSceneStatus={sceneStatus} onSceneAction={sceneAction} onShortcut={(kind) => void runAction(kind)} />
               {listOnly
                 ? (thread ? <ColonyInspector thread={thread} onAction={(kind) => void runAction(kind)} /> : <p className="colony-muted" role="status">Select a task in the list to inspect it.</p>)
                 : thread && <><Splitter orientation="vertical" storageKey="layout.colony.inspector" min={288} max={440} defaultSize={336} resizeEdge="end" onResize={setInspectorWidth} ariaLabel="Resize Bot Crossing inspector" testId="colony-inspector-splitter" /><ColonyInspector thread={thread} onAction={(kind) => void runAction(kind)} /></>}
