@@ -136,7 +136,9 @@ test('[AI Bot Crossing][COLONY-05] actual scene selection survives native fallba
     await expect(page.getByRole('status').filter({ hasText: /3D scene unavailable/i })).toBeVisible({ timeout: 30_000 });
     await expect(page.getByRole('heading', { name: owned.title, exact: true }), 'the fallback inspector must inspect the exact selected record').toBeVisible();
     await expect(page.getByRole('complementary', { name: `Inspect ${owned.title}`, exact: true })).toContainText('Rhythm');
-    await page.getByRole('button', { name: 'Back to list', exact: true }).click();
+    // Back to list exists only in the narrow one-pane layout; the wide packaged window shows the rail beside the inspector.
+    const back = page.getByRole('button', { name: 'Back to list', exact: true });
+    if (await back.isVisible()) await back.click();
     const row = page.getByTestId(owned.recordId);
     await expect(row, 'the fallback rail must contain the selected owned Colony record').toBeVisible({ timeout: 60_000 });
     await expect(row, 'the fallback rail must keep the scene-selected opaque record identity').toHaveAttribute('aria-selected', 'true');
