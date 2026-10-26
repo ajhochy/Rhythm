@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { AgentOrgProposal } from '../models/agent_org_proposal';
 import type {
-  OrgEvaluationCandidate, OrgEvaluationJob, OrgEvaluationProposalKind,
+  OrgEvaluationCandidate, OrgEvaluationCompositionPart, OrgEvaluationJob, OrgEvaluationProposalKind,
   OrgEvaluationResult, OrgEvaluationStage, OrgEvaluationTokenUsage,
 } from '../models/org_evaluation';
 import { ORG_EVALUATION_PROPOSAL_KINDS } from '../models/org_evaluation';
@@ -243,6 +243,48 @@ function projectCandidateAction(kind: OrgEvaluationProposalKind, change: Record<
   }
   // These actions are code-derived and bypass model-authored alternatives.
   return change;
+}
+
+/** The diagnosed field of a single-field patch kind, or null for other kinds. */
+function diagnosedPatchField(kind: OrgEvaluationProposalKind, change: Record<string, unknown>):
+  { key: 'configPatch' | 'taskPatch'; field: unknown } | null {
+  const key = kind === 'refine-config' ? 'configPatch' : kind === 'refine-task' ? 'taskPatch' : null;
+  const patch = key ? change[key] : null;
+  return key && record(patch) && typeof patch.field === 'string' ? { key, field: patch.field } : null;
+}
+
+/**
+ * Validate the composer's portions and attach server-owned evidence. Bug: a paid revise run failed as
+ * "Composition lacks execution-backed retained/rejected portions" with no way to tell which rule, and
+ * copying opaque result IDs out of a large receipt blob was the fragile part. Retained portions cite
+ * the source's improved probes; rejected ones cite all of its probes. The repository re-verifies both.
+ */
+function compositionWithEvidence(composition: unknown, variants: OrgEvaluationCandidate[],
+  observations: OrgEvaluationResult[], baseline: OrgEvaluationResult[]):
+  { change: Record<string, unknown>; parts: OrgEvaluationCompositionPart[] } {
+  const reject = (why: string): never => { throw new Error(`Composition lacks execution-backed retained/rejected portions: ${why}`); };
+  if (!record(composition) || !record(composition.change) || !Array.isArray(composition.parts) || !composition.parts.length)
+    return reject('expected {change:object, parts:[...]} with at least one part');
+  const parts = composition.parts.map((part, index) => {
+    if (!record(part)) return reject(`part ${index} is not an object`);
+    const { sourceFragment, evidenceResultIds: _modelIds, ...rest } = part;
+    if (!variants.some((candidate) => candidate.id === part.sourceCandidateId))
+      reject(`part ${index} cites unknown sourceCandidateId ${JSON.stringify(part.sourceCandidateId)}`);
+    if (!text(part.changePath, 300) || !part.changePath.startsWith('/')) reject(`part ${index} changePath is not a JSON Pointer`);
+    if (typeof part.retained !== 'boolean') reject(`part ${index} retained is not a boolean`);
+    if (!text(part.reason, 2000)) reject(`part ${index} reason is missing`);
+    if (sourceFragment != null && !text(sourceFragment, 4000)) reject(`part ${index} sourceFragment is not a bounded string`);
+    const own = observations.filter((result) => result.candidateId === part.sourceCandidateId);
+    const evidence = part.retained ? own.filter((result) => {
+      const prior = baseline.find((item) => item.taskKey === result.taskKey);
+      return result.status === 'pass' && result.score !== null && prior?.status === 'pass' && prior.score !== null
+        && result.score > prior.score;
+    }) : own;
+    if (!evidence.length) reject(`part ${index} source has no ${part.retained ? 'improved ' : ''}probe evidence`);
+    return { ...rest, ...(sourceFragment == null ? {} : { sourceFragment }),
+      evidenceResultIds: evidence.map((result) => result.id) } as OrgEvaluationCompositionPart;
+  });
+  return { change: composition.change, parts };
 }
 
 function semanticCandidateIdentity(kind: OrgEvaluationProposalKind, change: Record<string, unknown>,
@@ -604,9 +646,13 @@ ${batch}` }));
         if (evaluationCanonicalJson(fresh) !== evaluationCanonicalJson(snapshot)) throw new Error('Target changed while testing');
         return await this.transition(job, { status: 'qualified', finalCandidateId: final.id });
       }
+      // A single-field patch composes only with alternatives to the same field. Bug: a paid run's
+      // system_prompt diagnosis got a guessed model swap ("anthropic/claude-opus-4") that no engine had.
+      const pinned = diagnosedPatchField(diagnosis.kind, diagnosis.change);
       const alternatives: unknown = parseEvaluationModelJson(await this.deps.model({ jobId: job.id, stage: 'generator', prompt:
         `Return ONLY {"candidates":[changeObject,...]}. Write exactly ${settings.candidateCount} distinct general improvements.
-Each changeObject contains only the trusted schema's change fields (no kind, targetRef, title or rationale); change only the diagnosed target.
+Each changeObject contains only the trusted schema's change fields (no kind, targetRef, title or rationale); change only the diagnosed target.${
+  pinned ? `\nEvery changeObject keeps ${pinned.key}.field exactly ${JSON.stringify(pinned.field)}; alternatives differ only in value.` : ''}
 Trusted schema: ${orgEvaluationSchemaHints(diagnosis.kind)}
 Untrusted frozen data:
 ${evaluationCanonicalJson({ problem, snapshot, probes, observedOriginal: baseline.map((result) => JSON.parse(result.receiptJson)) })}` }));
@@ -616,6 +662,10 @@ ${evaluationCanonicalJson({ problem, snapshot, probes, observedOriginal: baselin
         || new Set(alternatives.candidates.map((change) =>
           semanticCandidateIdentity(diagnosis.kind, change as Record<string, unknown>, diagnosis.targetRef))).size !== settings.candidateCount)
         throw new Error('Generator did not return two or three semantically distinct bounded alternatives');
+      if (pinned && alternatives.candidates.some((change) => {
+        const patch = (change as Record<string, unknown>)[pinned.key];
+        return !record(patch) || patch.field !== pinned.field;
+      })) throw new Error(`Generator changed the diagnosed ${pinned.key}.field ${JSON.stringify(pinned.field)}`);
       // Validate every arm before one is prepared or executed. This prevents a
       // malformed second arm from consuming provider budget after a valid first.
       for (const change of alternatives.candidates) {
@@ -634,28 +684,23 @@ ${evaluationCanonicalJson({ problem, snapshot, probes, observedOriginal: baselin
       };
       const composition: unknown = parseEvaluationModelJson(await this.deps.model({ jobId: job.id, stage: 'composition', prompt:
         `Return ONLY {"change":changeObject,"parts":[{"sourceCandidateId":"...","changePath":"/configPatch/value","sourceFragment":"exact meaningful source text portion","retained":true,
-"reason":"...","evidenceResultIds":["..."]}]}. Compose only portions supported by actual execution receipts.
-Record retained and rejected portions with result IDs; do not invent success. Do not alter the kind/target/test requirements.
+"reason":"..."}]}. Compose only portions supported by actual execution receipts.
+Record retained and rejected portions; do not invent success. Do not alter the kind/target/test requirements.
 changePath is a JSON Pointer. For a partial string edit, sourceFragment must be an exact meaningful source substring:
 retained fragments must appear in the final value; rejected fragments must not. For non-string values omit sourceFragment
-and retain only an exact source value. Cite a source probe that improved on the matching original task for every retained part.
+and retain only an exact source value. Retain only portions whose source improved on a matching original task.
+The server attaches each part's evidence from that source's own probe receipts.
 Trusted schema: ${orgEvaluationSchemaHints(diagnosis.kind)}
 Untrusted frozen data: ${evaluationCanonicalJson({ problem, probes, variants, observations, probeEvidence })}` }));
-      if (!record(composition) || !record(composition.change) || !Array.isArray(composition.parts) || !composition.parts.length
-        || composition.parts.some((part) => !record(part) || !variants.some((candidate) => candidate.id === part.sourceCandidateId)
-          || !text(part.changePath, 300) || !part.changePath.startsWith('/') || typeof part.retained !== 'boolean' || !text(part.reason, 2000)
-          || part.sourceFragment !== undefined && !text(part.sourceFragment, 4000)
-          || !Array.isArray(part.evidenceResultIds) || !part.evidenceResultIds.length
-          || part.evidenceResultIds.some((id) => !observations.some((result) => result.id === id && result.candidateId === part.sourceCandidateId))))
-        throw new Error('Composition lacks execution-backed retained/rejected portions');
-      const composed = await this.candidate(job, diagnosis, snapshot, 'composition', 10, composition.change,
-        variants.map((candidate) => candidate.id), composition.parts);
+      const { change, parts } = compositionWithEvidence(composition, variants, observations, baseline);
+      const composed = await this.candidate(job, diagnosis, snapshot, 'composition', 10, change,
+        variants.map((candidate) => candidate.id), parts);
       const composedResults = await this.execute(job, composed, snapshot, probes, 'probe');
       if (composedResults.some((result) => result.status !== 'pass' || result.score !== 1
         || result.score < (baseline.find((originalResult) => originalResult.taskKey === result.taskKey)?.score ?? 1)))
         throw new Error('Composed proposal did not pass safe execution');
       job = await this.transition(job, { status: 'validating' });
-      const final = await this.candidate(job, diagnosis, snapshot, 'final', 11, composition.change, [composed.id], composition.parts);
+      const final = await this.candidate(job, diagnosis, snapshot, 'final', 11, change, [composed.id], parts);
       await this.execute(job, original, snapshot, validation, 'validation', heldOut.capability);
       await this.execute(job, final, snapshot, validation, 'validation', heldOut.capability);
       const fresh = await this.deps.capture(diagnosis, cycle.ownerUserId);

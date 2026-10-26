@@ -42,6 +42,7 @@ function harness(options: { finalScore?: number; mutateDuring?: boolean; unknown
   createAgentAlternatives?: boolean;
   requireHeldOutCapability?: boolean;
   compositionChange?: Record<string, unknown>;
+  mapCompositionParts?: (parts: Array<Record<string, unknown>>) => unknown[];
   diagnosisResponse?: unknown;
   variantScores?: number[];
   fencedStage?: 'diagnosis' | 'alternatives' | 'composition' } = {}) {
@@ -171,12 +172,14 @@ function harness(options: { finalScore?: number; mutateDuring?: boolean; unknown
       ));
       const retainedIndex = improvedIndex >= 0 ? improvedIndex : 0;
       const changes = options.alternativeChanges ?? [patch('Use Actions heading'), patch('Always show Actions heading')];
-      return modelReply('composition', { change: options.compositionChange ?? changes[retainedIndex], parts: data.variants.map((candidate: { id: string }, index: number) => ({
+      const parts = data.variants.map((candidate: { id: string }, index: number) => ({
         sourceCandidateId: candidate.id, changePath: '/configPatch/value', sourceFragment: index === 0 ? 'Use Actions heading' : 'Always show Actions heading', retained: index === retainedIndex,
         reason: index === retainedIndex ? 'Passed the task case' : 'No additional supported benefit',
         evidenceResultIds: data.observations.filter((result: { candidateId: string }) => result.candidateId === candidate.id)
           .map((result: { id: string }) => result.id),
-      })) });
+      }));
+      return modelReply('composition', { change: options.compositionChange ?? changes[retainedIndex],
+        parts: options.mapCompositionParts ? options.mapCompositionParts(parts) : parts });
     },
     async publish(input) {
       calls.push({ type: 'publish' });
@@ -362,6 +365,45 @@ describe('pre-review coordinator sequencing and queue boundary', () => {
     expect(result.proposals).toEqual([]);
     expect((await repository.listCandidatesAsync(result.evaluations[0].id)).map(candidate => candidate.role))
       .toEqual(['original']);
+  });
+
+  // Bug: a paid journey run's system_prompt diagnosis got a guessed model-swap alternative
+  // ("anthropic/claude-opus-4"); the sandbox had no such model and the whole child went inconclusive.
+  it('keeps every generated alternative on the diagnosed patch field before any variant runs', async () => {
+    const { coordinator, calls } = harness({ alternativeChanges: [patch('Use Actions heading'),
+      { configPatch: { agentConfigId: 'evaluation-target', field: 'model', value: 'anthropic/claude-opus-4' } }] });
+    const result = await coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(result.evaluations[0].status).toBe('inconclusive');
+    expect(result.evaluations[0].failureReason).toBe('Generator changed the diagnosed configPatch.field "system_prompt"');
+    expect(calls.find((call, index) => call.type === 'generator' && index > 0)!.prompt)
+      .toContain('Every changeObject keeps configPatch.field exactly "system_prompt"');
+    expect(calls.filter(call => call.type === 'execute').every(call => call.role === 'original')).toBe(true);
+    expect((await repository.listCandidatesAsync(result.evaluations[0].id)).map(candidate => candidate.role)).toEqual(['original']);
+  });
+
+  // Bug: a paid revise run's composer cited result IDs the coordinator refused, reported only as
+  // "Composition lacks execution-backed retained/rejected portions". The server now owns evidence IDs.
+  it('attaches server-owned probe evidence when the composer cites the wrong or no result IDs', async () => {
+    const { coordinator } = harness({ variantScores: [.25, 1], mapCompositionParts: (parts) => parts.map((part, index) => ({
+      ...part, evidenceResultIds: index === 0 ? [] : (parts[0].evidenceResultIds as string[]) })) });
+    const result = await coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(result.evaluations[0].status, result.evaluations[0].failureReason ?? '').toBe('qualified');
+    const candidates = await repository.listCandidatesAsync(result.evaluations[0].id);
+    const probes = (await repository.listResultsAsync(result.evaluations[0].id)).filter(row => row.phase === 'probe');
+    const variants = candidates.filter(candidate => candidate.role === 'variant');
+    const owned = (id: string) => probes.filter(row => row.candidateId === id).map(row => row.id);
+    expect(candidates.find(candidate => candidate.role === 'composition')!.compositionParts!.map(part => part.evidenceResultIds))
+      .toEqual([owned(variants[0].id), owned(variants[1].id)]);
+  });
+
+  it('names the exact composition rule a malformed portion breaks', async () => {
+    const { coordinator } = harness({ mapCompositionParts: (parts) => parts.map(part => ({ ...part, changePath: 'configPatch.value' })) });
+    const result = await coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(result.evaluations[0].failureReason)
+      .toBe('Composition lacks execution-backed retained/rejected portions: part 0 changePath is not a JSON Pointer');
   });
 
   it('withholds a composition that reintroduces an ignored payload field', async () => {
