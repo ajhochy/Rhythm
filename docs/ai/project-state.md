@@ -2,36 +2,37 @@
 
 ## Current focus
 
-AI feature qualification against the current mega source: improvement-system (Org Reviewer pre-review evaluation, all 18 kinds) correctness plus broader AI coverage. Source work is committed and source-verified; the local signed build and packaged/real-model qualification are next.
+AI feature qualification of the mega source: the improvement system (Org Reviewer pre-review evaluation, all 18 kinds) plus broader AI coverage. Five packaged windows (2026-10-25/26) drove failures down. All fixes are committed locally.
 
 ## Active branch / PR
 
-- Worktree `/private/tmp/rhythm-feature-playwright-2026-10-19`, branch `test/feature-playwright-2026-10-19`, based on mega `a018589282`. Commits `3cbab54467`..`6d716a507b` plus docs. No push, PR, merge, install or release.
-- The operator's daily Rhythm runs from the `eager-star` worktree (4001/4096); it was not touched.
+- Checkout `~/Documents/Codex/rhythm-qualification/checkout`, branch `test/feature-playwright-2026-10-19`, based on mega `a018589282`. HEAD is past `a432c89996` (see the run log).
+- No push, PR, merge, install or release.
+- The operator's daily Rhythm (`com.ajhochhalter.rhythm-web-host`, ports 4001/4096) was paused only for each approved window and restored healthy after every one.
+
+## Latest qualification (signed `a432c89996`, window 5)
+
+- **No-model:** 95 pass. The 93 failures are 77 generated gap markers, 15 deliberate in-test UNVERIFIED cases, and Dayflow artifact validation (an environment issue: macOS spctl/codesign subsystem).
+- **Paid OpenAI:** 10 / 11. conversation:211 hit a 404 audit, fixed after the window.
+- **Paid Anthropic org-eval:** actual-snapshot passes on real data. journey (the Reviewer made no diagnosis; the spec now captures the Reviewer transcript) and revise (composer portion slip; now retried once with the exact rule) fail.
+- **Gated live org-evaluation:** 8 / 8 (managed 2, routed 6).
 
 ## In progress
 
-- 2026-10-23 packaged/real-model results are in `docs/ai/runs/2026-10-23-ai-qualification-orchestration.md`. Final local signed build `99a5c8bba2`. verification-gate FAIL (UNVERIFIED gaps, routed/managed live failures, journey and revise inconclusive).
-
-- Build and sign locally from the committed revision (`/private/tmp/rhythm-ai-final-native-build-sign-20261020.sh` pattern, build guard), then write the org-evaluation live identity (`tools/testing/write_org_evaluation_live_identity.mjs`).
-- Packaged no-model tier, then the paid tier and gated live org-evaluation tests. These need Rhythm quit and a fresh Anthropic login.
+The last fixes (session-status 404 guard, composition retry, journey diagnostics) are unconfirmed in a packaged window. A sixth window on the new HEAD would confirm them.
 
 ## Risks / known issues
 
-- Recorded limitations: `docs/ai/runs/2026-10-23-ai-qualification-orchestration.md` and decisions `2026-10-23-*`. Most notable: chat exact-once delivery deferred; workflow-format recipes fail closed; real external MCP scope inconclusive.
-- The GitNexus index is stale (300+ commits).
-- About 50 old `/private/tmp/rhythm-ai-fixture-*` no-model fixtures from Oct 20–21 still await an explicit cleanup pass.
+- **Held-out tool gating:** a deny-all profile (`{"*":"deny"}`) can never pass pre-review evaluation, because the harness-injected held-out tool is gated by the candidate's own permissions. The failure reads "has not improved" instead of "held-out tool unreachable".
+- **Stale E21 test:** `electron-e21-reconciliation.spec.ts` E21-c4 predates the buffered-delta reconciliation design (its mock returns only "persisted transcript"). It fails at HEAD and is outside the qualification suites.
+- **Recorded limitations:** see `docs/ai/runs/2026-10-23-ai-qualification-orchestration.md` and decisions `2026-10-23-*`.
+- **GitNexus:** the index does not cover this checkout.
 
 ## Test status
 
-Source only (see run log): API 9,269 pass (7 failures identical on HEAD); MCP 237; web unit 100; rendered review queue 11/11; Flutter 745 + analyze clean; Electron colony 139 (10 HEAD-identical native-gated failures). Nothing is packaged-tested or real-model-tested yet.
+Source at the final HEAD: see `docs/ai/runs/2026-10-26-ai-qualification-final-windows.md`. The API failure set equals the pre-change baseline: 7 fail on HEAD as well, plus the date-dependent `memory_vault_log`.
 
 ## Next step
 
-Diagnose with the evidence directories (not fresh guesses):
-1. Routed live: "Private engine did not complete the selected work", and "effective configuration changed between prepare and run" on the scheduled-time case.
-2. Managed live: the rhythm-only held-out scope case fails in the sandbox worker.
-3. Actual-snapshot: profile projection mismatch on `AI-Trend-Researcher`.
-4. Bot Crossing scene inventory (pre-existing, also fails on `53a2c94b8e`).
-
-Each paid rerun needs a fresh 10-minute loan; Anthropic loans need the operator's Rhythm running to refresh the token first.
+1. Optionally run window 6 on the final HEAD with `scratchpad/paid/rerun-window.sh` (it needs the operator to approve pausing rhythm-web-host).
+2. Then decide whether to open a draft PR from this branch.
