@@ -161,7 +161,20 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
     evidence.jobs = observedJobs;
     const observed = JSON.stringify({ cycle, child, jobs: observedJobs });
     expect(cycle, `Reviewer UI trigger must create a durable whole-run cycle; observed ${observed}`).toBeDefined();
-    expect(child, `Real model must diagnose the two owned failure transcripts and target exact profile; observed ${observed}`).toBeDefined();
+    let reviewerOutcome = '';
+    if (!child && reviewerTaskId) {
+      // Name why no diagnosis reached evaluation: what the Reviewer session itself said and called.
+      const runs = await api.json<Array<ReviewerScheduleRun & { rootSessionId?: string | null }>>(`/agent-schedules/${reviewerTaskId}/runs?limit=1`);
+      const rootSessionId = runs[0]?.rootSessionId;
+      const detail = rootSessionId ? await api.json<{ messages?: Array<{ role?: string; parts?: Array<Record<string, unknown>> }> }>(
+        `/agent-sessions/${encodeURIComponent(rootSessionId)}?transcriptLimit=50`).catch(() => null) : null;
+      evidence.reviewerRuns = runs;
+      evidence.reviewerTranscript = (detail?.messages ?? []).map(message => ({ role: message.role,
+        parts: (message.parts ?? []).map(part => ({ type: part.type, tool: part.tool, text: typeof part.text === 'string' ? part.text.slice(0, 600) : undefined,
+          error: typeof (part.state as { error?: unknown } | undefined)?.error === 'string' ? String((part.state as { error: string }).error).slice(0, 300) : undefined })) }));
+      reviewerOutcome = `; reviewer run ${JSON.stringify(runs[0] ?? null)}; reviewer transcript ${JSON.stringify(evidence.reviewerTranscript).slice(0, 4_000)}`;
+    }
+    expect(child, `Real model must diagnose the two owned failure transcripts and target exact profile; observed ${observed}${reviewerOutcome}`).toBeDefined();
     evaluationIds = [cycle!.id, child!.id];
     expect(cycle!.status, cycle!.failureReason ?? 'cycle did not qualify').toBe('qualified');
     expect(child!.status, child!.failureReason ?? 'child did not qualify').toBe('qualified');

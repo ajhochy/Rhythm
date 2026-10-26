@@ -710,8 +710,13 @@ ${evaluationCanonicalJson({ problem, snapshot, probes, observedOriginal: baselin
         original: baseline.map(({ taskKey, status, score }) => ({ taskKey, status, score })),
         candidates: observations.map(({ id, candidateId, taskKey, status, score }) => ({ id, candidateId, taskKey, status, score })),
       };
+      // One bounded correction: a composer that breaks a portion rule is told the exact rule once.
+      let change: Record<string, unknown> | undefined;
+      let parts: OrgEvaluationCompositionPart[] = [];
+      let rejection = '';
+      for (let attempt = 0; !change; attempt++) {
       const composition: unknown = parseEvaluationModelJson(await this.deps.model({ jobId: job.id, stage: 'composition', prompt:
-        `Return ONLY {"change":changeObject,"parts":[{"sourceCandidateId":"...","changePath":"/configPatch/value","sourceFragment":"exact meaningful source text portion","retained":true,
+        `${rejection ? `Your previous composition was rejected: ${rejection}. Return a corrected composition.\n` : ''}Return ONLY {"change":changeObject,"parts":[{"sourceCandidateId":"...","changePath":"/configPatch/value","sourceFragment":"exact meaningful source text portion","retained":true,
 "reason":"..."}]}. Compose only portions supported by actual execution receipts.
 Record retained and rejected portions; do not invent success. Do not alter the kind/target/test requirements.
 changePath is a JSON Pointer. For a partial string edit, sourceFragment must be an exact meaningful source substring:
@@ -721,7 +726,14 @@ Retain only portions whose source improved on a matching original task.
 The server attaches each part's evidence from that source's own probe receipts.
 Trusted schema: ${orgEvaluationSchemaHints(diagnosis.kind)}
 Untrusted frozen data: ${evaluationCanonicalJson({ problem, probes, variants, observations, probeEvidence })}` }));
-      const { change, parts } = compositionWithEvidence(composition, variants, observations, baseline);
+      try {
+        ({ change, parts } = compositionWithEvidence(composition, variants, observations, baseline));
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (attempt > 0 || !message.startsWith('Composition lacks execution-backed')) throw error;
+        rejection = message;
+      }
+      }
       const composed = await this.candidate(job, diagnosis, snapshot, 'composition', 10, change,
         variants.map((candidate) => candidate.id), parts);
       const composedResults = await this.execute(job, composed, snapshot, probes, 'probe');

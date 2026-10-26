@@ -43,6 +43,7 @@ function harness(options: { finalScore?: number; mutateDuring?: boolean; unknown
   requireHeldOutCapability?: boolean;
   compositionChange?: Record<string, unknown>;
   mapCompositionParts?: (parts: Array<Record<string, unknown>>) => unknown[];
+  mapFirstCompositionParts?: (parts: Array<Record<string, unknown>>) => unknown[];
   diagnosisResponse?: unknown;
   variantScores?: number[];
   fencedStage?: 'diagnosis' | 'alternatives' | 'composition' } = {}) {
@@ -178,8 +179,10 @@ function harness(options: { finalScore?: number; mutateDuring?: boolean; unknown
         evidenceResultIds: data.observations.filter((result: { candidateId: string }) => result.candidateId === candidate.id)
           .map((result: { id: string }) => result.id),
       }));
+      const first = calls.filter(call => call.type === 'composition').length === 1;
+      const map = first && options.mapFirstCompositionParts ? options.mapFirstCompositionParts : options.mapCompositionParts;
       return modelReply('composition', { change: options.compositionChange ?? changes[retainedIndex],
-        parts: options.mapCompositionParts ? options.mapCompositionParts(parts) : parts });
+        parts: map ? map(parts) : parts });
     },
     async publish(input) {
       calls.push({ type: 'publish' });
@@ -421,6 +424,19 @@ describe('pre-review coordinator sequencing and queue boundary', () => {
       .find(candidate => candidate.role === 'composition')!;
     expect(composed.compositionParts!.map(({ retained, sourceFragment }) => ({ retained, sourceFragment })))
       .toEqual([{ retained: true, sourceFragment: undefined }, { retained: false, sourceFragment: undefined }]);
+  });
+
+  // Bug: a paid revise run failed "part 0 retained sourceFragment is missing from the composed value";
+  // one composer slip failed the whole child instead of being corrected against the exact rule.
+  it('lets the composer correct one rejected portion rule, then qualifies', async () => {
+    const { coordinator, calls } = harness({ compositionChange: patch('Use Actions heading; preserve facts'),
+      mapFirstCompositionParts: (parts) => parts.map(part => ({ ...part, sourceFragment: part.retained ? 'Use Actions heading.' : part.sourceFragment })) });
+    const result = await coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(result.evaluations[0].status, result.evaluations[0].failureReason ?? '').toBe('qualified');
+    const compositions = calls.filter(call => call.type === 'composition');
+    expect(compositions).toHaveLength(2);
+    expect(compositions[1].prompt).toContain('Your previous composition was rejected: Composition lacks execution-backed retained/rejected portions: part');
   });
 
   it('names a retained fragment that is not verbatim in its source', async () => {
