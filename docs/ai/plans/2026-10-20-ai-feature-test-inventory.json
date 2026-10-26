@@ -74,14 +74,14 @@
         "apps/web/tests/contract/issue-1582-transcript-reducer.test.mjs",
         "apps/web/tests/contract/transcript-cache-event-reducer.test.mjs"
       ],
-      "coverage": "REDO: real packaged happy path, isolation, blank and cancel; reducer tests are mocked/fixture-level.",
-      "gapReason": "Reconnect and cursor paging are explicit UNVERIFIED cases; packaged P0 also has unexpected /projects//branches error audit failures.",
+      "coverage": "REDO: real packaged happy path, isolation, blank and cancel; reducer tests are mocked/fixture-level. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun): no-model packaged-conversation.spec.ts:74 kept owned older-history cursor page boundaries canonical across API and renderer; paid-model packaged-conversation.spec.ts:32/:211/:239 (3/3) passed happy path, two-session isolation and cancel. All ran under the auto error audit with no unexpected app errors, so the earlier /projects//branches audit failure did not recur in this run.",
+      "gapReason": "Controlled stream disconnect/reconnect reconciliation remains an explicit UNVERIFIED case (packaged-conversation.spec.ts:65 still throws at d3041bd4a3).",
       "requires": [
         "Packaged app, real API/engine; real provider only for response cases; nonce-owned long transcript for paging."
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Reconnect and cursor paging are explicit UNVERIFIED cases; packaged P0 also has unexpected /projects//branches error audit failures.",
+      "remaining": "Controlled stream disconnect/reconnect reconciliation remains an explicit UNVERIFIED case (packaged-conversation.spec.ts:65 still throws at d3041bd4a3).",
       "newTests": [],
       "primaryIssueTracking": [
         {
@@ -121,15 +121,17 @@
       "existingTests": [
         "apps/web/tests/packaged/packaged-sessions.spec.ts"
       ],
-      "coverage": "REDO: packaged test covers explicit names, not automatic naming; no mobile packaged proof. Private exact-build observer is prepared with normal UI/real answer and title API/DB/list/reload readback, but is UNRUN; no generated-name behavior is credited.",
-      "gapReason": "No assertion links generated title to post-turn session list/readback.",
+      "coverage": "REDO: packaged test covers explicit names, not automatic naming; no mobile packaged proof. Private exact-build observer is prepared with normal UI/real answer and title API/DB/list/reload readback, but is UNRUN; no generated-name behavior is credited. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, paid-model OpenAI loan, 1/1): packaged-ai-private-session-autoname.spec.ts:88 created a blank-titled session, sent one real UI turn (answer 42, one SDK user/assistant pair, no tools), then required the engine-generated non-placeholder title to equal API detail, the chats list, SQLite and the rendered rail label before and after reload.",
+      "gapReason": "Mobile session-list parity for generated titles has no packaged proof (named in coverage). The desktop link from generated title to post-turn session list/readback is now proven.",
       "requires": [
         "Packaged app and nonce-owned real session; mobile app/device for mobile claim."
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "No assertion links generated title to post-turn session list/readback.",
-      "newTests": [],
+      "remaining": "Mobile session-list parity for generated titles has no packaged proof (named in coverage). The desktop link from generated title to post-turn session list/readback is now proven.",
+      "newTests": [
+        "apps/web/tests/packaged/packaged-ai-private-session-autoname.spec.ts"
+      ],
       "priority": "P1",
       "backendProofRequired": "UI state and real API/SQLite session/message readback agree with actual engine session/transcript; include reload and exact owned cleanup for writes. Useful conversation produces stable visible session name and it survives reload/list refresh."
     },
@@ -192,15 +194,17 @@
       "existingTests": [
         "apps/web/tests/packaged/packaged-conversation.spec.ts"
       ],
-      "coverage": "REDO: engine response metadata asserted, visible Details projection not asserted.",
-      "gapReason": "No packaged UI assertion for provenance projection or historical/alias fallback.",
+      "coverage": "REDO: engine response metadata asserted, visible Details projection not asserted. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, paid-model OpenAI loan, 1/1): packaged-ai-primary-model-router.spec.ts:21 refreshed the Session Details model-provenance card and required its served-model list to equal the same Grid-served model recorded on the SDK assistant message, /model-provenance dispatch, agent_served_steps and the last Grid decision.",
+      "gapReason": "Historical (old unstamped rows) and alias/unknown fallback provenance projection still have no packaged UI assertion. Current-turn provenance projection in Session Details is proven.",
       "requires": [
         "Packaged real-model turn and API/engine readback."
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "No packaged UI assertion for provenance projection or historical/alias fallback.",
-      "newTests": [],
+      "remaining": "Historical (old unstamped rows) and alias/unknown fallback provenance projection still have no packaged UI assertion. Current-turn provenance projection in Session Details is proven.",
+      "newTests": [
+        "apps/web/tests/packaged/packaged-ai-primary-model-router.spec.ts"
+      ],
       "primaryIssueTracking": [
         {
           "issue": "#1576",
@@ -518,15 +522,17 @@
         "apps/web/tests/contract/attachment-picker-bytes.test.mjs",
         "apps/web/tests/contract/attachment-composer-limit.spec.ts"
       ],
-      "coverage": "ABSENT packaged upload-to-engine-to-hosted-artifact proof; current tests fixture/component/contract.",
-      "gapReason": "No packaged real selected file send, backend artifact readback, relay byte-bound or file boundary matrix.",
+      "coverage": "ABSENT packaged upload-to-engine-to-hosted-artifact proof; current tests fixture/component/contract. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, paid-model OpenAI loan, 1/1): packaged-ai-gap-attachments.spec.ts:93 selected one owned GIF in the composer; the engine received exactly one file part with identical bytes, the real model completed the turn, the API mirror and SQLite replaced the inline data with a pinned session-scoped /artifacts/<id> whose bytes and checksum match, and the reloaded transcript rendered the thumbnail from that artifact route.",
+      "gapReason": "Relay byte bound (relay avoids attachment bytes) and the file boundary matrix (oversize, workbook bound, missing artifact, project-header mismatch, multiple attachments) remain unqualified. One selected GIF send, hosted-artifact readback and byte render are proven.",
       "requires": [
         "Packaged app/API/engine with a nonce-owned harmless fixture file and exact artifact cleanup."
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "No packaged real selected file send, backend artifact readback, relay byte-bound or file boundary matrix.",
-      "newTests": [],
+      "remaining": "Relay byte bound (relay avoids attachment bytes) and the file boundary matrix (oversize, workbook bound, missing artifact, project-header mismatch, multiple attachments) remain unqualified. One selected GIF send, hosted-artifact readback and byte render are proven.",
+      "newTests": [
+        "apps/web/tests/packaged/packaged-ai-gap-attachments.spec.ts"
+      ],
       "priority": "P1",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Picked file reaches engine once; artifact route returns same owned bytes and transcript renders correct image/file fallback."
     },
@@ -597,18 +603,20 @@
         "apps/web/tests/pages/agent-tools-list-inspector.spec.ts",
         "apps/web/tests/post-m1-phase-7-memory.redspec.ts"
       ],
-      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: 51 unique owned vault notes yielded 50+1 API/UI pages, selected last-page detail, normal delete, disappearance of deleted content after refresh, and exact vault/SQLite cleanup; existing kind/filter/reload checks also passed.",
+      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: 51 unique owned vault notes yielded 50+1 API/UI pages, selected last-page detail, normal delete, disappearance of deleted content after refresh, and exact vault/SQLite cleanup; existing kind/filter/reload checks also passed. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, no-model): packaged-ai-private-memory-metadata.spec.ts:14 matched Source and Created/Updated datetimes across API, SQLite, vault file and the selected Details inspector; packaged-ai-gap-memory.spec.ts:21 deleted an owned memory and reopened its bookmarked deep link to an empty inspector with no Source/Created/Updated or content; packaged-ai-catalogs.spec.ts:18 [brain] showed an unavailable backend and recovered on reload.",
       "gapReason": "Packaged owned paging and deletion are proven; source/date mapping, other error edges, and real model-context injection remain separate.",
       "requires": [
         "Disposable owned memory fixture; verify exact owned cleanup."
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Source/date display mapping and other missing-row/error edges remain. Long-page pagination and deleted selection passed for one disposable owner and do not prove prompt injection.",
+      "remaining": "Other missing-row/error edges (for example long content and Linux date fallback) remain unqualified. Source/date display mapping and the deleted deep-link case are now proven for one disposable owner; none of this proves prompt injection.",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-tools.spec.ts",
         "apps/web/tests/packaged/packaged-ai-catalogs.spec.ts",
-        "apps/web/tests/packaged/packaged-ai-private-memory-paging.spec.ts"
+        "apps/web/tests/packaged/packaged-ai-private-memory-paging.spec.ts",
+        "apps/web/tests/packaged/packaged-ai-private-memory-metadata.spec.ts",
+        "apps/web/tests/packaged/packaged-ai-gap-memory.spec.ts"
       ],
       "priority": "P1",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Selecting a row shows its full matching content and source/date; deleted/missing rows produce honest empty/error state."
@@ -701,20 +709,21 @@
         "apps/web/tests/inspector-profiles.spec.ts",
         "apps/web/tests/post-m1-phase-2-profiles.redspec.ts"
       ],
-      "coverage": "CONFIRMED SCOPED: prior exact194 failed-save/retry and stale409 draft-preservation cases; current exact4fda independently confirms existing-profile Keep Editing/Discard, explicit postreload reselect of original label, no profile writes and unchanged API/SQLite state. Rendered CAS2/2 and editor37 with one existing skip are separate source receipts. Current signed 5dff native 60-case selection passed both new-draft discard and existing-profile Keep Editing/Discard with reload barriers; the existing-profile case reselected the original profile and verified API/SQLite identity digests unchanged with zero profile writes.",
+      "coverage": "CONFIRMED SCOPED: prior exact194 failed-save/retry and stale409 draft-preservation cases; current exact4fda independently confirms existing-profile Keep Editing/Discard, explicit postreload reselect of original label, no profile writes and unchanged API/SQLite state. Rendered CAS2/2 and editor37 with one existing skip are separate source receipts. Current signed 5dff native 60-case selection passed both new-draft discard and existing-profile Keep Editing/Discard with reload barriers; the existing-profile case reselected the original profile and verified API/SQLite identity digests unchanged with zero profile writes. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, paid-model OpenAI loan, 1/1, no prompt sent): packaged-ai-private-profile-policy.spec.ts:36 created a profile in the UI with an eligible provider/model, bash deny, one selected skill and one selected live MCP tool; API, SQLite and the reloaded editor agreed, a one-field prompt PATCH did not resend unrelated policy fields, and a new UI session bound the profile with a real engine session. packaged-ai-private-mcp-profile-scope.spec.ts:90 (1/1) separately proved inherited/selected/None MCP scope at runtime.",
       "gapReason": "The confirmed profile cases cover controlled 503 retry and stale-revision conflict; broad profile capabilities and profile-to-session runtime propagation remain distinct.",
       "requires": [
         "Disposable profile with reversible settings and packaged app; no mutation to user profile."
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Broader changed-field/policy preservation, inherited/explicit MCP and skill scope, provider/model choices and actual session runtime capabilities remain unqualified.",
+      "remaining": "Inherited skill scope, broader multi-field changed-field preservation, and actual session runtime capabilities beyond MCP scope (skill allowlist and core-permission enforcement in a real turn) remain unqualified. Saved provider/model, explicit skill and MCP selections, and one-field changed-field preservation are proven through reload and new-session binding.",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-settings.spec.ts",
         "apps/web/tests/packaged/packaged-ai-followon.spec.ts",
         "apps/web/tests/packaged/packaged-ai-profile-save.spec.ts",
         "apps/web/tests/profiles-editor-redesign.spec.ts",
-        "apps/web/tests/packaged/packaged-ai-private-profile-dirty-switch.spec.ts"
+        "apps/web/tests/packaged/packaged-ai-private-profile-dirty-switch.spec.ts",
+        "apps/web/tests/packaged/packaged-ai-private-profile-policy.spec.ts"
       ],
       "primaryIssueTracking": [
         {
@@ -752,17 +761,18 @@
         "apps/web/tests/tools.spec.ts",
         "apps/web/tests/agent-settings-accounts-playwright.config.ts"
       ],
-      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: rendered private MCP inspector advertised the actual bundled catalog, and the packaged stdio server returned 114 unique tools plus a successful ping.",
+      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: rendered private MCP inspector advertised the actual bundled catalog, and the packaged stdio server returned 114 unique tools plus a successful ping. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun): no-model packaged-ai-mcp-stdio.spec.ts:40/:54 and packaged-ai-settings.spec.ts:8 passed for the inspector and bundled stdio list/ping; paid-model packaged-ai-private-mcp-profile-scope.spec.ts:90 (1/1) required one actual SDK mcp_dispatch execution per UI turn: inherited and selected profiles completed rhythm_list_tasks with the owned task, while selected-deny and None-explicit-empty returned the allowlist denial without leaking task data.",
       "gapReason": "Packaged inspector and bundled stdio catalog/ping passed; runtime invocation, scoping, and credentialed external servers still require separate proof.",
       "requires": [
         "Exact packaged build and safe bundled MCP launch; assert current list without exposing private server configuration."
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Real session tool invocation and per-profile allowlist/denial remain unqualified. The observed 114 is a build-specific count, not a permanent expected total.",
+      "remaining": "Credentialed/OAuth external MCP servers remain unqualified (named in gapReason). Real session tool invocation and per-profile allow/deny are proven for the bundled Rhythm server only. The observed tool count is build-specific, not a permanent expected total.",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-settings.spec.ts",
-        "apps/web/tests/packaged/packaged-ai-mcp-stdio.spec.ts"
+        "apps/web/tests/packaged/packaged-ai-mcp-stdio.spec.ts",
+        "apps/web/tests/packaged/packaged-ai-private-mcp-profile-scope.spec.ts"
       ],
       "priority": "P0",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Packaged server starts over stdio, returns live tool catalog and inspector displays actual status/count."
@@ -1153,18 +1163,19 @@
         "apps/web/tests/post-m1-phase-7-research-gallery.redspec.ts",
         "apps/web/tests/pages/agent-tools-list-inspector.spec.ts"
       ],
-      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: owned 1\u00d71 image preview decoded from the authenticated asset route; missing media stayed inspectable/unavailable; folder move/rename persisted through API/SQLite, and catalog 503 recovered after reload.",
+      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: owned 1\u00d71 image preview decoded from the authenticated asset route; missing media stayed inspectable/unavailable; folder move/rename persisted through API/SQLite, and catalog 503 recovered after reload. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, no-model): packaged-ai-gap-artifacts.spec.ts:257 authenticated, decoded and played synthetic canvas/MediaRecorder image and VP8 video and kept them across folder deletion; :325 isolated a genuinely corrupt video from healthy neighbours and played repaired bytes on retry; packaged-ai-private-gallery-research.spec.ts:225/:282/:361 covered policy-blocked video controls, playback recovery after corrupt media and late media URL release. The gap spec header itself keeps provider provenance, audio, MP4/Quick Look posters and service outages PARTIAL.",
       "gapReason": "Available image preview, missing-media inspector, folder mutation and one catalog recovery passed; actual playback and generated output remain unqualified.",
       "requires": [
         "Nonce-owned generated image/video artifact and reversible folder fixture in packaged app."
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Real video/audio playback, generated-media provenance, and broader asset failure cases remain. The owned static PNG proves preview/auth transport only.",
+      "remaining": "Audio playback, MP4/Quick Look poster rendering, provider-generated media provenance and real backend/service-outage asset failures remain unqualified. Synthetic browser-encoded video playback and corrupt-video isolation/retry are proven; that media is not provider-generated output.",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-catalogs.spec.ts",
         "apps/web/tests/packaged/packaged-ai-followon.spec.ts",
-        "apps/web/tests/packaged/packaged-ai-private-gallery-research.spec.ts"
+        "apps/web/tests/packaged/packaged-ai-private-gallery-research.spec.ts",
+        "apps/web/tests/packaged/packaged-ai-gap-artifacts.spec.ts"
       ],
       "priority": "P2",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Owned poster/image/video loads with correct authenticated origin and selected artifact; folders support create/rename/delete/drag; failure on one item does not poison others."
@@ -1394,8 +1405,8 @@
         "apps/web/tests/pages/hermes.spec.ts",
         "apps/electron/test/hermes-desktop-native.test.mjs"
       ],
-      "coverage": "KEEP protocol test; REDO user journey with real native child",
-      "gapReason": "Protocol and renderer tests use synthetic intent/bridge results; native smoke proves attached renderer but must assert actual navigation outcome and target identity.",
+      "coverage": "KEEP protocol test; REDO user journey with real native child PARTIAL at d3041bd4a3 (evidence-d3041bd4a3-rerun, no-model): packaged-ai-gap-companions.spec.ts:97 sent a real host new-chat intent and observed the exact unsent context in the actual embedded Hermes composer with no new Hermes history; packaged-ai-hermes-intents.spec.ts:75 (navigate-session exact target) failed in the same run.",
+      "gapReason": "Navigate-session to the exact owned Rhythm session, with unknown/foreign/stale IDs refused and Hermes left usable, still fails (packaged-ai-hermes-intents.spec.ts:75 failed at d3041bd4a3). Invalid-payload, foreign-frame and new-chat-failure edges are not covered. The new-chat outcome in the actual child is proven.",
       "requires": [
         "actual packaged Rhythm and Hermes Desktop",
         "synthetic owned session fixture",
@@ -1404,8 +1415,11 @@
       "trackingStatus": "open; protocol and native renderer exist, but end-user target/draft outcome needs live evidence",
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Protocol and renderer tests use synthetic intent/bridge results; native smoke proves attached renderer but must assert actual navigation outcome and target identity.",
-      "newTests": [],
+      "remaining": "Navigate-session to the exact owned Rhythm session, with unknown/foreign/stale IDs refused and Hermes left usable, still fails (packaged-ai-hermes-intents.spec.ts:75 failed at d3041bd4a3). Invalid-payload, foreign-frame and new-chat-failure edges are not covered. The new-chat outcome in the actual child is proven.",
+      "newTests": [
+        "apps/web/tests/packaged/packaged-ai-gap-companions.spec.ts",
+        "apps/web/tests/packaged/packaged-ai-hermes-intents.spec.ts"
+      ],
       "priority": "P1",
       "backendProofRequired": "Actual pinned Hermes child and gateway/durable session state agree; explicit ownership/privacy before any mutation. Click/open intent navigates to the exact authorized existing Rhythm session, or creates a new chat, and leaves Hermes child usable."
     },
@@ -1709,7 +1723,7 @@
         "apps/electron/test/colony-installed/verify.test.mjs",
         "apps/web/tests/pages/colony.spec.ts"
       ],
-      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: Bot Crossing host/scene paged inventory and retained child agreed under real native attachment.",
+      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: Bot Crossing host/scene paged inventory and retained child agreed under real native attachment. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, no-model): packaged-ai-colony-sources.spec.ts:120 enabled a disposable healthy Hermes state.db and a malformed Codex home; the list UI showed the honest \"Some sources could not be read: Codex\" alert while the healthy Hermes row stayed visible, inventory/warnings readback agreed, and SHA-256 of both stores and the workspace was unchanged.",
       "gapReason": "Existing UI tests synthesize the bridge/inventory; native tests use fixtures. No Playwright assertion proves packaged source discovery and read-only behavior together.",
       "requires": [
         "read-only sanitized harness fixture",
@@ -1720,9 +1734,10 @@
       "trackingStatus": "open; scanner/source discovery code and contract tests exist; no complete packaged acceptance proof",
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Known/unknown source state, per-harness source-byte immutability, and hostile/corrupt stores still require packaged disposable fixtures.",
+      "remaining": "Known/unknown status mapping, hostile stores, corrupt-store variants other than one malformed Codex home, and byte immutability for harness stores other than the Hermes and Codex fixtures still need packaged disposable fixtures.",
       "newTests": [
-        "apps/web/tests/packaged/packaged-ai-companions.spec.ts"
+        "apps/web/tests/packaged/packaged-ai-companions.spec.ts",
+        "apps/web/tests/packaged/packaged-ai-colony-sources.spec.ts"
       ],
       "primaryIssueTracking": [
         {
@@ -1783,8 +1798,8 @@
         "apps/electron/test/colony-actions-contract.test.mjs",
         "apps/electron/test/colony-protocol-parity.test.mjs"
       ],
-      "coverage": "KEEP action contracts; REDO actual owner/session visible result",
-      "gapReason": "Bridge mocks return canned success; no packaged multi-harness opening assertion was located.",
+      "coverage": "KEEP action contracts; REDO actual owner/session visible result PARTIAL at d3041bd4a3 (evidence-d3041bd4a3-rerun, no-model): packaged-ai-colony-open.spec.ts:66 refused a missing rhythm: record without touching source bytes, opened the exact target (not the decoy) from the real Colony list into the selected Rhythm session with the composer enabled, denied the revoked document's later open, and kept the source store hashes unchanged.",
+      "gapReason": "Only the current Rhythm owner-open is proven. Stale/ref-mismatch denial before route selection and Hermes/OpenCode owning-harness opens remain deliberate UNVERIFIED failures (packaged-ai-colony-open.spec.ts:137/:142/:147); Codex and Claude Code owner opens, owner-app-unavailable and wrong parent/child edges have no packaged assertion.",
       "requires": [
         "synthetic owned session receivers",
         "actual owner apps or controlled test receivers",
@@ -1793,8 +1808,10 @@
       "trackingStatus": "open; exact actions are implemented in slices, but full actual-control proof remains incomplete",
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Bridge mocks return canned success; no packaged multi-harness opening assertion was located.",
-      "newTests": [],
+      "remaining": "Only the current Rhythm owner-open is proven. Stale/ref-mismatch denial before route selection and Hermes/OpenCode owning-harness opens remain deliberate UNVERIFIED failures (packaged-ai-colony-open.spec.ts:137/:142/:147); Codex and Claude Code owner opens, owner-app-unavailable and wrong parent/child edges have no packaged assertion.",
+      "newTests": [
+        "apps/web/tests/packaged/packaged-ai-colony-open.spec.ts"
+      ],
       "primaryIssueTracking": [
         {
           "issue": "#1527",
@@ -1888,7 +1905,7 @@
         "apps/web/tests/pages/colony-fallback.spec.ts",
         "apps/web/tests/pages/colony-settings.spec.ts"
       ],
-      "coverage": "CONFIRMED SCOPED on local 92af: populated native scene, unique no-match search, clear to same project digest and retained child. Full scene/rail/inspector selection and fallback consistency remain unqualified.",
+      "coverage": "CONFIRMED SCOPED on local 92af: populated native scene, unique no-match search, clear to same project digest and retained child. Full scene/rail/inspector selection and fallback consistency remain unqualified. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, no-model): packaged-ai-gap-companions.spec.ts:118 selected an owned record in the actual scene, forced WebGL loss, and saw the 3D-unavailable notice, the same record in the fallback inspector and an aria-selected rail row; packaged-ai-colony-sources.spec.ts:120 showed a partial-source alert beside a readable healthy row; packaged-ai-companions.spec.ts:361 no-match search cleared back to the retained scene.",
       "gapReason": "Packaged scene search/clear/retention is confirmed. Cross-rail selection, partial-source failure, status mapping and unavailable/fallback parity still lack complete packaged evidence.",
       "requires": [
         "actual packaged app and artifact",
@@ -1898,9 +1915,11 @@
       "trackingStatus": "open; UI feature slices exist; actual packaged native scene/rail parity not fully proven",
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Add packaged scene/rail/inspector selection parity, partial-source failure, historical/unknown activity and unavailable fallback checks.",
+      "remaining": "Historical/unknown activity status in rail and inspector remains unqualified, and partial-source failure is proven only in list-only (scene unavailable) mode.",
       "newTests": [
-        "apps/web/tests/packaged/packaged-ai-companions.spec.ts"
+        "apps/web/tests/packaged/packaged-ai-companions.spec.ts",
+        "apps/web/tests/packaged/packaged-ai-gap-companions.spec.ts",
+        "apps/web/tests/packaged/packaged-ai-colony-sources.spec.ts"
       ],
       "primaryIssueTracking": [
         {
@@ -2149,7 +2168,7 @@
         "apps/api_server/src/__tests__/coordinator_workflow_runs.test.ts",
         "apps/web/tests/coordinator-workflow-issuance.test.mjs"
       ],
-      "coverage": "REDO/ABSENT for the important behavior. Packaged UI test only compares existing server run-list rows and requires an already existing run; three packaged cases are explicit UNVERIFIED gaps. The Oct. 12 run log records a real sandbox demonstration of concurrent completion and once-only reports, but it is historical evidence rather than a repeatable packaged Playwright test. Unit/controller tests and test fakes do not prove current packaged wiring. Signed5dff action-first private Recon observed two real delegations and child sessions in distinct fixture-owned branches/worktrees, original repositories unchanged; one child answered only pending, the other answered19 and committed. No overlap was observed. The observer failed an invented worktree-under-repository assumption after45.8s; corrected observer UNRUN. This is partial Recon, not a checked concurrent two-goal result. Latest exact5dff native probe described canonical rhythm_rhythm_get_coordinator_status and rhythm_rhythm_start_coordinator_goal but Secretary executed shorter registered names; both actual allowlist checks denied. One goal was captured, zero delegations/children followed, and the owned driver was interrupted after three minutes (exit130, one interrupted/one unrun). Whole mVw2Xl loan scrubbed with unchanged source. Prior distinct-worktree evidence is separate; no C1 suite GREEN.",
+      "coverage": "REDO/ABSENT for the important behavior. Packaged UI test only compares existing server run-list rows and requires an already existing run; three packaged cases are explicit UNVERIFIED gaps. The Oct. 12 run log records a real sandbox demonstration of concurrent completion and once-only reports, but it is historical evidence rather than a repeatable packaged Playwright test. Unit/controller tests and test fakes do not prove current packaged wiring. Signed5dff action-first private Recon observed two real delegations and child sessions in distinct fixture-owned branches/worktrees, original repositories unchanged; one child answered only pending, the other answered19 and committed. No overlap was observed. The observer failed an invented worktree-under-repository assumption after45.8s; corrected observer UNRUN. This is partial Recon, not a checked concurrent two-goal result. Latest exact5dff native probe described canonical rhythm_rhythm_get_coordinator_status and rhythm_rhythm_start_coordinator_goal but Secretary executed shorter registered names; both actual allowlist checks denied. One goal was captured, zero delegations/children followed, and the owned driver was interrupted after three minutes (exit130, one interrupted/one unrun). Whole mVw2Xl loan scrubbed with unchanged source. Prior distinct-worktree evidence is separate; no C1 suite GREEN. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, paid-model OpenAI loan, 1/1): packaged-ai-private-coordinator-two-goal.spec.ts:36 started two owned goals from the UI; both finished with distinct goal/delegation/child/worktree IDs, persisted SDK intervals overlapped, each child committed only in its own nonce repo worktree branch with the original repos clean, Secretary executed the canonical Coordinator controls, two Runs rows rendered, and each goal had exactly one marked wake followed by a real Secretary report.",
       "gapReason": "The existing packaged multi-run cases remain UNVERIFIED. Action-first private Recon did create two disposable goals/children, but it did not prove both completed, concurrent overlap, final reporting once, usage or restart; corrected observer UNRUN. Operator journal remains untouched.",
       "requires": [
         "disposable signed-in primary/journal",
@@ -2159,8 +2178,10 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "The existing packaged multi-run cases remain UNVERIFIED. Action-first private Recon did create two disposable goals/children, but it did not prove both completed, concurrent overlap, final reporting once, usage or restart; corrected observer UNRUN. Operator journal remains untouched. Keep the real allowlist denial while canonical guidance is corrected; no completed concurrent goals, overlap, once-only report, or restart proof.",
-      "newTests": [],
+      "remaining": "Per-run usage accuracy and runtime restart during active runs (no duplicate report) remain unproven. The no-model packaged multi-run cases still fail at d3041bd4a3: Runs rows (packaged-coordinator-multi-run.spec.ts:5) and the deliberate UNVERIFIED :27/:32/:37.",
+      "newTests": [
+        "apps/web/tests/packaged/packaged-ai-private-coordinator-two-goal.spec.ts"
+      ],
       "priority": "P0",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Two distinct goals can run concurrently; each row matches authoritative status, objective, branch, child session and usage; reports arrive once; execution stays in its selected repository worktree."
     },
@@ -2315,8 +2336,8 @@
         "apps/api_server/src/__tests__/issue_1575_async_delegation_worktree.test.ts",
         "apps/mcp_server/src/tools/issue_1575_agentDelegation_worktree.test.ts"
       ],
-      "coverage": "REDO: web post-m1 child test proves view-model identity using intercepted/synthetic API data, not server worktree cwd; backend live test is stronger. The current private packaged observation reached a child filesystem commit but has not checked the child cwd, transcript and permission-bypass contract end to end. Action-first signed5dff private Recon observed two fixture-owned child worktrees and distinct branches with unchanged original repositories; one child made a real commit. The observer failed an incorrect parent-path assumption, so this is partial filesystem observation, not the full issue acceptance or checked packaged proof.",
-      "gapReason": "A corrected private observer has not run; child path.cwd/transcript and permission-bypass acceptance remain unconfirmed despite partial fixture-owned worktree effects. Issue #1575 remains open in the recorded GitHub result.",
+      "coverage": "REDO: web post-m1 child test proves view-model identity using intercepted/synthetic API data, not server worktree cwd; backend live test is stronger. The current private packaged observation reached a child filesystem commit but has not checked the child cwd, transcript and permission-bypass contract end to end. Action-first signed5dff private Recon observed two fixture-owned child worktrees and distinct branches with unchanged original repositories; one child made a real commit. The observer failed an incorrect parent-path assumption, so this is partial filesystem observation, not the full issue acceptance or checked packaged proof. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, paid-model OpenAI loan, 1/1): packaged-ai-private-coordinator-two-goal.spec.ts:36 is the corrected private observer: for both delegated children the persisted cwd, worktree_path and worktree_branch matched a real non-symlink git worktree of the nonce repo, the child SDK transcript held completed Luna turns and an in-worktree verification run, the commit landed only on that branch, and the original repo stayed clean.",
+      "gapReason": "Permission-bypass acceptance (bypass allowed only with an isolated worktree) remains unconfirmed, and the engine-reported child path.cwd is not read directly. Issue #1575 remains open in the recorded GitHub result.",
       "requires": [
         "nonce-owned disposable git repo",
         "real MCP/API child dispatch",
@@ -2324,8 +2345,10 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "A corrected private observer has not run; child path.cwd/transcript and permission-bypass acceptance remain unconfirmed despite partial fixture-owned worktree effects. Issue #1575 remains open in the recorded GitHub result.",
-      "newTests": [],
+      "remaining": "Permission-bypass acceptance (bypass allowed only with an isolated worktree) remains unconfirmed, and the engine-reported child path.cwd is not read directly. Issue #1575 remains open in the recorded GitHub result.",
+      "newTests": [
+        "apps/web/tests/packaged/packaged-ai-private-coordinator-two-goal.spec.ts"
+      ],
       "priority": "P1",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Child path.cwd, transcript stream, prompt execution and persisted worktree metadata all agree with the newly created worktree; permission bypass is allowed only with isolated worktree."
     },
@@ -2360,16 +2383,19 @@
         "apps/web/tests/issue-1557-project-plus.spec.ts",
         "apps/web/tests/contract/issue-1558-collapsed-projects.test.mjs"
       ],
-      "coverage": "KEEP for UI preference behavior in fixture browser; packaged project-scope spec is actual packaged API/DB readback. REDO if cited as isolated delegation worktree proof: it covers ordinary session/project scope, not delegated child creation or actual repo filesystem effects.",
-      "gapReason": "The project-collapse Playwright uses openFixture canonical synthetic rows, and stored local preference; it does not exercise production backend. Delegated-worktree behavior has separate missing end-to-end assertion.",
+      "coverage": "KEEP for UI preference behavior in fixture browser; packaged project-scope spec is actual packaged API/DB readback. REDO if cited as isolated delegation worktree proof: it covers ordinary session/project scope, not delegated child creation or actual repo filesystem effects. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, no-model): packaged-session-project-scope.spec.ts:7 kept an owned project/session and stored collapse preference across reload through real API/SQLite; packaged-ai-gap-sessions.spec.ts:99 kept projectId on a UI-created isolated-worktree session across reset, reload and remove.",
+      "gapReason": "Delegated-worktree session project binding still has no end-to-end assertion. Ordinary and UI-created isolated-worktree sessions now retain project identity through the real backend and reload.",
       "requires": [
         "retain packaged project scope spec",
         "add separate real delegation/worktree test"
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "The project-collapse Playwright uses openFixture canonical synthetic rows, and stored local preference; it does not exercise production backend. Delegated-worktree behavior has separate missing end-to-end assertion.",
-      "newTests": [],
+      "remaining": "Delegated-worktree session project binding still has no end-to-end assertion. Ordinary and UI-created isolated-worktree sessions now retain project identity through the real backend and reload.",
+      "newTests": [
+        "apps/web/tests/packaged/packaged-session-project-scope.spec.ts",
+        "apps/web/tests/packaged/packaged-ai-gap-sessions.spec.ts"
+      ],
       "priority": "P1",
       "backendProofRequired": "UI state and real API/SQLite session/message readback agree with actual engine session/transcript; include reload and exact owned cleanup for writes. Create/open worktree session retains selected project grouping across reload; project plus starts inside that project; changing project does not overwrite collapse preferences."
     },
@@ -2743,8 +2769,8 @@
         "apps/web/tests/post-m1-phase-6-files-diffs-search-worktrees.redspec.ts",
         "apps/web/tests/packaged/packaged-sessions.spec.ts"
       ],
-      "coverage": "KEEP for packaged ordinary session creation/project metadata where executed; REDO for actual Git effects. Post-M1 phase 6 is fixture/harness contract. Packaged project-scope does not prove reset/remove or committed tree location.",
-      "gapReason": "UI and gateway shape can agree while engine writes in wrong checkout; requires checking actual repository HEAD/status and path after action.",
+      "coverage": "KEEP for packaged ordinary session creation/project metadata where executed; REDO for actual Git effects. Post-M1 phase 6 is fixture/harness contract. Packaged project-scope does not prove reset/remove or committed tree location. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, no-model): packaged-ai-gap-sessions.spec.ts:99 created a project and an isolated-worktree session through the UI against a disposable git repo; UI reset (with confirm) restored the worktree file and UI remove deleted the checkout and its git worktree entry, while the project HEAD and porcelain status stayed unchanged and the session kept its projectId.",
+      "gapReason": "Engine writes from a real turn in a web-created isolated session are not checked: the test edits the worktree file directly, so a wrong-checkout engine write remains unproven. Actual repository HEAD/status/path after create/reset/remove is now proven.",
       "requires": [
         "nonce-owned disposable git repo/worktree",
         "real API/engine worktree routes",
@@ -2752,8 +2778,10 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "UI and gateway shape can agree while engine writes in wrong checkout; requires checking actual repository HEAD/status and path after action.",
-      "newTests": [],
+      "remaining": "Engine writes from a real turn in a web-created isolated session are not checked: the test edits the worktree file directly, so a wrong-checkout engine write remains unproven. Actual repository HEAD/status/path after create/reset/remove is now proven.",
+      "newTests": [
+        "apps/web/tests/packaged/packaged-ai-gap-sessions.spec.ts"
+      ],
       "priority": "P1",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. After create/reset/remove, rendered branch/path/session project agree with actual Git worktree; errors remain bounded and retryable; no action escapes owned root."
     },
@@ -2933,8 +2961,8 @@
         "apps/web/tests/pages/agent-tools-list-inspector.spec.ts",
         "apps/web/tests/packaged/packaged-ai-recon.spec.ts:4 (does not inspect commands)"
       ],
-      "coverage": "REDO/ABSENT for current packaged dispatch. Phase-5 redspec uses intercepted API and synthetic websocket frame; it is a renderer contract, not real engine execution. The packaged observational recon checks no /opencode/commands route, so it does not add evidence.",
-      "gapReason": "No packaged test verifies a real engine command catalog selection produces a command invocation and observable output; playbook CRUD fixture tests don't prove engine reload.",
+      "coverage": "REDO/ABSENT for current packaged dispatch. Phase-5 redspec uses intercepted API and synthetic websocket frame; it is a renderer contract, not real engine execution. The packaged observational recon checks no /opencode/commands route, so it does not add evidence. QUALIFIED at d3041bd4a3 (evidence-d3041bd4a3-rerun, paid-model OpenAI loan, 1/1): packaged-ai-gap-automation.spec.ts:68 saved a managed playbook through the Playbooks UI, saw it in the real engine /command catalog before and after reload, selected it from the composer, sent exactly one structured session.command (no session.input fallback), and read the expanded template and model output 91 back from engine, API and the reloaded transcript; nonce cleanup proved the engine catalog reloaded after delete.",
+      "gapReason": "Retired at d3041bd4a3: real catalog selection to session.command to observable output, and playbook save/delete to engine catalog reload, are proven by packaged-ai-gap-automation.spec.ts:68 (paid-model). That test did not exercise missing command content, the managed/unmanaged delete guard or cold-MCP open delay.",
       "requires": [
         "real packaged command catalog",
         "send one harmless deterministic command through engine",
@@ -2942,8 +2970,10 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "No packaged test verifies a real engine command catalog selection produces a command invocation and observable output; playbook CRUD fixture tests don't prove engine reload.",
-      "newTests": [],
+      "remaining": "",
+      "newTests": [
+        "apps/web/tests/packaged/packaged-ai-gap-automation.spec.ts"
+      ],
       "priority": "P1",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Engine-provided command name/hints render in composer; selecting and sending emits session.command with separated arguments; managed playbook mutation refreshes engine catalog and content."
     },
@@ -3022,7 +3052,7 @@
         "apps/web/tests/gateway/self-improvement-gateways.spec.ts:55-67",
         "apps/web/tests/packaged/packaged-ai-recon.spec.ts:4 (GET observation only)"
       ],
-      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: real API window/count rollup and a nonce-owned null-profile session rendered Unknown agent with matching inspector/API counts and exact cleanup.",
+      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: real API window/count rollup and a nonce-owned null-profile session rendered Unknown agent with matching inspector/API counts and exact cleanup. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, no-model): packaged-ai-gap-report-card.spec.ts:70 seeded 5 owner, 5 foreign-owner and 1 ownerless sessions under one nonce agent kind; the rendered row, inspector and /agents/run-quality all showed exactly the owner's 5 completed runs, with exact cleanup.",
       "gapReason": "Packaged checks do not trace individual raw runs to measurement provenance, establish owner-scope isolation across identities, or fully verify that unmeasured data never becomes a fabricated percentage.",
       "requires": [
         "synthetic owned run history with known measured/unmeasured cases",
@@ -3031,10 +3061,11 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Raw-run measurement provenance, owner isolation across identities, and unmeasured-rate truth remain unqualified.",
+      "remaining": "Raw-run measurement provenance and unmeasured-rate truth remain unqualified. Owner isolation is proven only for one signed-in owner against seeded foreign and ownerless rows, not across two signed-in identities.",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-tools.spec.ts (real rollup window/counts and confirmed empty-kind fallback)",
-        "apps/web/tests/packaged/packaged-ai-catalogs.spec.ts"
+        "apps/web/tests/packaged/packaged-ai-catalogs.spec.ts",
+        "apps/web/tests/packaged/packaged-ai-gap-report-card.spec.ts"
       ],
       "priority": "P2",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Display owner-authorized aggregate based on actual completed run evidence; insufficient/unmeasured data remains explicit; changing window requests correct query and never shows fabricated percentages."
@@ -3838,7 +3869,7 @@
     "flaky": 0,
     "newerSourceRepairsAwaitLocalNativeRebuild": false,
     "confirmedProductFailures": 1,
-    "remainingCoverageMarkers": 78,
+    "remainingCoverageMarkers": 77,
     "current2b8NativeRecon": "3 observations completed, later settledrepeat1failed/1passed; failure is staleprimarynotice/Startingheader onrestoredworkspace. No broad2b8 aggregate.",
     "current2b8PaidMainAutoRecon": "Actual6Luna served from6.1Sol baseline; cheapesttier4, engine/DB/provenance/UIagree, no tools. SemanticConfirmpending, no retry/reload/failoverclaim; loan scrubbed sourcehashesunchanged.",
     "currentBackendAggregate": {
@@ -4185,6 +4216,7 @@
         "managed agent permission projection preserves authored order"
       ],
       "liveCandidateProbe": "/private/tmp/rhythm-org-reviewer-stale-skill-live-probe-20261021/attempt-5-candidate"
-    }
+    },
+    "currentD3041Reconciliation": "Evidence-d3041bd4a3-rerun reconciliation (2026-10-26): no-model 94 passed/95 failed (78 generated markers), 11/11 OpenAI paid specs, Org actual-snapshot 1/1, Org journey and revise failed, 8/8 gated live Org cases (API tier, not packaged). Retired commands-and-managed-playbooks; narrowed 17 rows; 77 active user-feature rows remain. Not a full qualification."
   }
 }

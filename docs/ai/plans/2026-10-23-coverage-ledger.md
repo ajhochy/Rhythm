@@ -228,3 +228,41 @@ Source-test / packaged / live columns start empty and are filled as runs complet
 - *partially* — CROSS-01: Inventory CROSS-01 at docs/ai/plans/2026-10-20-ai-feature-test-inventory.json:2067 matches one-owner child-retention evidence, not cross-owner logout/revoke/forged-intent privacy evidence.
 - *confirmed* — notification-push-native-presentation: Inventory marker at docs/ai/plans/2026-10-20-ai-feature-test-inventory.json:2671 remains a generated failure; renderer event/source-text checks do not observe macOS notification delivery or activation.
 
+
+## d3041bd4a3 reconciliation (evidence-d3041bd4a3-rerun, 2026-10-26)
+
+Inputs: no-model 94 passed / 95 failed / 1 skipped, of which 78 failures are generated markers; 11/11 OpenAI paid specs; Org actual-snapshot 1/1; Org journey and revise failed; 8/8 gated live Org cases (API tier, so they cannot retire packaged rows). A row was retired only when every `remaining` item was proven by a passing test at that tier. Rows were narrowed when only part of it was proven.
+
+**Open user-feature rows: 78 → 77** (generated markers 156 → 154).
+
+| Row | Change | Proving tests that passed at d3041bd4a3 | Still open |
+|---|---|---|---|
+| commands-and-managed-playbooks | **retired** | paid `packaged-ai-gap-automation.spec.ts:68` | — (the test did not exercise missing content, the delete guard or cold-MCP delay) |
+| session-autonaming | narrowed | paid `packaged-ai-private-session-autoname.spec.ts:88` | mobile list parity |
+| conversation-transcript | narrowed | no-model `packaged-conversation.spec.ts:74`; paid `:32/:211/:239`; clean error audit | reconnect (`:65` UNVERIFIED) |
+| served-model-provenance | narrowed | paid `packaged-ai-primary-model-router.spec.ts:21` (Details card) | historical/alias/unknown fallback |
+| attachments-upload-render | narrowed | paid `packaged-ai-gap-attachments.spec.ts:93` | relay byte bound, file boundary matrix |
+| memory-inspector | narrowed | `packaged-ai-private-memory-metadata.spec.ts:14`, `packaged-ai-gap-memory.spec.ts:21`, catalogs `[brain]` | other missing-row/error edges |
+| creative-gallery-media | narrowed | `packaged-ai-gap-artifacts.spec.ts:257/:325`, private gallery `:225/:282/:361` | audio, posters, provider provenance, backend outages |
+| HERMES-02 | narrowed | `packaged-ai-gap-companions.spec.ts:97` (new-chat) | navigate-session (`packaged-ai-hermes-intents.spec.ts:75` **failed**) |
+| COLONY-02 | narrowed | `packaged-ai-colony-sources.spec.ts:120` | status mapping, hostile stores, other harness stores |
+| COLONY-03 | narrowed | `packaged-ai-colony-open.spec.ts:66` (Rhythm only) | stale/ref-mismatch, Hermes, OpenCode (`:137/:142/:147` UNVERIFIED), Codex/Claude |
+| COLONY-05 | narrowed | `packaged-ai-gap-companions.spec.ts:118`, colony-sources `:120` | historical/unknown activity |
+| coordinator-current-multi-run | narrowed | paid `packaged-ai-private-coordinator-two-goal.spec.ts:36` | usage, restart; no-model `packaged-coordinator-multi-run.spec.ts:5` failed, `:27/:32/:37` UNVERIFIED |
+| async-delegation-worktree-isolation | narrowed | paid two-goal `:36` (corrected observer) | permission bypass, engine path.cwd, #1575 |
+| web-worktree-controls | narrowed | `packaged-ai-gap-sessions.spec.ts:99` | engine writes from a real turn |
+| session-project-worktree-binding | narrowed | `packaged-session-project-scope.spec.ts:7`, gap-sessions `:99` | delegated-worktree binding |
+| run-quality-report-card | narrowed | `packaged-ai-gap-report-card.spec.ts:70` | measurement provenance, unmeasured rate, second signed-in identity |
+| profile-edit-and-capabilities | narrowed | paid `packaged-ai-private-profile-policy.spec.ts:36`, MCP scope `:90` | inherited skills, multi-field PATCH, skill/permission runtime |
+| mcp-inspector-and-packaging | narrowed | mcp-stdio `:40/:54`, settings `:8`, paid MCP scope `:90` | credentialed/OAuth external servers |
+
+**Left unchanged:**
+- Rows whose new evidence fails or stays deliberate UNVERIFIED: busy-prompt-queue (gap-sessions `:232` failed), recipe-workflow (`:79` UNVERIFIED), COLONY-04 (colony-import failed), and agent-tools-catalog-and-pins (gap-tools skipped).
+- self-improvement-proposals-promotion: actual-snapshot passed but only proves an honest no-improvement outcome; journey and revise failed.
+- sessions-crud: the two-goal children are not checked in session history or the rail.
+- agent-skill-allowlists-and-discovery: no denial of a non-allowed skill was observed.
+- Rows already credited at earlier revisions: router, natural Once, approvals, schedules, cookbook, retention, pins.
+
+**Regressions in this run that do not change rows:**
+- `packaged-ai-settings.spec.ts:34` (model curation) failed. The curation rows' read-only visibility claim rests on earlier revisions.
+- `packaged-ai-companions.spec.ts:427` (Dayflow signed artifact ready) failed.
