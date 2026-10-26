@@ -304,6 +304,20 @@ describe('issue-685-c4: dispatchCommand invokes SDK with command and args', () =
     expect(call.body.command).toBe('/help');
     expect(call.body.arguments).toBe('--verbose');
   });
+
+  it('cmd-routing: forwards session directory, agent and model to session.command', async () => {
+    sdkClient.session.command.mockResolvedValue({ data: { info: {}, parts: [] } });
+
+    await svc.dispatchCommand('sdk-id-cmd', 'review', 'HEAD', {
+      directory: '/work/session-cwd', agent: 'plan', model: 'openai/gpt-6-luna',
+    });
+
+    expect(sdkClient.session.command).toHaveBeenCalledWith({
+      path: { id: 'sdk-id-cmd' },
+      body: { command: 'review', arguments: 'HEAD', agent: 'plan', model: 'openai/gpt-6-luna' },
+      query: { directory: '/work/session-cwd' },
+    });
+  });
 });
 
 describe('R3 ordinary PostgreSQL history-operation compatibility', () => {

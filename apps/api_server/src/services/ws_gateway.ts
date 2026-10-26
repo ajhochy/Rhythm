@@ -247,7 +247,8 @@ export function broadcastAgentConfigsChanged(): void {
  * Frame shape: { v:1, type:'session.command', id: localSessionId,
  *                command: string, arguments: string }
  *
- * On success: dispatchCommand is called with (sdkId, command, arguments).
+ * On success: dispatchCommand is called with (sdkId, command, arguments,
+ *             { directory, agent, model }) resolved exactly as for session.input.
  *             The SDK streams the response back via the event stream (same
  *             path as promptAsync), so no synchronous response is needed.
  * On error:   a { v:1, type:'error', id, message } frame is sent back.
@@ -306,18 +307,9 @@ export async function handleCommandFrame(
     return;
   }
 
-  try {
-    await opencodeClient.dispatchCommand(sdkId, command, args);
-  } catch (err) {
-    ws.send(
-      JSON.stringify({
-        v: 1,
-        type: 'error',
-        id,
-        message: String(err),
-      }),
-    );
-  }
+  // Commands are turns: route them through the same per-session queue and the
+  // same directory/profile/model guards as session.input (handleInputFrame).
+  await enqueueInputFrame(ws, { id, data: `${command} ${args}`.trim() }, { command, arguments: args });
 }
 
 /**
@@ -341,6 +333,7 @@ export async function handleInputFrame(
   ws: WebSocket,
   msg: Record<string, unknown>,
   trustedTurn?: { agent?: string | null; origin?: 'prompt_api' },
+  slashCommand?: { command: string; arguments: string },
 ): Promise<void> {
   const id = msg.id as string | undefined;
 
@@ -640,7 +633,9 @@ export async function handleInputFrame(
       // Local decision engine (routing scope -> tier router -> capacity layer),
       // shared with the mobile proxy. No-op when the features are off; never
       // overrides pinned sources; never throws.
-      {
+      // Skipped for slash commands: the engine expands the command template, so
+      // there is no prompt to classify; they use the session's resolved route.
+      if (!slashCommand) {
         const { routeTurnForSession } = await import('./decision/turn_routing');
         let routingRow: import('./decision/turn_routing').TurnRoutingSessionRow | null = null;
         try {
@@ -1022,6 +1017,25 @@ export async function handleInputFrame(
     // preserve the ordinary null-ocAgent default and any explicit turn override.
     const effectiveAgent: string | null = configuredAgent ??
       (scopeAgentId === 'org-reviewer' && reviewerIdentity ? 'org-reviewer' : null);
+    if (slashCommand) {
+      // ponytail: the command body carries only directory/agent/model — no system,
+      // reasoning, fastMode or permissionMode fields exist on it. The engine's
+      // command route blocks until the turn completes, so don't hold the
+      // per-session input queue on it; surface failure as an error frame.
+      const sendCommandError = (message: string) =>
+        ws.send(JSON.stringify({ v: 1, type: 'error', id, message }));
+      void opencodeClient
+        .dispatchCommand(opencodeId, slashCommand.command, slashCommand.arguments, {
+          directory: cwd,
+          agent: effectiveAgent ?? undefined,
+          model: model ? `${model.providerID}/${model.modelID}` : undefined,
+        })
+        .then(
+          (result) => { if (!result) sendCommandError(`Command '${slashCommand.command}' failed in Opencode engine.`); },
+          (err) => sendCommandError(String(err)),
+        );
+      return;
+    }
     // #1039 Cause B parity with agent_runner.ts (runningAsOwnAgent): running AS the
     // profile's own registered agent, its .md body already IS the profile prompt and the
     // engine layers `system:` after it, so forwarding it again duplicates it (and makes the
@@ -1307,14 +1321,15 @@ export async function handleInputFrame(
 export function enqueueInputFrame(
   ws: WebSocket,
   msg: Record<string, unknown>,
+  slashCommand?: { command: string; arguments: string },
 ): Promise<void> {
   const id = typeof msg.id === 'string' && msg.id.length > 0 ? msg.id : null;
-  if (!id) return handleInputFrame(ws, msg);
+  if (!id) return handleInputFrame(ws, msg, undefined, slashCommand);
 
   const previous = inputFrameTails.get(id) ?? Promise.resolve();
   const current = previous
     .catch(() => undefined)
-    .then(() => handleInputFrame(ws, msg));
+    .then(() => handleInputFrame(ws, msg, undefined, slashCommand));
   inputFrameTails.set(id, current);
   void current.finally(() => {
     if (inputFrameTails.get(id) === current) inputFrameTails.delete(id);

@@ -23,6 +23,7 @@ import os from 'os';
 import { runMigrations } from '../database/migrations';
 import { setDb } from '../database/db';
 import { AgentSessionsRepository } from '../repositories/agent_sessions_repository';
+import { AgentConfigsRepository } from '../repositories/agent_configs_repository';
 
 // ---------------------------------------------------------------------------
 // Shared mocks (hoisted so vi.mock factories can use them)
@@ -30,10 +31,14 @@ import { AgentSessionsRepository } from '../repositories/agent_sessions_reposito
 
 const {
   dispatchCommandSpy,
+  dayflowGuardSpy,
+  resolveSpy,
   sessionMap,
   wsSendMock,
 } = vi.hoisted(() => ({
   dispatchCommandSpy: vi.fn(),
+  dayflowGuardSpy: vi.fn(),
+  resolveSpy: vi.fn(),
   sessionMap: new Map<string, string>(),
   wsSendMock: vi.fn(),
 }));
@@ -46,8 +51,16 @@ vi.mock('../services/opencode_engine', () => ({
     getSession: vi.fn().mockResolvedValue(null),
     subscribeToEvents: vi.fn().mockResolvedValue(null),
     promptAsync: vi.fn().mockResolvedValue(false),
+    updateSessionPermissionMode: vi.fn().mockResolvedValue(true),
+    updateSessionAllowlist: vi.fn().mockResolvedValue(true),
+    updateSessionSkillAllowlist: vi.fn().mockResolvedValue(true),
+    assertDayflowSdkHistoryMayBeReused: dayflowGuardSpy,
   },
   opencodeSessionMap: sessionMap,
+}));
+
+vi.mock('../services/agent_model_resolver', () => ({
+  resolveModelForSessionTurnWithProvenance: resolveSpy,
 }));
 
 vi.mock('../services/opencode_stream_bridge', () => ({
@@ -94,6 +107,13 @@ describe('issue-697-c1: session.command WS frame contracts', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     sessionMap.clear();
+    dayflowGuardSpy.mockResolvedValue(undefined);
+    resolveSpy.mockResolvedValue({
+      route: { providerID: 'openai', modelID: 'gpt-6-luna' },
+      requestedSource: 'agent_config',
+      requestedTier: null,
+      routeAuthed: null,
+    });
     const db = makeDb();
     void db;
     sessionsRepo = new AgentSessionsRepository();
@@ -128,7 +148,7 @@ describe('issue-697-c1: session.command WS frame contracts', () => {
     });
 
     expect(dispatchCommandSpy).toHaveBeenCalledOnce();
-    expect(dispatchCommandSpy).toHaveBeenCalledWith(sdkId, 'help', '');
+    expect(dispatchCommandSpy).toHaveBeenCalledWith(sdkId, 'help', '', expect.any(Object));
     // No WS error should be sent.
     const errorCalls = (wsSendMock as ReturnType<typeof vi.fn>).mock.calls
       .map((c) => JSON.parse(c[0] as string) as { type: string })
@@ -187,5 +207,84 @@ describe('issue-697-c1: session.command WS frame contracts', () => {
     };
     expect(sent.type).toBe('error');
     expect(sent.id).toBe(session.id);
+  });
+
+  // ── c2: commands get the same routing and refusals as session.input ──────
+
+  function errorFrames(): Array<{ type: string; id: string; message: string }> {
+    return (wsSendMock as ReturnType<typeof vi.fn>).mock.calls
+      .map((c) => JSON.parse(c[0] as string) as { type: string; id: string; message: string })
+      .filter((m) => m.type === 'error');
+  }
+
+  function seedProfiledSession(opts: { enabled?: boolean } = {}) {
+    new AgentConfigsRepository().insert({
+      id: 'cmd-profile',
+      label: 'Command profile',
+      icon: 'agent',
+      enabled: opts.enabled ?? true,
+      isAgent: true,
+      ocAgent: 'plan',
+    });
+    const session = sessionsRepo.insert({
+      agentKind: 'claude-code',
+      profileId: 'cmd-profile' as never,
+      taskId: null,
+      taskTitle: null,
+      cwd: '/work/rhythm-session-cwd',
+      name: 'RoutedCommand',
+    });
+    sessionsRepo.setSdkSessionId(session.id, 'sdk-routed');
+    sessionMap.set(session.id, 'sdk-routed');
+    return session;
+  }
+
+  const frame = (id: string) => ({ v: 1, type: 'session.command', id, command: 'review', arguments: 'HEAD' });
+
+  it('cmd-routing-c2a: command carries the session directory, profile agent and resolved model', async () => {
+    const session = seedProfiledSession();
+    dispatchCommandSpy.mockResolvedValueOnce({ info: { id: 'm' }, parts: [] });
+
+    await handleCommandFrame(makeFakeWs(), frame(session.id));
+
+    expect(dispatchCommandSpy).toHaveBeenCalledOnce();
+    expect(dispatchCommandSpy).toHaveBeenCalledWith('sdk-routed', 'review', 'HEAD', {
+      directory: '/work/rhythm-session-cwd',
+      agent: 'plan',
+      model: 'openai/gpt-6-luna',
+    });
+    expect(errorFrames()).toHaveLength(0);
+  });
+
+  it.each([
+    ['disabled profile', () => seedProfiledSession({ enabled: false })],
+    ['unresolved model', () => {
+      resolveSpy.mockResolvedValue({ route: undefined, requestedSource: 'agent_config', requestedTier: null, routeAuthed: null });
+      return seedProfiledSession();
+    }],
+    ['Dayflow-withheld SDK history', () => {
+      dayflowGuardSpy.mockRejectedValue(new Error('withheld'));
+      return seedProfiledSession();
+    }],
+  ])('cmd-routing-c2b: a session the input path refuses (%s) is refused for commands without an SDK call', async (_label, seed) => {
+    const session = seed();
+
+    await handleCommandFrame(makeFakeWs(), frame(session.id));
+
+    expect(dispatchCommandSpy).not.toHaveBeenCalled();
+    expect(errorFrames()).toEqual([expect.objectContaining({ id: session.id })]);
+  });
+
+  it.each([
+    ['returns null (SDK error envelope)', () => dispatchCommandSpy.mockResolvedValueOnce(null)],
+    ['throws', () => dispatchCommandSpy.mockRejectedValueOnce(new Error('engine 400'))],
+  ])('cmd-routing-c2c: an SDK dispatch that %s yields an error frame', async (_label, arrange) => {
+    const session = seedProfiledSession();
+    arrange();
+
+    await handleCommandFrame(makeFakeWs(), frame(session.id));
+
+    expect(dispatchCommandSpy).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(errorFrames()).toEqual([expect.objectContaining({ id: session.id })]));
   });
 });

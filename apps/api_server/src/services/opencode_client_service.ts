@@ -4657,12 +4657,21 @@ function validFiniteExecutionPermissionRules(
     sdkId: string,
     command: string,
     args: string,
+    // Session routing: without these the engine falls back to its own cwd and
+    // default agent/model instead of the Rhythm session's.
+    routing: { directory?: string; agent?: string; model?: string } = {},
   ): Promise<{ info: import('@opencode-ai/sdk').Message; parts: import('@opencode-ai/sdk').Part[] } | null> {
     const client = this.requireClient();
     assertOrdinarySdkSessionMayUseHistoryOperation(sdkId, 'session command');
     const request = {
       path: { id: sdkId },
-      body: { command, arguments: args },
+      body: {
+        command,
+        arguments: args,
+        ...(routing.agent ? { agent: routing.agent } : {}),
+        ...(routing.model ? { model: routing.model } : {}),
+      },
+      ...(routing.directory ? { query: { directory: routing.directory } } : {}),
     };
     assertOrdinarySdkSessionMayUseHistoryOperation(sdkId, 'session command');
     await this.assertDayflowSdkHistoryMayBeReused(sdkId);
