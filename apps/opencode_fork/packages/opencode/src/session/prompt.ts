@@ -2403,6 +2403,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
         const slog = elog.with({ sessionID })
         let structured: unknown
         let step = 0
+        let titleInput: Parameters<typeof title>[0] | undefined
         const internalUserMessageIDs = new Set<MessageID>()
         const autoCompactedAssistantIDs = new Set<MessageID>()
         const session = yield* sessions.get(sessionID).pipe(Effect.orDie)
@@ -2464,12 +2465,12 @@ NOTE: At any point in time through this workflow you should feel free to ask the
 
           step++
           if (step === 1)
-            yield* title({
+            titleInput = {
               session,
               modelID: lastUser.model.modelID,
               providerID: lastUser.model.providerID,
               history: msgs,
-            }).pipe(Effect.ignore, Effect.forkIn(scope))
+            }
 
           const model = yield* getModel(lastUser.model.providerID, lastUser.model.modelID, sessionID)
           const task = tasks.pop()
@@ -2685,6 +2686,11 @@ NOTE: At any point in time through this workflow you should feel free to ask the
           continue
         }
 
+        // Title after the answer, before idle: the provider guard keeps one current frame per
+        // session (a concurrent answer frame marks the title's as replaced) and binds it to this
+        // runner's generation, which idle drops. Either way a concurrent title was held.
+        // ponytail: bounded 20s so a slow title cannot pin the session busy.
+        if (titleInput) yield* title(titleInput).pipe(Effect.timeout("20 seconds"), Effect.ignore)
         yield* compaction.prune({ sessionID }).pipe(Effect.ignore, Effect.forkIn(scope))
         return yield* lastAssistant(sessionID)
       },

@@ -652,6 +652,28 @@ describe("managed SDK: every actual provider attempt is guarded", () => {
   )
 
   it.instance(
+    "a title admitted after a fast answer finishes is still bound to its turn's runner",
+    () =>
+      Effect.gen(function* () {
+        const { llm } = yield* useServerConfig(managedCfg)
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const session = yield* sessions.create({ permission: [{ permission: "*", pattern: "*", action: "allow" }] })
+        // The title's admission returns only after the answer has finished, as in the packaged race.
+        yield* installApi(async (call) => {
+          if ((call.exported as { agentName?: string }).agentName === "title") await new Promise((r) => setTimeout(r, 500))
+          return respond(call.request)
+        })
+        yield* llm.text("Fast answer")
+        yield* prompt.prompt({ sessionID: session.id, agent: "build", parts: [{ type: "text", text: "Authored first input" }] })
+        const titled = (yield* sessions.get(session.id)).title
+        expect(Session.isDefaultTitle(titled), `the late title must not be held as replaced (got ${titled})`).toBe(false)
+        expect(calls.find((call) => (call.exported as { agentName?: string }).agentName === "title")?.request.purpose).toBe("summary")
+      }),
+    { git: true },
+  )
+
+  it.instance(
     "a group whose basis changed (new body exposure) cannot reuse the clean exemption; certificates die with the runner",
     () =>
       Effect.gen(function* () {
