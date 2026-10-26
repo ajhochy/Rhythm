@@ -105,6 +105,14 @@ const goalRepoRequired = (): CoordinatorAgentToolGoalResponse => ({
   text: 'This goal does not name exactly one git repository by absolute path. Ask the user to restate the goal with the repository path (for example "fix X in /path/to/repo"); do not guess a path.',
 });
 
+/** A mistyped/unknown id is correctable: nothing was reserved, so a corrected retry is safe. */
+const goalNotFound = (): CoordinatorAgentToolGoalResponse => ({
+  schemaVersion: 1,
+  status: 'held',
+  text: 'No captured goal has that goalId; nothing was started. Execute the coordinator status tool again and ' +
+    'retry once with a listed goal id copied exactly, character for character.',
+});
+
 const goalApprovalRequired = (goalId: string): CoordinatorAgentToolGoalResponse => ({
   schemaVersion: 1,
   status: 'held',
@@ -227,7 +235,9 @@ export class CoordinatorConversationModelStatusService {
             ? goalHeld()
             : result.kind === 'repo_required'
               ? goalRepoRequired()
-              : goalUnavailable();
+              : result.kind === 'goal_not_found'
+                ? goalNotFound()
+                : goalUnavailable();
     } catch {
       return goalUnavailable();
     }

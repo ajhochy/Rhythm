@@ -531,6 +531,20 @@ describe('coordinator goal approval resume', () => {
       expect(consumedCount()).toBe(0);
     });
 
+    it('a mistyped goal id is a correctable not-found (not a do-not-retry hold) and the exact id still starts', async () => {
+      foregroundDispatch();
+      active.userMessageId = NATIVE_FG;
+      // 2026-10-25 paid run: the model inserted one character into the listed UUID.
+      const typo = `${goalId.slice(0, 24)}b${goalId.slice(24)}`;
+      const miss = await startGoal({ goalId: typo });
+      expect(miss).toMatchObject({ status: 'held', text: expect.stringContaining('No captured goal has that goalId') });
+      expect(miss.text).not.toMatch(/do not retry/i);
+      expect(dispatchChild).not.toHaveBeenCalled();
+      expect(commands()).toEqual([]);
+      expect(await startGoal()).toMatchObject({ status: 'started' });
+      expect(dispatchChild).toHaveBeenCalledTimes(1);
+    });
+
     it('a consumed token with an uncertain dispatch stays a durable hold: no refund, reset or second child', async () => {
       taint();
       const approval = await approvedWake();

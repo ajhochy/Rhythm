@@ -154,6 +154,8 @@ export type CoordinatorConversationGoalActionResult =
   | { kind: 'approval_required'; conversation: CoordinatorConversation }
   /** The goal's own text names no single git repository; nothing was reserved. */
   | { kind: 'repo_required'; conversation: CoordinatorConversation }
+  /** No captured goal on this root has that id (e.g. a mistyped id); nothing was reserved. */
+  | { kind: 'goal_not_found'; conversation: CoordinatorConversation }
   | ReadFailure;
 
 export interface CoordinatorConversationServiceDependencies {
@@ -710,7 +712,7 @@ export class CoordinatorConversationService {
     if (!repoPath) {
       return goal
         ? { kind: 'repo_required', conversation: initial.conversation }
-        : { kind: 'delegation_held', conversation: initial.conversation };
+        : { kind: 'goal_not_found', conversation: initial.conversation };
     }
     const selected = this.currentRootSelection(actor, request);
     if (
