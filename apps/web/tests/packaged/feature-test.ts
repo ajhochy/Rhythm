@@ -20,6 +20,7 @@ const expiredOwnedApprovalIds = new Set<string>();
 const absentPrivateArtifactIds = new Map<string, number>();
 const stalePrivateProfileIds = new Set<string>();
 const retiredProposalApprovals = new Map<string, number>();
+const inconclusiveReviewerCycles = new Map<string, string>();
 export const expectedRevision = process.env.RHYTHM_FEATURE_EXPECTED_REVISION
   ?? execFileSync('git', ['rev-parse', 'mega/2026-09-29-consolidation'], { encoding: 'utf8' }).trim();
 process.env.RHYTHM_FEATURE_EXPECTED_REVISION ??= expectedRevision;
@@ -31,10 +32,14 @@ type ApiEngineHealth = {
   message?: unknown;
 };
 
-/** Wait for engine readiness; session setup can proceed while the event bridge is unavailable. */
+/**
+ * Wait for engine readiness. A per-test check may proceed while a live event bridge reconnects;
+ * `requireBridge` demands bridgeLive, which at cold start is the only proof that the API's
+ * post-ready engine reconciliation finished (before it, engine session calls stall).
+ */
 export async function waitForApiEngineReadiness(
   origin = API,
-  { timeoutMs = 20_000, intervalMs = 250 }: { timeoutMs?: number; intervalMs?: number } = {},
+  { timeoutMs = 20_000, intervalMs = 250, requireBridge = false }: { timeoutMs?: number; intervalMs?: number; requireBridge?: boolean } = {},
 ): Promise<void> {
   const endpoint = `${origin}/opencode/health`;
   const deadline = Date.now() + timeoutMs;
@@ -57,7 +62,7 @@ export async function waitForApiEngineReadiness(
         && payload.message === 'Opencode engine ready, event bridge unavailable';
       if (response.ok && (
         (payload.status === 'ready' && payload.bridgeLive === true)
-        || engineReadyWhileBridgeReconnects
+        || (!requireBridge && engineReadyWhileBridgeReconnects)
       )) return;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -347,7 +352,22 @@ export function expectRetiredProposalApprovalConflict(proposalId: string, ownerU
   retiredProposalApprovals.set(proposalId, ownerUserId);
 }
 
-export const test = packagedTest.extend<{ tasks: OwnedRecords; sessions: OwnedRecords; audit: void }>({
+/** Permit only the scheduler's exact error line for a nonce-named Reviewer cycle that ended inconclusive. */
+export function expectInconclusiveReviewerCycle(taskName: string, cycle: { status: string; failureReason: string | null }) {
+  expect(taskName).toMatch(/^\[smoke\] Actual Org Reviewer [a-f0-9]+$/);
+  expect(cycle.status).toBe('inconclusive');
+  expect(cycle.failureReason).toEqual(expect.any(String));
+  inconclusiveReviewerCycles.set(taskName, cycle.failureReason!);
+}
+
+export const test = packagedTest.extend<{ tasks: OwnedRecords; sessions: OwnedRecords; audit: void }, { engineColdStart: void }>({
+  // Once per launched app: the first post-ready engine reconciliation took 16-58s+ in packaged
+  // runs, longer than any per-test budget. Spend it here, under the worker's own timeout.
+  engineColdStart: [async ({ packaged }, use) => {
+    void packaged;
+    await waitForApiEngineReadiness(API, { timeoutMs: 150_000, requireBridge: true });
+    await use();
+  }, { scope: 'worker', auto: true, timeout: 180_000 }],
   tasks: async ({ page }, use) => { const records = new OwnedRecords(page, 'tasks'); try { await use(records); } finally { await records.cleanup(); } },
   sessions: async ({ page }, use) => { const records = new OwnedRecords(page, 'sessions'); try { await use(records); } finally { await records.cleanup(); } },
   audit: [async ({ page, packaged }, use, info) => {
@@ -367,6 +387,7 @@ export const test = packagedTest.extend<{ tasks: OwnedRecords; sessions: OwnedRe
     absentPrivateArtifactIds.clear();
     stalePrivateProfileIds.clear();
     retiredProposalApprovals.clear();
+    inconclusiveReviewerCycles.clear();
     try { await use(); } finally {
       await page.unrouteAll({ behavior: 'wait' });
       // Private per-case evidence survives the next worker truncating the shared app log.
@@ -396,7 +417,9 @@ export const test = packagedTest.extend<{ tasks: OwnedRecords; sessions: OwnedRe
           && ![...stalePrivateProfileIds].some(id =>
             line === `[api_server] [ERROR] Handled CONFLICT PATCH /agent-configs/${id} — Agent config changed; reload before saving { authUserId: null }`)
           && ![...retiredProposalApprovals].some(([id, owner]) =>
-            line === `[api_server] [ERROR] Handled CONFLICT POST /agent-org-proposals/${id}/approve — A revision was requested for this evaluated proposal; the original cannot be approved { authUserId: ${owner} }`);
+            line === `[api_server] [ERROR] Handled CONFLICT POST /agent-org-proposals/${id}/approve — A revision was requested for this evaluated proposal; the original cannot be approved { authUserId: ${owner} }`)
+          && ![...inconclusiveReviewerCycles].some(([name, reason]) =>
+            line === `[api_server] [ERROR] [AgentScheduler] Task "${name}" failed: [infra_config] ${reason}`);
       });
       expect(errors, 'unexpected app errors in this test window').toEqual([]);
     }

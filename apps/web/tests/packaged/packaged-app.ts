@@ -29,6 +29,33 @@ export function listeningPid(port: number): string {
   } catch { return ''; }
 }
 
+/**
+ * Wait until `ports` have no listener. A SIGKILLed shell orphans its api_server/engine, which
+ * exit on their own parent watchdog (~2.5s observed); after `graceMs`, force only `owned` pids
+ * (snapshotted while this run's app held the ports) so one failed test cannot cascade.
+ */
+export async function releasePorts(ports: number[], owned: Iterable<string>, { graceMs = 10_000, killWaitMs = 5_000 } = {}) {
+  const busy = () => ports.filter((port) => listeningPid(port));
+  const waitFree = async (ms: number) => {
+    for (const deadline = Date.now() + ms; busy().length && Date.now() < deadline;) await delay(250);
+  };
+  await waitFree(graceMs);
+  if (!busy().length) return;
+  for (const pid of owned) try { process.kill(Number(pid), 'SIGKILL'); } catch { /* already gone */ }
+  await waitFree(killWaitMs);
+}
+
+/** True when `pid` is `root` or one of its descendants (never adopt a foreign listener). */
+export function descendsFrom(pid: string, root: number): boolean {
+  for (let current = Number(pid), hops = 0; current > 1 && hops < 32; hops++) {
+    if (current === root) return true;
+    try {
+      current = Number(execFileSync('/bin/ps', ['-o', 'ppid=', '-p', String(current)], { encoding: 'utf8', timeout: 5_000 }).trim());
+    } catch { return false; }
+  }
+  return false;
+}
+
 export function bundleVersion(app: string): string {
   return execFileSync('/usr/bin/defaults', ['read', path.join(app, 'Contents/Info.plist'), 'CFBundleShortVersionString'], { encoding: 'utf8' }).trim();
 }
@@ -87,12 +114,16 @@ async function launch(): Promise<{ app: PackagedApp; browser: Browser }> {
   closeSync(log);
   const running = () => child.exitCode === null && child.signalCode === null;
   const stop = async () => {
+    // Snapshot this app's runtime listeners while the parent chain still proves ownership.
+    const owned = RUNTIME_PORTS.flatMap((port) => listeningPid(port).split('\n').filter(Boolean))
+      .filter((pid) => child.pid !== undefined && descendsFrom(pid, child.pid));
     if (running()) {
       child.kill('SIGTERM');
       for (let i = 0; i < 150 && running(); i++) await delay(100);
       if (running()) child.kill('SIGKILL');
       for (let i = 0; i < 50 && running(); i++) await delay(100);
     }
+    await releasePorts(RUNTIME_PORTS, owned);
     return { code: child.exitCode, signal: child.signalCode };
   };
   const output = () => { try { return readFileSync(logPath, 'utf8').slice(-65_536); } catch { return ''; } };

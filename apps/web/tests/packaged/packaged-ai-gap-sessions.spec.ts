@@ -48,7 +48,8 @@ function requireDisposableFixture() {
 }
 
 function git(directory: string, ...args: string[]): string {
-  return execFileSync('/usr/bin/git', ['-C', directory, ...args], { encoding: 'utf8' }).trim();
+  // trimEnd only: porcelain status starts with a meaningful space (" M" = unstaged change).
+  return execFileSync('/usr/bin/git', ['-C', directory, ...args], { encoding: 'utf8' }).trimEnd();
 }
 
 async function createDisposableGitRepository(prefix: string): Promise<string> {

@@ -336,7 +336,7 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
           FROM org_evaluation_jobs WHERE owner_user_id=? AND budget_root_id IS NULL
           AND target_ref LIKE 'org-review-cycle:%' ORDER BY created_at DESC`).all(manifest.ownerUserId);
         revisionRoot = roots.find(root => contextForRevision(String(root.input_json), revisionRequestId!));
-        revisionChildren = revisionRoot ? db.prepare(`SELECT id,budget_root_id,owner_user_id,target_ref,target_revision,input_json,status,max_tokens,qualified_proposal_id
+        revisionChildren = revisionRoot ? db.prepare(`SELECT id,budget_root_id,owner_user_id,target_ref,target_revision,input_json,status,failure_reason,max_tokens,qualified_proposal_id
           FROM org_evaluation_jobs WHERE budget_root_id=? ORDER BY created_at,id`).all(String(revisionRoot.id)) : [];
       } finally { db.close(); }
       evidence.dispatch = dispatch;
@@ -345,6 +345,9 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
       if (dispatch?.dispatch_state === 'completed' && revisionRoot &&
           dispatch.cycle_id === revisionRoot.id && dispatch.replacement_proposal_id &&
           String(revisionRoot.status) === 'qualified') break;
+      // A finished run that did not complete releases its lease back to pending; waiting out the loan proves nothing more.
+      if (revisionRoot && ['qualified', 'inconclusive', 'failed'].includes(String(revisionRoot.status)) &&
+          dispatch && dispatch.dispatch_state !== 'leased') break;
       if (!revisionRoot) {
         const state = await api.json<ReviewerScheduleState>(`/agent-schedules/${reviewerTaskId}`);
         if (assertOwnedReviewerSchedule(state, { id: reviewerTaskId, name: scheduleName, ownerUserId: manifest.ownerUserId })) {

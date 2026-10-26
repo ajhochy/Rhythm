@@ -77,11 +77,17 @@ if (!manifestPath) {
     const template = `[smoke] command ${nonce}. The caller supplied this opaque marker: $ARGUMENTS.\nReply with only the digits 91. Do not call tools.`;
     const expandedTemplate = template.replace('$ARGUMENTS', argument);
     const sentFrames: OutgoingFrame[] = [];
+    // handleCommandFrame reports dispatch failures only as {type:'error'} frames.
+    const errorFrames: Array<{ id?: string; message?: string }> = [];
     const observeOutgoing = (socket: WebSocket) => {
       if (socket.url() !== 'ws://127.0.0.1:4001/ws/agents') return;
       socket.on('framesent', (event) => {
         const frame = parseOutgoingFrame(event.payload);
         if (frame?.type === 'session.command' || frame?.type === 'session.input') sentFrames.push(frame);
+      });
+      socket.on('framereceived', (event) => {
+        const frame = parseOutgoingFrame(event.payload) as (OutgoingFrame & { message?: string }) | undefined;
+        if (frame?.type === 'error') errorFrames.push({ id: frame.id, message: frame.message?.slice(0, 300) });
       });
     };
     let api: ObservedApi | undefined;
@@ -152,7 +158,11 @@ if (!manifestPath) {
       expect(sentFrames.some((frame) => frame.type === 'session.input' && frame.id === row.id && frame.data === `/${name} ${argument}`))
         .toBe(false);
 
-      await expect(page.getByTestId('transcript').getByText('91', { exact: true })).toBeVisible({ timeout: 180_000 });
+      await expect(page.getByTestId('transcript').getByText('91', { exact: true })).toBeVisible({ timeout: 180_000 })
+        .catch((error: unknown) => {
+          throw new Error(`${error instanceof Error ? error.message : String(error)}\n`
+            + `gateway error frames for ${row.id}: ${JSON.stringify(errorFrames.filter((frame) => frame.id === row.id))}`);
+        });
       await expect.poll(
         async () => (await engineMessages(row, sessions.directory!)).some((message) =>
           message.info.role === 'assistant' && message.parts.some((part) => part.type === 'text' && part.text?.trim() === '91')),

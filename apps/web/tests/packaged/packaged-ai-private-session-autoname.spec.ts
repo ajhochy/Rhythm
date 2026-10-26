@@ -42,6 +42,26 @@ const title = '[AI sessions] one private untitled real turn generates a durable 
 const observation: Record<string, unknown> = { schemaVersion: 1, phase: 'loaded', status: 'UNRUN' };
 const placeholders = /^(|Untitled chat|Untitled session|Resumed|New session|(New|Child) session - \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)$/;
 
+// The engine's background title call swallows its failure; its only trace is
+// the engine log. Summarize that trace (route, start/error counts, redacted
+// first error) so a missing title is diagnosable after the fixture is scrubbed.
+function titleEngineTrace(fixtureRoot: string, sdkId: string) {
+  const dir = path.join(fixtureRoot, 'xdg-data', 'opencode', 'log');
+  const lines = readdirSync(dir).filter(name => name.endsWith('.log'))
+    .filter(name => lstatSync(path.join(dir, name)).size < 20_000_000)
+    .flatMap(name => readFileSync(path.join(dir, name), 'utf8').split('\n'));
+  const title = lines.filter(line => line.includes(`session.id=${sdkId}`) && line.includes('agent=title'));
+  const firstError = title.find(line => line.includes('stream error'));
+  return {
+    routes: [...new Set(title.map(line => line.match(/providerID=\S+ modelID=\S+/)?.[0]).filter(Boolean))],
+    streamStarts: title.filter(line => / stream(?: |$)/.test(line) && !line.includes('stream error')).length,
+    streamErrors: title.filter(line => line.includes('stream error')).length,
+    firstError: firstError?.slice(firstError.indexOf('stream error'), firstError.indexOf('stream error') + 240)
+      .replace(/(Bearer\s+|sk-|eyJ)\S+/g, '$1<redacted>') ?? null,
+    setTitleFailures: lines.filter(line => line.includes('failed to generate title')).length,
+  };
+}
+
 function sessionRows(id: string) {
   return localRows('SELECT id,name,cwd,profile_id,sdk_session_id,owner_user_id,parent_session_id FROM agent_sessions WHERE id=?', id);
 }
@@ -266,10 +286,14 @@ if (!manifestPath) {
       } catch (error) {
         observation.titleMetadataReadErrorClass = error instanceof Error ? error.name : typeof error;
       }
+      try { observation.titleEngineTrace = titleEngineTrace(fixtureRoot, sdkId); }
+      catch (error) { observation.titleEngineTrace = { readErrorClass: error instanceof Error ? error.name : typeof error }; }
       expect(engine, 'the real engine must generate a title after the one completed turn').not.toBeNull();
       const generatedTitle = engine!.title.trim();
       expect(generatedTitle.length).toBeGreaterThan(0);
-      expect(placeholders.test(generatedTitle), 'the engine title must no longer be a placeholder').toBe(false);
+      expect(placeholders.test(generatedTitle), `the engine title must no longer be a placeholder; title route ${
+        JSON.stringify({ candidate: observation.titleCandidate ?? null, source: observation.titleCandidateSource ?? null,
+          engine: observation.titleEngineTrace })}`).toBe(false);
       expect(generatedTitle).not.toBe(createdName.trim());
       expect(detail?.session).toMatchObject({ id, cwd, profileId: 'coding-agent',
         sdkSessionId: sdkId, ownerUserId: manifest.ownerUserId, name: generatedTitle });
@@ -407,6 +431,7 @@ if (!manifestPath) {
       titleCandidate: observation.titleCandidate,
       titleCandidateInApiCatalog: observation.titleCandidateInApiCatalog,
       titleMetadataReadErrorClass: observation.titleMetadataReadErrorClass,
+      titleEngineTrace: observation.titleEngineTrace,
       listNameBeforeReload: observation.listNameBeforeReload,
       listNameAfterReload: observation.listNameAfterReload,
       servedModel: observation.sdkAnswerModelId, sdkToolPartCount: observation.sdkToolPartCount,

@@ -13,6 +13,15 @@ type Source = { title: string; file: string; bytes: Buffer; stat: Stats; id?: st
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
+// Electron's CDP keeps no body for a response the renderer consumed into a blob, so hash the exact bytes the viewer shows.
+async function shownHash(media: Locator): Promise<string> {
+  await expect(media).toHaveAttribute('src', /^blob:/);
+  return media.evaluate(async element => {
+    const bytes = await (await fetch((element as HTMLImageElement | HTMLVideoElement).src)).arrayBuffer();
+    return [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(byte => byte.toString(16).padStart(2, '0')).join('');
+  });
+}
+
 async function openGallery(page: Page) {
   expect(manifestPath, 'UNVERIFIED: disposable synthetic actor manifest required').toBeTruthy();
   const manifest = readQualificationFixture(manifestPath!, expectedRevision).manifest;
@@ -234,12 +243,12 @@ if (!manifestPath) {
       const image = await owned.create('image', Buffer.from(media.image));
       const video = await owned.create('video', Buffer.from(media.video));
       await reloadJsonFor<Design[]>(page, '/agent-designs');
-      const imageAsset = await openAsset(page, image, auth);
-      expect(hash(await imageAsset.body())).toBe(hash(Buffer.from(media.image)));
+      await openAsset(page, image, auth);
+      expect(await shownHash(page.getByTestId('gallery-viewer-image'))).toBe(hash(Buffer.from(media.image)));
       await assertImage(page.getByTestId('gallery-viewer-image'));
       await page.getByTestId('gallery-viewer-close').click();
-      const videoAsset = await openAsset(page, video, auth);
-      expect(hash(await videoAsset.body())).toBe(hash(Buffer.from(media.video)));
+      await openAsset(page, video, auth);
+      expect(await shownHash(page.getByTestId('gallery-viewer-video'))).toBe(hash(Buffer.from(media.video)));
       await assertPlayback(page.getByTestId('gallery-viewer-video'));
       await page.getByTestId('gallery-viewer-close').click();
 
@@ -325,7 +334,7 @@ if (!manifestPath) {
       await assertResponse(retry, 'GET', `/agent-designs/${corrupt.id}/artifact`, 200);
       expect(new URL(retry.url()).searchParams.get('viewerRequest')).not.toBe(new URL(failedAsset.url()).searchParams.get('viewerRequest'));
       expect(retry.request().headers().authorization === auth).toBe(true);
-      expect(hash(await retry.body())).toBe(hash(Buffer.from(media.video)));
+      expect(await shownHash(page.getByTestId('gallery-viewer-video'))).toBe(hash(Buffer.from(media.video)));
       await expect(failure).toHaveCount(0);
       await assertPlayback(page.getByTestId('gallery-viewer-video'));
       await page.getByTestId('gallery-viewer-close').click();

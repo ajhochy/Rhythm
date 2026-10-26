@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { test as sourceTest } from 'node:test';
 import { join, resolve } from 'node:path';
 import { test as unverified } from '@playwright/test';
-import { test as packagedTest, expect, API, ObservedApi, expectedRevision, responseFor, assertResponse } from './feature-test';
+import { test as packagedTest, expect, API, ObservedApi, expectedRevision, responseFor, assertResponse, expectInconclusiveReviewerCycle } from './feature-test';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
 import { assertOwnedReviewerSchedule, terminalReviewerScheduleError,
   type ReviewerScheduleState, type ReviewerScheduleRun } from './org-evaluation-schedule-terminal';
@@ -524,6 +524,8 @@ if (sourceTestMode) {
     }
     expect(cycle, 'UI-triggered Reviewer must create a durable shared-budget cycle').toBeDefined();
     expect(['qualified', 'inconclusive', 'failed']).toContain(cycle!.status);
+    // The runner reports an inconclusive cycle as a scheduler task error; allow only that exact line.
+    if (cycle!.status === 'inconclusive') expectInconclusiveReviewerCycle(taskName, cycle!);
     const allJobs = (await api.json<{ jobs: Job[] }>('/agent-org-proposals/evaluations')).jobs;
     const children = allJobs.filter(job => job.budgetRootId === cycle!.id);
     jobIds = [cycle!.id, ...children.map(job => job.id)];
@@ -592,14 +594,21 @@ if (sourceTestMode) {
       'Failure evidence must retain the existing model-input byte limit').toBeLessThanOrEqual(23_000);
     report.contextIncludedSessionIds = evidence.map(row => row.sessionId);
     report.contextOmittedProfiles = requested.filter(id => !batches.some(batch =>
-      batch.profiles?.some(profile => profile.id === id)) && batches.some(batch =>
+      batch.profiles?.some(profile => profile.id === id && !profile.summaryOmitted)) && batches.some(batch =>
       batch.omittedConfigurationSummaries && batch.sessionEvidence?.some(row => row.profileId === id)));
     for (const id of requested) {
-      if ((report.contextOmittedProfiles as string[]).includes(id)) continue;
-      const profile = batches.flatMap(batch => batch.profiles ?? []).find(row => row.id === id);
+      const mapped = imported.revisionMap.find(row => row.id === id)!;
+      if ((report.contextOmittedProfiles as string[]).includes(id)) {
+        // An omitted summary still names the exact revision a diagnosis must cite.
+        for (const batch of batches.filter(batch => batch.sessionEvidence?.some(row => row.profileId === id))) {
+          expect(batch.profiles?.find(row => row.id === id)?.targetRevision,
+            `Omitted ${id} summary must keep its target revision`).toBe(String(mapped.clone));
+        }
+        continue;
+      }
+      const profile = batches.flatMap(batch => batch.profiles ?? []).find(row => row.id === id && !row.summaryOmitted);
       const source = snapshot.tables.agent_configs.find(row => row.id === id)!;
       expect(profile, `Actual ${id} profile summary cannot disappear`).toBeDefined();
-      const mapped = imported.revisionMap.find(row => row.id === id)!;
       expect(profile!.targetRevision).toBe(String(mapped.clone));
       expect(profile!.systemPrompt).toBe(typeof source.system_prompt === 'string'
         ? source.system_prompt.slice(0, 4_000) : source.system_prompt);

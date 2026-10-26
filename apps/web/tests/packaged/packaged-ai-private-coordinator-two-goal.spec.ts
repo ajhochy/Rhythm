@@ -21,6 +21,12 @@ const title = '[P0] Coordinator two owned goals finish with overlapping SDK work
 const safeRun = (cwd: string, args: string[]) => execFileSync('git', ['-C', cwd, ...args],
   { encoding: 'utf8', timeout: 10_000, env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' } }).trim();
+// mcp_dispatch publishes one flat schema (action/name/family/arguments/query,
+// additionalProperties:false) and its parser drops `query` outside search, so a
+// model echoing an optional `query` is inert. Any other key is a protocol
+// violation; name it so a real-model failure is diagnosable from the log alone.
+const unexpectedDispatchKeys = (input: Record<string, unknown>, allowed: string[]) =>
+  Object.keys(input).filter(key => !allowed.includes(key) && key !== 'query');
 
 if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
   // A default discovery/run must fail loudly before the packaged fixture can
@@ -556,17 +562,17 @@ test(title, async ({ page, sessions, packaged }, testInfo) => {
             if (sessionId === root!.id && action === 'skill') {
               // Secretary has no skill grant. The parser rejects this action
               // before any lookup or effect; retain the attempt as an error.
-              expect(Object.keys(input).every(key => ['action', 'name', 'family', 'arguments'].includes(key))).toBe(true);
+              expect(unexpectedDispatchKeys(input, ['action', 'name', 'family', 'arguments']), `mcp_dispatch input keys in ${sessionId}`).toEqual([]);
               expect(part.state?.status).toBe('error');
             } else if (action === 'search') {
-              expect(Object.keys(input).every(key => ['action', 'query', 'family'].includes(key))).toBe(true);
+              expect(unexpectedDispatchKeys(input, ['action', 'query', 'family']), `mcp_dispatch input keys in ${sessionId}`).toEqual([]);
               expect(input.query === undefined || typeof input.query === 'string').toBe(true);
               if (typeof input.query === 'string') expect(Buffer.byteLength(input.query)).toBeLessThanOrEqual(512);
               if (sessionId === root!.id) expect(family).toBe('mcp');
               // Metadata discovery returns only the current profile's eligible catalog.
               // It is not execution evidence.
             } else if (action === 'describe') {
-              expect(Object.keys(input).every(key => ['action', 'name', 'family'].includes(key))).toBe(true);
+              expect(unexpectedDispatchKeys(input, ['action', 'name', 'family']), `mcp_dispatch input keys in ${sessionId}`).toEqual([]);
               expect(typeof target).toBe('string');
               expect(target.length).toBeGreaterThan(0);
               if (sessionId === root!.id) {
@@ -603,7 +609,7 @@ test(title, async ({ page, sessions, packaged }, testInfo) => {
               }
             } else if (sessionId === root!.id) {
               expect(action).toBe('execute');
-              expect(Object.keys(input).every(key => ['action', 'name', 'family', 'arguments'].includes(key))).toBe(true);
+              expect(unexpectedDispatchKeys(input, ['action', 'name', 'family', 'arguments']), `mcp_dispatch input keys in ${sessionId}`).toEqual([]);
               expect(family).toBe('mcp');
               expect(canonicalCoordinatorTools, 'Secretary execution must use the returned canonical executeName')
                 .toContain(target);
@@ -630,7 +636,7 @@ test(title, async ({ page, sessions, packaged }, testInfo) => {
                   expect(part.state?.status).toBe('error');
                 }
               } else if (action === 'execute' && family === 'builtin') {
-                expect(Object.keys(input).every(key => ['action', 'name', 'family', 'arguments'].includes(key))).toBe(true);
+                expect(unexpectedDispatchKeys(input, ['action', 'name', 'family', 'arguments']), `mcp_dispatch input keys in ${sessionId}`).toEqual([]);
                 expect(input.arguments === undefined || nestedArguments !== undefined).toBe(true);
                 expect(['read', 'edit', 'write', 'apply_patch', 'bash', 'glob', 'grep', 'skill'])
                   .toContain(input.name);
@@ -643,7 +649,7 @@ test(title, async ({ page, sessions, packaged }, testInfo) => {
                 }
               } else {
                 expect(action).toBe('execute');
-                expect(Object.keys(input).every(key => ['action', 'name', 'family', 'arguments'].includes(key))).toBe(true);
+                expect(unexpectedDispatchKeys(input, ['action', 'name', 'family', 'arguments']), `mcp_dispatch input keys in ${sessionId}`).toEqual([]);
                 expect(family).toBe('mcp');
                 expect(sessionKind).toBe('workflow-orchestrator');
                 expect(['rhythm_delegate_async', 'rhythm_delegation_status', 'rhythm_delegation_result'])
