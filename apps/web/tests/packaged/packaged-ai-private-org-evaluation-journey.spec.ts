@@ -48,7 +48,7 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
   const nonce = randomUUID().replaceAll('-', '').slice(0, 12);
   const profileId = `smoke-review-${nonce}`;
   const label = `[smoke] reviewer heading ${nonce}`;
-  const { desired, wrong, originalPrompt: oldPrompt, taskPrompt } =
+  const { desired, wrong, originalPrompt: oldPrompt, taskPrompt, corePermissionsJson } =
     createDeterministicOrgEvaluationFixture(nonce);
   const sessionIds = [`smoke-review-${nonce}-a`, `smoke-review-${nonce}-b`];
   const settingsBefore = await api.json<Settings>('/agent-org-proposals/evaluations/settings');
@@ -87,7 +87,7 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
     evidence.reviewerTaskId = reviewerTaskId;
     const created = await api.fetch('/agent-configs', { method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ id: profileId, label, icon: 'science', modelProvider: 'anthropic', modelId: 'claude-sonnet-4-5',
-        systemPrompt: oldPrompt, allowedMcpsJson: '{}', allowedSkillsJson: '[]', corePermissionsJson: '{"*":"deny"}',
+        systemPrompt: oldPrompt, allowedMcpsJson: '{}', allowedSkillsJson: '[]', corePermissionsJson,
         allowedDelegatesJson: '[]', isAgent: true, isManager: false, enabled: true }) });
     expect(created.status).toBe(201);
     createdProfile = true;

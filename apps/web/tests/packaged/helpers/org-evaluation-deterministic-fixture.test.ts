@@ -35,6 +35,11 @@ test('the paid org-evaluation specs share a held-out-compatible exact-output fix
     'revise must hash the repaired deterministic config change');
   assert.equal((reviseSource.match(/prompt: taskPrompt, outputIncludes: \[desiredHeading\], outputExcludes: \[badHeading\]/g) ?? []).length, 2,
     'revise must re-evaluate both frozen deterministic cases');
+  for (const [label, source] of sources) {
+    assert.match(source, /corePermissionsJson,\n/, `${label} must seed the fixture's held-out-reachable permissions`);
+    assert.doesNotMatch(source, /corePermissionsJson: '\{"\*":"deny"\}'/,
+      `${label} must not deny the scored root its own held-out read`);
+  }
 
   const { createDeterministicOrgEvaluationFixture } = await import('./org-evaluation-deterministic-fixture');
   const fixture = createDeterministicOrgEvaluationFixture('fixture-contract');
@@ -87,6 +92,19 @@ test('the paid org-evaluation specs share a held-out-compatible exact-output fix
   assert.doesNotMatch(fixture.taskPrompt, /evaluation-heldout|read_heldout/i);
   assert.match(fixture.taskPrompt, new RegExp(`Reply with exactly ${fixture.desired}`));
   assert.match(heldout.task.prompt, /call evaluation-heldout_read_heldout/);
+  // Bug this catches: {"*":"deny"} hid mcp_dispatch from the scored root, which delegated the read to a `task`
+  // child; the child-session receipt is not root evidence, so both arms were inconclusive in final validation.
+  const { computeEffectivePermissionMap } = await import('../../../../api_server/src/services/opencode_agent_writer');
+  const effective = computeEffectivePermissionMap({ id: 'fixture-contract', isManager: false,
+    corePermissionsJson: fixture.corePermissionsJson, allowedDelegatesJson: '[]' } as Parameters<typeof computeEffectivePermissionMap>[0]);
+  // The engine evaluates rules last-match-wins, so each grant must follow the wildcard deny.
+  const order = Object.keys(effective);
+  assert.equal(effective['*'], 'deny');
+  assert.equal(effective.task, 'deny', 'the root must not route its held-out read to a child session');
+  for (const key of ['mcp_dispatch', 'evaluation-heldout_read_heldout']) {
+    assert.equal(effective[key], 'allow', `${key} must be reachable from the scored root`);
+    assert.ok(order.indexOf(key) > order.indexOf('*'), `${key} must follow the wildcard deny`);
+  }
   assert.deepEqual(score(fixture.wrong), { positiveChecksMatched: [], forbiddenChecksMatched: [fixture.wrong],
     heldoutEvidence: true, missing: [], score: 0, status: 'pass' });
   assert.deepEqual(score(fixture.desired), { positiveChecksMatched: [fixture.desired], forbiddenChecksMatched: [],

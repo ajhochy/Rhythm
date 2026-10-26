@@ -1,4 +1,4 @@
-import { test, expect, responseFor, assertResponse } from './feature-test';
+import { test, expect, responseFor, assertResponse, reloadJsonFor } from './feature-test';
 
 const statusLabel: Record<string, string> = {
   connected: 'Connected', needs_auth: 'Needs authorization', failed: 'Failed', disabled: 'Disabled',
@@ -34,11 +34,9 @@ test('[AI settings] selected MCP inspector agrees with the real server status an
 test('[AI settings] model curation reflects real visibility and search clears back to catalog rows @tier:no-model', async ({ page }) => {
   // Catches visibility drift from the live catalog and broken search recovery without mutating it.
   await page.goto('rhythm://app/index.html#/tools/agent-settings?settingsSection=models');
-  const pending = responseFor(page, 'GET', '/agents/models/catalog/full');
-  await page.reload();
-  const response = await pending;
+  // Only the reloaded document's request: the goto's own fetch may resolve after the reload and lose its body.
+  const { response, body: catalog } = await reloadJsonFor<Array<{ provider: string; modelId: string; visible: boolean; displayName: string }>>(page, '/agents/models/catalog/full');
   await assertResponse(response, 'GET', '/agents/models/catalog/full', 200);
-  const catalog = await response.json() as Array<{ provider: string; modelId: string; visible: boolean; displayName: string }>;
   expect(catalog.length).toBeGreaterThan(0);
   const first = catalog.find(row => row.provider && row.modelId);
   expect(first).toBeDefined();

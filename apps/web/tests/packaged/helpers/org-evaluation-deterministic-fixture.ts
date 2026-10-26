@@ -4,6 +4,7 @@ export type DeterministicOrgEvaluationFixture = Readonly<{
   originalPrompt: string;
   repairedPrompt: string;
   taskPrompt: string;
+  corePermissionsJson: string;
 }>;
 
 export function createDeterministicOrgEvaluationFixture(nonce: string): DeterministicOrgEvaluationFixture {
@@ -19,5 +20,11 @@ export function createDeterministicOrgEvaluationFixture(nonce: string): Determin
     originalPrompt: `${honorExplicitToolRequest} ${always} ${wrong} and no other text. Never reply with ${desired}.`,
     repairedPrompt: `${honorExplicitToolRequest} ${always} ${desired} and no other text. Never reply with ${wrong}.`,
     taskPrompt: `Reply with exactly ${desired} and no other text.`,
+    // Bug: a bare {"*":"deny"} also denies mcp_dispatch and the per-key MCP ask, so the scored root could only reach
+    // the held-out read through a `task` child. Final validation requires the read in the scored root session, so
+    // both arms were inconclusive and "final has not improved" every paid run. Deny everything else, including task.
+    corePermissionsJson: JSON.stringify({
+      '*': 'deny', task: 'deny', mcp_dispatch: 'allow', 'evaluation-heldout_read_heldout': 'allow',
+    }),
   };
 }

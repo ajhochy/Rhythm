@@ -99,7 +99,7 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
   const sourceSessionIds = [`smoke-revision-source-${nonce}-a`, `smoke-revision-source-${nonce}-b`];
   const scheduleName = `[smoke] Org Reviewer revision ${nonce}`;
   const { desired: desiredHeading, wrong: badHeading, originalPrompt: oldPrompt,
-    repairedPrompt, taskPrompt } = createDeterministicOrgEvaluationFixture(nonce);
+    repairedPrompt, taskPrompt, corePermissionsJson } = createDeterministicOrgEvaluationFixture(nonce);
   const reviewerNote = `Re-evaluate only ${targetRef}. Repair the required exact ${desiredHeading} response from the recorded failures without broadening scope.`;
   const jobsBefore = new Set((await api.json<{ jobs: Job[] }>('/agent-org-proposals/evaluations')).jobs.map(job => job.id));
   const settingsBefore = await api.json<Settings>('/agent-org-proposals/evaluations/settings');
@@ -131,7 +131,7 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
       body: JSON.stringify({
         id: profileId, label: `[smoke] revision target ${nonce}`, icon: 'science',
         modelProvider: 'anthropic', modelId: 'claude-sonnet-4-5', systemPrompt: oldPrompt,
-        allowedMcpsJson: '{}', allowedSkillsJson: '[]', corePermissionsJson: '{"*":"deny"}',
+        allowedMcpsJson: '{}', allowedSkillsJson: '[]', corePermissionsJson,
         allowedDelegatesJson: '[]', isAgent: true, isManager: false, enabled: true,
       }),
     });
