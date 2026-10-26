@@ -891,9 +891,12 @@ export class OrgReviewerService {
       }
       if (jsonBytes(batch) > 23_000) batch.skills = { omitted: true, reason: 'Batch byte bound' };
       if (jsonBytes(batch) > 23_000) {
-        // Keep exact evidence bytes and omit oversized configuration summaries.
-        batch.profiles = [];
-        batch.schedules = [];
+        // Keep exact evidence bytes and omit oversized configuration summaries,
+        // but keep each target's revision: a diagnosis must cite it exactly.
+        batch.profiles = (batch.profiles as JsonRecord[]).map((entry) => ({ id: entry.id, name: entry.name,
+          targetRevision: entry.targetRevision, summaryOmitted: 'Batch byte bound' }));
+        batch.schedules = (batch.schedules as JsonRecord[]).map((entry) => ({ id: entry.id, name: entry.name,
+          agentConfigId: entry.agentConfigId, targetRevision: entry.targetRevision, summaryOmitted: 'Batch byte bound' }));
         batch.omittedConfigurationSummaries = true;
       }
       if (jsonBytes(batch) > 23_000) throw AppError.conflict('Reviewer evidence pair exceeds bounded model request');

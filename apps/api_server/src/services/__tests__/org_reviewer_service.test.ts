@@ -1197,6 +1197,42 @@ describe('OrgReviewerService bounded context and identity', () => {
     }
   });
 
+  it('keeps each target revision when an oversized pair omits configuration summaries', async () => {
+    const profileId = configs.insert({
+      id: `omitted-summary-target-${randomUUID()}`, label: 'Omitted summary target', icon: 'report',
+      enabled: true, isAgent: true, schedulable: true, systemPrompt: originalPrompt,
+      modelProvider: 'openai', modelId: 'gpt-5.6-sol', allowedMcpsJson: '{}', allowedSkillsJson: '[]',
+    }).id;
+    // Many bounded schedule summaries push the pair past the batch byte bound.
+    const tasks = [];
+    for (let index = 0; index < 60; index++) tasks.push(await schedules.createAsync({
+      name: `Omitted summary schedule ${index}`, scheduleType: 'weekly', scheduledTime: '08:00', scheduledDay: 1,
+      prompt: `${index} ${'p'.repeat(400)}`, agentKind: 'opencode', agentConfigId: profileId,
+    }));
+    for (let index = 0; index < 2; index++) {
+      const { row } = session(profileId);
+      messages.upsertStructured(row.id, `omitted_${index}`, 'output',
+        JSON.stringify([{ type: 'text', text: `Omitted summary run ${index}.` }]), null, null);
+    }
+    const context = await service.evaluationContext(null, 14) as { batches: Array<{
+      sessionEvidence: Array<{ profileId: string }>; omittedConfigurationSummaries?: boolean;
+      profiles: Array<Record<string, unknown>>; schedules: Array<Record<string, unknown>>;
+    }> };
+    const batch = context.batches.find((item) => item.sessionEvidence.some((entry) => entry.profileId === profileId));
+    expect(batch?.omittedConfigurationSummaries).toBe(true);
+    // A diagnosis must cite the exact revision, so omission keeps it without the summary.
+    expect(batch?.profiles).toEqual([expect.objectContaining({ id: profileId,
+      targetRevision: String(configs.getById(profileId)!.revision ?? 0), summaryOmitted: 'Batch byte bound' })]);
+    expect(batch?.profiles[0]).not.toHaveProperty('systemPrompt');
+    expect(batch?.schedules.length).toBeGreaterThan(0);
+    for (const entry of batch?.schedules ?? []) {
+      const task = tasks.find((item) => item.id === entry.id);
+      expect(entry).toEqual({ id: task?.id, name: task?.name, agentConfigId: profileId,
+        targetRevision: task?.updatedAt, summaryOmitted: 'Batch byte bound' });
+    }
+    expect(Buffer.byteLength(JSON.stringify(batch), 'utf8')).toBeLessThanOrEqual(23_000);
+  });
+
   it('cites source-backed tool errors with the request instead of blank final outputs', async () => {
     const source: Array<{ sessionId: string; errorMessageId: string; error: string }> = [];
     for (let index = 0; index < 2; index++) {

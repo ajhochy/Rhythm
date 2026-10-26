@@ -6,12 +6,14 @@ let previousDb: ReturnType<typeof import('../../database/db')['setDb']>;
 let ownerUserId: number;
 let targetRef: string;
 let targetResolutionFailure: string | null;
+let inconclusiveChildReason: string | null;
 const reviewerNote = 'Keep the repair focused on the missing service heading.';
 
 beforeEach(async () => {
   vi.resetModules();
   vi.stubEnv('AGENT_LOCAL', 'true');
   targetResolutionFailure = null;
+  inconclusiveChildReason = null;
   vi.doMock('../org_reviewer_service', () => ({
     OrgReviewerService: class {
       assertServerEvaluationProfile() {}
@@ -92,6 +94,10 @@ beforeEach(async () => {
         }
         if (input.revisionOfProposalId !== revision.proposalId) {
           throw new Error('Revision dispatch omitted its deduplication proposal id');
+        }
+        if (inconclusiveChildReason) {
+          return { cycle: { id: 'controlled-revision-cycle', status: 'qualified' },
+            evaluations: [{ status: 'inconclusive', failureReason: inconclusiveChildReason }], proposals: [] };
         }
         const reply = await this.deps.model({
           jobId: 'controlled-revision-job', stage: 'generator', prompt: 'Evaluate only the exact revision target.',
@@ -265,6 +271,20 @@ describe('Org Reviewer revision dispatch', () => {
     expect(await revisions.findByProposalIdAsync(fixture.proposal.id)).toMatchObject({
       dispatchState: 'completed', cycleId: 'controlled-revision-cycle',
     });
+  });
+
+  it('names the inconclusive child reason when a qualified revision cycle yields no proposal', async () => {
+    // Bug this catches: the paid revise run reported only "did not persist one durable replacement proposal",
+    // hiding why the exact-target child stayed inconclusive.
+    const fixture = await queueRevisionRequest();
+    inconclusiveChildReason = 'Composed proposal did not pass safe execution';
+    const { runOrgEvaluationReview } = await import('../org_evaluation_review_runner');
+    const failed = await runOrgEvaluationReview({ prompt: 'Review revisions', agentConfigId: 'org-reviewer', ownerUserId });
+    expect(failed).toMatchObject({ status: 'error', error:
+      'Revision evaluation did not persist one durable replacement proposal: Composed proposal did not pass safe execution' });
+    const { OrgProposalRevisionRepository } = await import('../../repositories/org_proposal_revision_repository');
+    expect(await new OrgProposalRevisionRepository(db).findByProposalIdAsync(fixture.proposal.id))
+      .toMatchObject({ dispatchState: 'pending' });
   });
 
   // Bug this catches: restart reconciliation left a second qualified proposal-less revision root behind before retrying.

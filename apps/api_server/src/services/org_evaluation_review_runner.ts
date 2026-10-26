@@ -402,7 +402,10 @@ export async function runOrgEvaluationReview(opts: AgentRunOptions): Promise<Age
     if (result.cycle.status !== 'qualified') throw new Error(result.cycle.failureReason ?? 'Evaluation was inconclusive');
     if (revisionRequest && revisionRequests) {
       if (result.proposals.length !== 1) {
-        throw new Error('Revision evaluation did not persist one durable replacement proposal');
+        // A qualified cycle can hold an inconclusive child; keep its exact reason visible.
+        const reasons = result.evaluations.map((evaluation) => evaluation.failureReason).filter(Boolean);
+        throw new Error(`Revision evaluation did not persist one durable replacement proposal${
+          reasons.length ? `: ${reasons.join('; ')}` : ''}`);
       }
       revisionLeaseCompletionInFlight = true;
       let completed;
