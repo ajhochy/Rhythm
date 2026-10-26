@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../opencode_engine', () => ({
   opencodeClient: {
@@ -65,6 +65,11 @@ const run = (id: string, client: RerankClient, baseRoute = SONNET) => {
     client,
   });
 };
+
+// The 25ms non-blocking race measures routing, not first-time module loading (~57ms cold).
+beforeAll(async () => {
+  await Promise.all([import('./router_grid_turn'), import('./model_router'), import('../agent_model_resolver')]);
+});
 
 beforeEach(() => {
   saved = Object.fromEntries(ENV.map((k) => [k, process.env[k]]));
