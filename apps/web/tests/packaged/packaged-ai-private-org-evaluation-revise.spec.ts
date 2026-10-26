@@ -386,8 +386,9 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
     })();
     expect(revisedProposal).toMatchObject({ audit_run_id: revisionRoot!.id, target_ref: targetRef, owner_user_id: manifest.ownerUserId,
       status: 'proposed', dedup_key: expect.stringMatching(new RegExp(`^org-evaluated:revision:${proposalId}:`)) });
+    // The seeded evaluation under revision is created after jobsBefore; only the revision's own job may be new.
     const observedJobs = (await api.json<{ jobs: Job[] }>('/agent-org-proposals/evaluations')).jobs
-      .filter(job => !jobsBefore.has(job.id));
+      .filter(job => !jobsBefore.has(job.id) && job.id !== oldEvaluationId);
     expect(observedJobs.filter(job => job.targetRef === targetRef)).toHaveLength(1);
     evidence.status = 'retired-and-completed-exact-target';
     evidence.jobs = observedJobs;

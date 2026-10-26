@@ -4,7 +4,7 @@ repo: Rhythm
 branch: test/feature-playwright-2026-10-19
 pr: null
 issues: []
-status: five packaged windows run; final fixes source-verified, unconfirmed in a sixth window
+status: six packaged windows run; window 6 hit provider rate limiting (HTTP 429) late in the run
 tags: [run, rhythm, playwright, org-reviewer, qualification]
 index: "[[Rhythm]]"
 ---
@@ -27,6 +27,7 @@ This run continues `2026-10-23-ai-qualification-orchestration.md`. Work moved fr
 | `763e1d54c7` | 94 / 95 (78) | 10 / 11 | 1 / 3 | 8 / 8 |
 | `d3041bd4a3` | 94 / 95 (78) | 11 / 11 | 1 / 3 | 8 / 8 |
 | `a432c89996` | 95 / 93 (77) | 10 / 11 (conversation:211 audit 404) | 1 / 3 | 8 / 8 |
+| `5a94526db8` | 95 / 93 (77) | **11 / 11** | 1 / 3 (journey and revise reach their final step) | 0 / 8 (provider HTTP 429 ×5, sandbox no-signal ×3) |
 
 Each window:
 - ran one `run_packaged_ai.mjs --project=no-model` qualification;
@@ -42,6 +43,7 @@ Evidence directories:
 - `~/Documents/Codex/rhythm-qualification/evidence-763e1d54c7-rerun`
 - `~/Documents/Codex/rhythm-qualification/evidence-d3041bd4a3-rerun`
 - `~/Documents/Codex/rhythm-qualification/evidence-a432c89996-rerun`
+- `~/Documents/Codex/rhythm-qualification/evidence-5a94526db8-rerun`
 
 ## Defects found and fixed
 
@@ -98,6 +100,16 @@ Later source checks:
 - **Engine session suite:** 471 pass (at `a112b78aa0`).
 - **org-eval vitest:** 271 pass.
 - **Router turn_routing:** 7/7.
+
+## Window 6 (`5a94526db8`)
+
+- **Confirmed:**
+  - The conversation 404 fix: all 11 OpenAI specs pass.
+  - The composition correction: revise now completes with a qualified replacement proposal.
+  - The no-model tier is unchanged at 95.
+- **journey:** passed every evaluation stage (diagnosis, qualification, human approval) for the first time. The post-approval real session then produced no assistant output within 60 s (23:05:54–23:06:55). No error was logged, but provider HTTP 429s followed in the live cases.
+- **revise:** passed every behavior assertion and failed only its final job count. The spec's own seeded evaluation is created after its `jobsBefore` snapshot, so it was counted as new; this is fixed in the spec.
+- **Live cases:** 0 / 8. Five failed with "Provider returned HTTP 429" and three with sandbox "no-signal" exit at the same stage. They passed in all five earlier windows, so this reads as provider quota exhaustion after six windows of real-model runs, not a code change.
 
 ## Remaining
 
