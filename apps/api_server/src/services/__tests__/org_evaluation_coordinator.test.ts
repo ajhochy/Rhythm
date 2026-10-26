@@ -299,11 +299,10 @@ describe('pre-review coordinator sequencing and queue boundary', () => {
     ] });
     const result = await coordinator.run({ ownerUserId: null,
       settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: {} });
-    expect(result.evaluations[0].status).toBe('inconclusive');
-    expect(result.evaluations[0].failureReason).not.toContain('semantically distinct');
-    expect(result.proposals).toEqual([]);
-    expect((await repository.listCandidatesAsync(result.evaluations[0].id)).map(candidate => candidate.role))
-      .toEqual(['original', 'variant', 'variant']);
+    expect(result.evaluations[0].failureReason ?? '').not.toContain('semantically distinct');
+    expect((await repository.listCandidatesAsync(result.evaluations[0].id))
+      .filter(candidate => candidate.role === 'variant').map(candidate => JSON.parse(candidate.changeJson).configPatch.value))
+      .toEqual(['Always display the Actions heading.', ' always show actions heading ']);
   });
 
   it('withholds reordered capability lists instead of treating their order as distinct alternatives', async () => {
@@ -404,6 +403,32 @@ describe('pre-review coordinator sequencing and queue boundary', () => {
       settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: {} });
     expect(result.evaluations[0].failureReason)
       .toBe('Composition lacks execution-backed retained/rejected portions: part 0 changePath is not a JSON Pointer');
+  });
+
+  // Bug: a paid revise run failed "Composition portion does not match source change bytes". Real
+  // alternatives share sentences, so a rejected fragment also lives in the retained value, and a
+  // composer that adopts one whole source value may still paraphrase its fragment.
+  it('derives portions from source bytes when fragments are shared or a whole value was adopted', async () => {
+    const shared = 'Keep replies short.';
+    const values = [`Use the Actions heading. ${shared}`, `Always show the Actions heading. ${shared}`];
+    const { coordinator } = harness({ variantScores: [1, .25], alternativeChanges: values.map(patch),
+      mapCompositionParts: (parts) => parts.map((part, index) => ({ ...part,
+        sourceFragment: part.retained ? values[index].toLowerCase() : shared })) });
+    const result = await coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(result.evaluations[0].status, result.evaluations[0].failureReason ?? '').toBe('qualified');
+    const composed = (await repository.listCandidatesAsync(result.evaluations[0].id))
+      .find(candidate => candidate.role === 'composition')!;
+    expect(composed.compositionParts!.map(({ retained, sourceFragment }) => ({ retained, sourceFragment })))
+      .toEqual([{ retained: true, sourceFragment: undefined }, { retained: false, sourceFragment: undefined }]);
+  });
+
+  it('names a retained fragment that is not verbatim in its source', async () => {
+    const { coordinator } = harness({ compositionChange: patch('Use Actions heading; preserve facts'),
+      mapCompositionParts: (parts) => parts.map(part => ({ ...part, sourceFragment: part.retained ? 'use actions heading' : part.sourceFragment })) });
+    const result = await coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 10000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(result.evaluations[0].failureReason).toMatch(/part \d sourceFragment is not verbatim in its source value/);
   });
 
   it('withholds a composition that reintroduces an ignored payload field', async () => {

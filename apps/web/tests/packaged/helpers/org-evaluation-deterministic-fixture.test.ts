@@ -77,6 +77,8 @@ test('the paid org-evaluation specs share a held-out-compatible exact-output fix
   assert.match(fixture.repairedPrompt, /explicitly asks you to use an available tool/i);
   assert.match(fixture.originalPrompt, new RegExp(`reply with exactly ${fixture.wrong}`, 'i'));
   assert.match(fixture.originalPrompt, new RegExp(`Never reply with ${fixture.desired}`, 'i'));
+  // A conditional wrong reply only fails tool-requesting tasks, so model-authored plain probes never reproduce it.
+  assert.match(fixture.originalPrompt, new RegExp(`whether or not you called a tool, always reply with exactly ${fixture.wrong}`, 'i'));
   assert.match(fixture.repairedPrompt, new RegExp(`reply with exactly ${fixture.desired}`, 'i'));
   assert.match(fixture.repairedPrompt, new RegExp(`Never reply with ${fixture.wrong}`, 'i'));
   assert.doesNotMatch(fixture.originalPrompt, /evaluation-heldout|read_heldout/i);

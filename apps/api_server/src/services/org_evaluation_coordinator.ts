@@ -281,10 +281,38 @@ function compositionWithEvidence(composition: unknown, variants: OrgEvaluationCa
         && result.score > prior.score;
     }) : own;
     if (!evidence.length) reject(`part ${index} source has no ${part.retained ? 'improved ' : ''}probe evidence`);
-    return { ...rest, ...(sourceFragment == null ? {} : { sourceFragment }),
+    // Portion bytes come from the stored source and composed change, not the composer's copy: a whole
+    // adopted value needs no fragment, and a rejected fragment shared with the kept text coarsens to a
+    // whole-value rejection. The repository still re-verifies every part against both changes.
+    const source = pointerValue(JSON.parse(variants.find((candidate) => candidate.id === part.sourceCandidateId)!.changeJson), part.changePath as string);
+    const composed = pointerValue(composition.change, part.changePath as string);
+    if (!source.exists) reject(`part ${index} changePath ${part.changePath} is absent from its source change`);
+    const inSource = typeof sourceFragment === 'string' && typeof source.value === 'string' && source.value.includes(sourceFragment);
+    const inComposed = typeof sourceFragment === 'string' && typeof composed.value === 'string' && composed.value.includes(sourceFragment);
+    let fragment = sourceFragment == null ? undefined : sourceFragment as string;
+    if (composed.exists && evaluationCanonicalJson(source.value) === evaluationCanonicalJson(composed.value)) {
+      if (!part.retained) reject(`part ${index} is rejected but the composed value equals its source value`);
+      fragment = undefined;
+    } else if (part.retained) {
+      if (fragment === undefined) reject(`part ${index} is retained without a sourceFragment but the composed value differs from its source value`);
+      if (!inSource) reject(`part ${index} sourceFragment is not verbatim in its source value`);
+      if (!inComposed) reject(`part ${index} retained sourceFragment is missing from the composed value`);
+    } else if (!inSource || inComposed) fragment = undefined;
+    return { ...rest, ...(fragment === undefined ? {} : { sourceFragment: fragment }),
       evidenceResultIds: evidence.map((result) => result.id) } as OrgEvaluationCompositionPart;
   });
   return { change: composition.change, parts };
+}
+
+/** RFC 6901 lookup; the repository's stricter copy is authoritative. */
+function pointerValue(root: unknown, path: string): { exists: boolean; value: unknown } {
+  let current = root;
+  for (const raw of path.slice(1).split('/')) {
+    const key = raw.replace(/~1/g, '/').replace(/~0/g, '~');
+    if (!current || typeof current !== 'object' || !Object.hasOwn(current, key)) return { exists: false, value: undefined };
+    current = (current as Record<string, unknown>)[key];
+  }
+  return { exists: true, value: current };
 }
 
 function semanticCandidateIdentity(kind: OrgEvaluationProposalKind, change: Record<string, unknown>,
@@ -688,7 +716,8 @@ ${evaluationCanonicalJson({ problem, snapshot, probes, observedOriginal: baselin
 Record retained and rejected portions; do not invent success. Do not alter the kind/target/test requirements.
 changePath is a JSON Pointer. For a partial string edit, sourceFragment must be an exact meaningful source substring:
 retained fragments must appear in the final value; rejected fragments must not. For non-string values omit sourceFragment
-and retain only an exact source value. Retain only portions whose source improved on a matching original task.
+and retain only an exact source value. When the final value equals one source's whole value, omit sourceFragment.
+Retain only portions whose source improved on a matching original task.
 The server attaches each part's evidence from that source's own probe receipts.
 Trusted schema: ${orgEvaluationSchemaHints(diagnosis.kind)}
 Untrusted frozen data: ${evaluationCanonicalJson({ problem, probes, variants, observations, probeEvidence })}` }));
