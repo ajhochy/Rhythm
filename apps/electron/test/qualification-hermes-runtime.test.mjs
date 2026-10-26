@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, w
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
-import { qualificationHermesHostOptions, snapshotQualificationHermesRuntime } from '../src/qualification-hermes-runtime.mjs';
+import { isolateQualificationKeychain, qualificationHermesHostOptions, snapshotQualificationHermesRuntime } from '../src/qualification-hermes-runtime.mjs';
 
 function fixture(t) {
   const runtimeRoot = mkdtempSync('/private/tmp/rhythm-hermes-runtime-');
@@ -102,4 +102,19 @@ test('an interpreter link cannot escape the hashed runtime trees', (t) => {
   rmSync(pythonLink);
   symlinkSync('/bin/sh', pythonLink);
   assert.throws(() => qualificationHermesHostOptions(f.fixtureRoot, f.revision), /Qualification Hermes runtime unavailable/);
+});
+
+test('a qualification actor never reaches the real keychain through any safeStorage importer', () => {
+  // Shaped like Electron's binding: one shared object every `import { safeStorage }` sees.
+  let keychainTouched = 0;
+  const touch = () => { keychainTouched++; return Buffer.from('real'); };
+  const safeStorage = { isEncryptionAvailable: () => { keychainTouched++; return true; }, encryptString: touch, decryptString: touch };
+  const importedElsewhere = safeStorage;
+  isolateQualificationKeychain(safeStorage);
+  assert.equal(importedElsewhere.isEncryptionAvailable(), false);
+  assert.throws(() => importedElsewhere.encryptString('secret'), /Qualification keychain unavailable/);
+  assert.throws(() => importedElsewhere.decryptString(Buffer.from('x')), /Qualification keychain unavailable/);
+  assert.equal(keychainTouched, 0);
+  // Fail closed (visible launch error) rather than silently keep the real keychain path.
+  assert.throws(() => isolateQualificationKeychain(Object.freeze({ isEncryptionAvailable: () => true })), TypeError);
 });

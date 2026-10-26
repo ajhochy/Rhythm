@@ -111,7 +111,7 @@ async function host(t, immediateLogin = false, Notification = { isSupported: () 
     else if (name === './desktop-google-oauth.mjs') values = { runDesktopGoogleOAuth: (options) => new Promise((resolve) => { logins.push({ options, resolve }); if (immediateLogin) resolve({ sessionToken: 'unexpected', user: { id: 1 } }); }) };
     else if (name === './human-approval-main-signer.mjs') values = signer;
     else if (name === './qualification-hermes-runtime.mjs' && options.syntheticHermesHostOptions) values = {
-      qualificationHermesHostOptions: options.syntheticHermesHostOptions,
+      ...await import(new URL(name, file).href), qualificationHermesHostOptions: options.syntheticHermesHostOptions,
     };
     else if (name === './hermes-backend-artifact.mjs' && options.bundledHermesPath) values = {
       resolveOptionalHermesBackendArtifact: () => ({ backendExecutablePath: options.bundledHermesPath }),
@@ -210,14 +210,18 @@ test('secure-storage startup: a saved protected record retains encrypted restora
 
 test('qualification actor signs in through owned local auth without safeStorage, OAuth, relay or native approval signer', async (t) => {
   let secureStoreCalls = 0, approvalCalls = 0;
+  const keychain = { isEncryptionAvailable() { secureStoreCalls++; throw new Error('Keychain access forbidden'); },
+    encryptString() { secureStoreCalls++; throw new Error('Keychain access forbidden'); },
+    decryptString() { secureStoreCalls++; throw new Error('Keychain access forbidden'); } };
   const h = await host(t, false, undefined, undefined, undefined, {
     syntheticActor: true,
-    safeStorage: { isEncryptionAvailable() { secureStoreCalls++; throw new Error('Keychain access forbidden'); },
-      encryptString() { secureStoreCalls++; throw new Error('Keychain access forbidden'); },
-      decryptString() { secureStoreCalls++; throw new Error('Keychain access forbidden'); } },
+    safeStorage: keychain,
     signer: { capability() { approvalCalls++; throw new Error('native signer forbidden'); },
       signDecision() { approvalCalls++; throw new Error('native signer forbidden'); } },
   });
+  // The embedded Hermes host imports this same Electron object; its fixture HOME has no keychain.
+  assert.equal(keychain.isEncryptionAvailable(), false);
+  assert.equal(secureStoreCalls, 0);
   assert.equal(h.current().bridge.gateway.productionApiBase, 'http://127.0.0.1:4001');
   assert.equal(h.current().bridge.gateway.qualificationLocalProductionApiBase, 'http://127.0.0.1:4001');
   const grant = h.listeners.get('rhythm:qualification-local-production-api:get');

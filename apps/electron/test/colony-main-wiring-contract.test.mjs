@@ -292,7 +292,7 @@ async function ownedSessionVerifierFixture(t, { runtime = 'electron' } = {}) {
     './hermes-accounts-main.mjs': { createHermesAccountsMain: () => ({}) },
     './hermes-agent-bridge.mjs': { createAgentBridgeHost: () => ({ revokeAll: async () => {}, onRegistrarReady: async () => {}, retire: async () => {}, mintForAttempt: () => ({}) }) },
     './hermes-view.mjs': { bindHermesViewSupervisor() {}, registerHermesView: noOpView },
-    './qualification-hermes-runtime.mjs': { qualificationHermesHostOptions: () => ({}) },
+    './qualification-hermes-runtime.mjs': { isolateQualificationKeychain() {}, qualificationHermesHostOptions: () => ({}) },
     './qualification-model-loan.mjs': { armQualificationModelLoanDeadline() {} },
     './hermes-desktop-updates.mjs': { installHermesDesktopUpdate: async () => ({ version: 'fixture' }) },
     './hermes-backend-artifact.mjs': { resolveOptionalHermesBackendArtifact: () => undefined },

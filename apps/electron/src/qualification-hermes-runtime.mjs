@@ -152,3 +152,21 @@ export function qualificationHermesHostOptions(fixtureRoot, expectedRevision = P
       backendExecutablePath: current.backendExecutablePath });
   } catch { throw failure(); }
 }
+
+/**
+ * Make Electron safeStorage keyless for the whole process of a qualification actor.
+ * The actor's HOME is a fixture directory with no login keychain. The embedded Hermes
+ * Desktop host imports safeStorage directly and calls isEncryptionAvailable() on the
+ * main thread (boot-recovery panel → hermes:connection-config:get); with no keychain,
+ * macOS blocks that call in its "Keychain Not Found" authorization UI forever, which
+ * froze main, CDP and every window. Throws if the object cannot be replaced.
+ * @param {{ isEncryptionAvailable(): boolean, encryptString(value: string): Buffer, decryptString(bytes: Buffer): string }} safeStorage
+ */
+export function isolateQualificationKeychain(safeStorage) {
+  const unavailable = () => { throw new Error('Qualification keychain unavailable'); };
+  const replacements = { isEncryptionAvailable: () => false, encryptString: unavailable, decryptString: unavailable };
+  for (const [name, value] of Object.entries(replacements)) {
+    Object.defineProperty(safeStorage, name, { value, writable: true, configurable: true, enumerable: true });
+    if (/** @type {Record<string, unknown>} */ (safeStorage)[name] !== value) throw new Error('Qualification keychain isolation failed');
+  }
+}

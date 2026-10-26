@@ -24,7 +24,7 @@ import { createAccountsAuthState } from './hermes-accounts-auth.mjs';
 import { createHermesAccountsMain } from './hermes-accounts-main.mjs';
 import { createAgentBridgeHost } from './hermes-agent-bridge.mjs';
 import { bindHermesViewSupervisor, registerHermesView } from './hermes-view.mjs';
-import { qualificationHermesHostOptions } from './qualification-hermes-runtime.mjs';
+import { isolateQualificationKeychain, qualificationHermesHostOptions } from './qualification-hermes-runtime.mjs';
 import { armQualificationModelLoanDeadline } from './qualification-model-loan.mjs';
 import { installHermesDesktopUpdate } from './hermes-desktop-updates.mjs';
 import { resolveOptionalHermesBackendArtifact } from './hermes-backend-artifact.mjs';
@@ -55,6 +55,8 @@ const qualificationSyntheticActor = qualificationFixtureManifestPath ? agentServ
 const qualificationActorManifestSha256 = qualificationSyntheticActor
   ? createHash('sha256').update(readFileSync(qualificationFixtureManifestPath ?? '')).digest('hex') : null;
 if (qualificationSyntheticActor && (isSmoke || isInteractiveSmoke)) throw new Error('qualification synthetic actor requires an ordinary packaged launch');
+// Before any embedded host module loads: the actor's fixture HOME has no keychain to touch.
+if (qualificationSyntheticActor) isolateQualificationKeychain(safeStorage);
 if (qualificationSyntheticActor) armQualificationModelLoanDeadline({
   manifest: JSON.parse(readFileSync(qualificationFixtureManifestPath ?? '', 'utf8')), app,
 });
