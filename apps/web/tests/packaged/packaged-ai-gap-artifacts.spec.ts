@@ -13,19 +13,39 @@ type Source = { title: string; file: string; bytes: Buffer; stat: Stats; id?: st
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
-// Electron's CDP keeps no body for a response the renderer consumed into a blob, so hash the exact bytes the viewer shows.
+// Electron's CDP keeps no body for a response the renderer consumed into a blob, and the app CSP's connect-src
+// (correctly) refuses fetch(blob:). So observe each Blob handed to the native URL.createObjectURL and hash the exact
+// Blob behind the viewer's src. The wrapper only records; the product's own URL is still created and returned.
+type ShownBlobs = Window & { __rhythmShownBlobs?: Map<string, Blob> };
+async function observeShownBlobs(page: Page) {
+  await page.addInitScript(() => {
+    const state = window as ShownBlobs;
+    if (state.__rhythmShownBlobs) return;
+    const shown = state.__rhythmShownBlobs = new Map<string, Blob>();
+    const native = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = (object: Blob | MediaSource) => {
+      const url = native(object);
+      if (object instanceof Blob) shown.set(url, object);
+      return url;
+    };
+  });
+}
+
 async function shownHash(media: Locator): Promise<string> {
   await expect(media).toHaveAttribute('src', /^blob:/);
-  return media.evaluate(async element => {
-    const bytes = await (await fetch((element as HTMLImageElement | HTMLVideoElement).src)).arrayBuffer();
-    return [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(byte => byte.toString(16).padStart(2, '0')).join('');
+  const bytes = await media.evaluate(async element => {
+    const blob = (window as ShownBlobs).__rhythmShownBlobs?.get((element as HTMLImageElement | HTMLVideoElement).src);
+    if (!blob) throw new Error('viewer src is not a Blob created through URL.createObjectURL in this document');
+    return Array.from(new Uint8Array(await blob.arrayBuffer()));
   });
+  return hash(Buffer.from(bytes));
 }
 
 async function openGallery(page: Page) {
   expect(manifestPath, 'UNVERIFIED: disposable synthetic actor manifest required').toBeTruthy();
   const manifest = readQualificationFixture(manifestPath!, expectedRevision).manifest;
   expect(manifest.syntheticActor).toBeDefined();
+  await observeShownBlobs(page);
   await page.goto('rhythm://app/index.html#/tools/gallery');
   await page.getByTestId('tool-page-gallery').waitFor({ state: 'visible' });
   const { response } = await reloadJsonFor<Design[]>(page, '/agent-designs');

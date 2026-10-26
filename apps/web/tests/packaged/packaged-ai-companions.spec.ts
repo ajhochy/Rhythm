@@ -4,9 +4,10 @@ import path from 'node:path';
 import type { Page } from '@playwright/test';
 import { test as base, expect, expectedRevision, type OwnedRecords } from './feature-test';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
+import { hermesFailureDiagnostics } from './helpers/hermes-failure-diagnostics';
 
 // Audit the real guest renderers as well as the host renderer audited by feature-test.
-const test = base.extend<{ nativeAudit: void }>({
+const test = base.extend<{ nativeAudit: void; hermesFailureDiagnostics: void }>({
   nativeAudit: [async ({ page }, use) => {
     const errors: string[] = [];
     const listeners = new Map<Page, (error: Error) => void>();
@@ -26,6 +27,8 @@ const test = base.extend<{ nativeAudit: void }>({
       expect(errors, 'uncaught error in an actual companion renderer').toEqual([]);
     }
   }, { auto: true }],
+  // Declared last so it tears down first, while the app is still running.
+  hermesFailureDiagnostics,
 });
 
 async function companionPage(page: Page, kind: 'hermes' | 'colony'): Promise<Page> {

@@ -376,6 +376,12 @@ const test = packagedTest.extend<{}, { actualProfileSeed: void }>({
     readQualificationFixture(manifestPath, expectedRevision);
     await use();
   }, { scope: 'worker', auto: true }],
+  // Bug: feature-test's auto engineColdStart needs `packaged`, which launched (and bootstrapped the
+  // DB) before this seed ran. Playwright sets up deps in parameter order, so the seed goes first.
+  packaged: [async ({ actualProfileSeed, packaged }, use) => {
+    void actualProfileSeed;
+    await use(packaged);
+  }, { scope: 'worker', timeout: 120_000 }],
 });
 
 if (sourceTestMode) {

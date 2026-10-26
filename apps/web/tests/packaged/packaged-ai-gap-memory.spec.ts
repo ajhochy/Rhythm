@@ -48,6 +48,10 @@ if (!manifestPath) {
       const deleted = await api.fetch(`/agent-memory/${indexId}`, { method: 'DELETE' });
       expect(deleted.status).toBe(204);
       expect(lstatSync(file, { throwIfNoEntry: false })).toBeUndefined();
+      // Reopen the bookmark as a fresh route mount: from #/tools/brain a hash-only goto is a
+      // same-document navigation that neither remounts Brain nor re-reads the collection.
+      await page.goto('rhythm://app/index.html#/tools/agent-tools');
+      await expect(page.getByTestId('agent-tools-catalog')).toBeVisible();
       const staleRead = responseFor(page, 'GET', '/agent-memory');
       await page.goto(`rhythm://app/index.html#/tools/brain?memoryId=${encodeURIComponent(indexId)}`);
       const response = await staleRead;

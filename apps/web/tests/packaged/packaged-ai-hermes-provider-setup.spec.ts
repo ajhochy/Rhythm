@@ -2,11 +2,12 @@ import type { Page } from '@playwright/test';
 import { test as unverified } from '@playwright/test';
 import { test as base, expect, expectedRevision } from './feature-test';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
+import { hermesFailureDiagnostics } from './helpers/hermes-failure-diagnostics';
 
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
 const title = '[AI Hermes] private bundled native provider setup cards match backend fields @tier:no-model';
 
-const test = base.extend<{ guestAudit: string[] }>({
+const test = base.extend<{ guestAudit: string[]; hermesFailureDiagnostics: void }>({
   guestAudit: [async ({ page }, use) => {
     const errors: string[] = [];
     const observed = new Map<Page, (error: Error) => void>();
@@ -26,6 +27,8 @@ const test = base.extend<{ guestAudit: string[] }>({
       expect(errors, 'uncaught error in the actual Hermes renderer').toEqual([]);
     }
   }, { auto: true }],
+  // Declared last so it tears down first, while the app is still running.
+  hermesFailureDiagnostics,
 });
 
 if (!manifestPath) {

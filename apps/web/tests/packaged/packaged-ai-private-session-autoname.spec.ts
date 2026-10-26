@@ -47,17 +47,32 @@ const placeholders = /^(|Untitled chat|Untitled session|Resumed|New session|(New
 // first error) so a missing title is diagnosable after the fixture is scrubbed.
 function titleEngineTrace(fixtureRoot: string, sdkId: string) {
   const dir = path.join(fixtureRoot, 'xdg-data', 'opencode', 'log');
-  const lines = readdirSync(dir).filter(name => name.endsWith('.log'))
+  // One log ENTRY per level-prefixed line: an error whose message contains a
+  // newline continues on unprefixed lines, which per-line matching would miss.
+  const lines = readdirSync(dir).filter(name => name.endsWith('.log')).sort()
     .filter(name => lstatSync(path.join(dir, name)).size < 20_000_000)
-    .flatMap(name => readFileSync(path.join(dir, name), 'utf8').split('\n'));
+    .flatMap(name => readFileSync(path.join(dir, name), 'utf8').split(/\n(?=(?:DEBUG|INFO |WARN |ERROR) \d{4}-)/));
   const title = lines.filter(line => line.includes(`session.id=${sdkId}`) && line.includes('agent=title'));
   const firstError = title.find(line => line.includes('stream error'));
+  // The scheduler logs every provider-stream lease; a lease is released only
+  // when its stream's scope closes (end, error or interruption). The answer's
+  // leases have released once it completed, so an open lease at the deadline
+  // is a title call still in flight; all released means it ended untitled.
+  const lease = (kind: string) => lines.filter(line => line.includes(`${kind} model stream`)
+    && line.includes(`sessionID=${sdkId}`)).map(line => line.match(/leaseID=(\S+)/)?.[1]).filter(Boolean) as string[];
+  const released = new Set(lease('released'));
+  const acquired = lease('acquired');
   return {
     routes: [...new Set(title.map(line => line.match(/providerID=\S+ modelID=\S+/)?.[0]).filter(Boolean))],
     streamStarts: title.filter(line => / stream(?: |$)/.test(line) && !line.includes('stream error')).length,
+    firstStartAt: title.find(line => / stream(?: |$)/.test(line))?.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? null,
     streamErrors: title.filter(line => line.includes('stream error')).length,
-    firstError: firstError?.slice(firstError.indexOf('stream error'), firstError.indexOf('stream error') + 240)
-      .replace(/(Bearer\s+|sk-|eyJ)\S+/g, '$1<redacted>') ?? null,
+    firstError: firstError?.slice(Math.max(0, firstError.indexOf('stream error') - 240), firstError.indexOf('stream error'))
+      .replace(/\s+/g, ' ').replace(/(Bearer\s+|sk-|eyJ)\S+/g, '$1<redacted>') ?? null,
+    guardHolds: lines.filter(line => line.includes('provider attempt held') && line.includes(`sdkSessionId=${sdkId}`))
+      .map(line => line.match(/purpose=\S+ reason=\S+/)?.[0] ?? 'unparsed'),
+    leases: { acquired: acquired.length, released: released.size,
+      openAtDeadline: acquired.filter(id => !released.has(id)).length },
     setTitleFailures: lines.filter(line => line.includes('failed to generate title')).length,
   };
 }

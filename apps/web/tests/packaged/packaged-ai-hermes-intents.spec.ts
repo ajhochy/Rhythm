@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
-import { expect, expectedRevision, test } from './feature-test';
+import { expect, expectedRevision, test as base } from './feature-test';
+import { hermesFailureDiagnostics } from './helpers/hermes-failure-diagnostics';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
+
+const test = base.extend<{ hermesFailureDiagnostics: void }>({ hermesFailureDiagnostics });
 
 type HermesSession = { id: string; title: string };
 type HermesIntentResult = { ok?: boolean; reason?: string };

@@ -13,7 +13,7 @@
     "test": "npm run build && playwright test && playwright test --config tests/bucket-a-rendered-repair-playwright.config.ts && npm run test:electron-slices && npm run test:session-opening",
     "test:list": "playwright test --list && playwright test --config tests/bucket-a-rendered-repair-playwright.config.ts --list && npm run test:electron-slices -- --list && npm run test:session-opening -- --list",
     "test:unit": "node --experimental-vm-modules --test --test-concurrency=1 tests/*.test.mjs && npm run test:qualification-command && npm run test:packaged-harness && npm run test:components",
-    "test:packaged-harness": "tsx --test --test-concurrency=1 tests/packaged-harness-readiness.tsx-test.mjs tests/packaged/helpers/org-evaluation-deterministic-fixture.test.ts tests/packaged/helpers/packaged-harness-teardown.test.mjs",
+    "test:packaged-harness": "tsx --test --test-concurrency=1 tests/packaged-harness-readiness.tsx-test.mjs tests/packaged/helpers/org-evaluation-deterministic-fixture.test.ts tests/packaged/helpers/packaged-harness-teardown.test.mjs tests/packaged/helpers/hermes-failure-diagnostics.test.mjs",
     "test:components": "node --test --test-concurrency=1 tests/tools-catalog-pins.node-test.ts",
     "test:qualification-command": "node --experimental-vm-modules --test --test-concurrency=1 --test-name-pattern='^E6: (?!Review Queue)' tests/packaged/packaged-qualification-command.test.mjs",
     "test:session-opening": "playwright test --config tests/gateway/session-opening-playwright.config.ts",

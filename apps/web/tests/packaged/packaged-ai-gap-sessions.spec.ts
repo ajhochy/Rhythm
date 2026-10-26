@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import type { Page } from '@playwright/test';
 
 import {
   API,
@@ -86,6 +87,15 @@ async function engineMessages(session: SessionRow): Promise<EngineMessage[]> {
   return await response.json() as EngineMessage[];
 }
 
+async function openChanges(page: Page, sessionId: string) {
+  await page.getByTestId(`session-${sessionId}`).click();
+  await expect(page.getByTestId(`session-${sessionId}`)).toHaveAttribute('aria-current', 'true');
+  // The Agents inspector starts collapsed (display:none); open it through its real Details control.
+  const details = page.getByTestId('session-details');
+  if (await details.getAttribute('aria-expanded') !== 'true') await details.click();
+  await page.getByTestId('inspector-changes').click();
+}
+
 test('[P0] package worktree controls preserve project binding and change only the isolated checkout @tier:no-model', async ({ page }) => {
   // Regression caught: reset/remove could report success while changing the selected project checkout instead of this session's isolated worktree.
   requireDisposableFixture();
@@ -163,8 +173,7 @@ test('[P0] package worktree controls preserve project binding and change only th
     expect(git(worktreePath, 'status', '--porcelain')).toContain(' M tracked.txt');
     expect(git(repository, 'status', '--porcelain'), 'the primary project checkout must stay clean').toBe('');
 
-    await page.getByTestId(`session-${created.id}`).click();
-    await page.getByTestId('inspector-changes').click();
+    await openChanges(page, created.id);
     const resetResponse = responseFor(page, 'POST', `/agent-sessions/${created.id}/worktree/reset`);
     await page.getByTestId('worktree-reset').click();
     await page.getByTestId('worktree-confirm').click();
@@ -177,8 +186,7 @@ test('[P0] package worktree controls preserve project binding and change only th
     const closed = await api!.fetch(`/agent-sessions/${encodeURIComponent(created.id)}`, { method: 'DELETE' });
     expect(closed.status, 'the owned session must close before the UI exposes worktree removal').toBe(204);
     await page.reload();
-    await page.getByTestId(`session-${created.id}`).click();
-    await page.getByTestId('inspector-changes').click();
+    await openChanges(page, created.id);
     await expect(page.getByTestId('worktree-remove')).toBeEnabled();
     const removeResponse = responseFor(page, 'POST', `/agent-sessions/${created.id}/worktree/remove`);
     await page.getByTestId('worktree-remove').click();

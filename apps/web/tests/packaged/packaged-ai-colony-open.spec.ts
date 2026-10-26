@@ -3,7 +3,7 @@ import { chmod, mkdtemp, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Page } from '@playwright/test';
 import { test as unverified } from '@playwright/test';
-import { test, expect, expectedRevision } from './feature-test';
+import { test, expect, expectColonyIpcDenial, expectedRevision } from './feature-test';
 
 type ColonyRecord = { id?: unknown; title?: unknown; harness?: unknown };
 type ColonyInventoryPage = { generation: string; collection: string; records: ColonyRecord[]; nextCursor: string | null };
@@ -111,6 +111,8 @@ if (!fixtureManifestPath) {
       expect(await sessions.read(targetId)).toMatchObject({ id: targetId, name: targetName, cwd: sessions.directory });
 
       // Catches a revoked Colony document retaining authority after its route has changed.
+      // Electron logs the handler's deliberate throw; permit exactly that line for this probe.
+      expectColonyIpcDenial('colony:action:run');
       const stale = await page.evaluate(async id => {
         try {
           const colony = (window as any).rhythmShell?.colonyView;

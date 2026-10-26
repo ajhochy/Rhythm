@@ -21,6 +21,7 @@ const absentPrivateArtifactIds = new Map<string, number>();
 const stalePrivateProfileIds = new Set<string>();
 const retiredProposalApprovals = new Map<string, number>();
 const inconclusiveReviewerCycles = new Map<string, string>();
+const deniedColonyChannels = new Set<string>();
 export const expectedRevision = process.env.RHYTHM_FEATURE_EXPECTED_REVISION
   ?? execFileSync('git', ['rev-parse', 'mega/2026-09-29-consolidation'], { encoding: 'utf8' }).trim();
 process.env.RHYTHM_FEATURE_EXPECTED_REVISION ??= expectedRevision;
@@ -360,6 +361,11 @@ export function expectInconclusiveReviewerCycle(taskName: string, cycle: { statu
   inconclusiveReviewerCycles.set(taskName, cycle.failureReason!);
 }
 
+/** Permit only Electron's own log of a Bot Crossing IPC call this test deliberately sent from a revoked document. */
+export function expectColonyIpcDenial(channel: 'colony:action:run') {
+  deniedColonyChannels.add(channel);
+}
+
 export const test = packagedTest.extend<{ tasks: OwnedRecords; sessions: OwnedRecords; audit: void }, { engineColdStart: void }>({
   // Once per launched app: the first post-ready engine reconciliation took 16-58s+ in packaged
   // runs, longer than any per-test budget. Spend it here, under the worker's own timeout.
@@ -388,6 +394,7 @@ export const test = packagedTest.extend<{ tasks: OwnedRecords; sessions: OwnedRe
     stalePrivateProfileIds.clear();
     retiredProposalApprovals.clear();
     inconclusiveReviewerCycles.clear();
+    deniedColonyChannels.clear();
     try { await use(); } finally {
       await page.unrouteAll({ behavior: 'wait' });
       // Private per-case evidence survives the next worker truncating the shared app log.
@@ -419,7 +426,9 @@ export const test = packagedTest.extend<{ tasks: OwnedRecords; sessions: OwnedRe
           && ![...retiredProposalApprovals].some(([id, owner]) =>
             line === `[api_server] [ERROR] Handled CONFLICT POST /agent-org-proposals/${id}/approve — A revision was requested for this evaluated proposal; the original cannot be approved { authUserId: ${owner} }`)
           && ![...inconclusiveReviewerCycles].some(([name, reason]) =>
-            line === `[api_server] [ERROR] [AgentScheduler] Task "${name}" failed: [infra_config] ${reason}`);
+            line === `[api_server] [ERROR] [AgentScheduler] Task "${name}" failed: [infra_config] ${reason}`)
+          && ![...deniedColonyChannels].some(channel =>
+            line === `Error occurred in handler for '${channel}': Error: Bot Crossing IPC denied`);
       });
       expect(errors, 'unexpected app errors in this test window').toEqual([]);
     }

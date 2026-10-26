@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
-import { expect, expectedRevision, test, type OwnedRecords } from './feature-test';
+import { expect, expectedRevision, test as base, type OwnedRecords } from './feature-test';
+import { hermesFailureDiagnostics } from './helpers/hermes-failure-diagnostics';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
+
+const test = base.extend<{ hermesFailureDiagnostics: void }>({ hermesFailureDiagnostics });
 
 type HermesIntentResult = { ok?: boolean; reason?: string };
 type ColonyInventoryPage = { generation: string; records: Array<{ id?: unknown }> };
@@ -129,7 +132,8 @@ test('[AI Bot Crossing][COLONY-05] actual scene selection survives native fallba
       { timeout: 10_000, message: 'the actual scene selection did not reach the owning Rhythm host' }).toBe(owned.recordId);
 
     expect(await scene.evaluate(async () => (window as any).colonyEmbedded.request('scene.status', { webgl: 'lost' }))).toBeNull();
-    await expect(page.getByRole('status', { name: /3D scene unavailable/i })).toBeVisible({ timeout: 30_000 });
+    // role=status takes no accessible name from its content; match the fallback notice by text.
+    await expect(page.getByRole('status').filter({ hasText: /3D scene unavailable/i })).toBeVisible({ timeout: 30_000 });
     await expect(page.getByRole('heading', { name: owned.title, exact: true }), 'the fallback inspector must inspect the exact selected record').toBeVisible();
     await expect(page.getByRole('complementary', { name: `Inspect ${owned.title}`, exact: true })).toContainText('Rhythm');
     await page.getByRole('button', { name: 'Back to list', exact: true }).click();
