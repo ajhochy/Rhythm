@@ -2,7 +2,7 @@
 
 ## Current focus
 
-AI feature qualification of the mega source: the improvement system (Org Reviewer pre-review evaluation, all 18 kinds) plus broader AI coverage. Five packaged windows (2026-10-25/26) drove failures down. All fixes are committed locally.
+AI feature qualification of the mega source: the improvement system (Org Reviewer pre-review evaluation, all 18 kinds) plus broader AI coverage. Seven packaged windows (2026-10-25 to 2026-10-27) drove failures down. All fixes are committed locally.
 
 ## Active branch / PR
 
@@ -10,24 +10,21 @@ AI feature qualification of the mega source: the improvement system (Org Reviewe
 - No push, PR, merge, install or release.
 - The operator's daily Rhythm (`com.ajhochhalter.rhythm-web-host`, ports 4001/4096) was paused only for each approved window and restored healthy after every one.
 
-## Latest qualification (signed `a432c89996`, window 5)
+## Latest qualification (signed `fdc34a95df`, window 7)
 
 - **No-model:** 95 pass. The 93 failures are 77 generated gap markers, 15 deliberate in-test UNVERIFIED cases, and Dayflow artifact validation (an environment issue: macOS spctl/codesign subsystem).
-- **Paid OpenAI:** 10 / 11. conversation:211 hit a 404 audit, fixed after the window.
-- **Paid Anthropic org-eval:** actual-snapshot passes on real data. journey (the Reviewer made no diagnosis; the spec now captures the Reviewer transcript) and revise (composer portion slip; now retried once with the exact rule) fail.
+- **Paid OpenAI:** 11 / 11.
+- **Paid Anthropic org-eval:** actual-snapshot passes on real data. journey and revise fail (see below).
 - **Gated live org-evaluation:** 8 / 8 (managed 2, routed 6).
 
 ## In progress
 
-Window 6 (`5a94526db8`) confirmed:
-- the 404 guard: OpenAI 11 / 11;
-- the composition correction: revise completes.
+Window 7 (`fdc34a95df`, final HEAD, 2026-10-27): no-model 95, OpenAI 11 / 11, actual-snapshot pass, live cases 8 / 8.
 
-journey passed every evaluation stage, then its post-approval run produced no output while the provider was rate-limiting (HTTP 429). That same rate limiting failed all 8 live cases.
+- journey failed on the spec's own 100k token budget (one call of headroom); the spec now uses 200k.
+- revise: the real model's composed proposal failed re-execution; the spec now captures per-candidate scores.
 
-revise's last assertion was a spec bug: it counted the seeded evaluation as new. That is fixed after the window.
-
-Re-run journey, revise and the live cases once provider quota recovers.
+Both spec fixes are committed after the window and not yet packaged-confirmed.
 
 ## Risks / known issues
 
@@ -42,5 +39,5 @@ Source at the final HEAD: see `docs/ai/runs/2026-10-26-ai-qualification-final-wi
 
 ## Next step
 
-1. Optionally run window 6 on the final HEAD with `scratchpad/paid/rerun-window.sh` (it needs the operator to approve pausing rhythm-web-host).
+1. Re-run journey and revise in a short window (needs approval to pause rhythm-web-host).
 2. Then decide whether to open a draft PR from this branch.

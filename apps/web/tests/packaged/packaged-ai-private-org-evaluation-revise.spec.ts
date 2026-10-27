@@ -357,6 +357,17 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
       }
       await delay(2_000);
     }
+    // A model-dependent child failure (e.g. a composed proposal that fails re-execution) needs per-candidate scores to diagnose.
+    const childDetails: unknown[] = [];
+    for (const job of revisionChildren.filter(job => job.status !== 'qualified')) {
+      const detail = await api.json<{ candidates: Array<{ id: string; role: string; changeJson: string }>;
+        results: Array<{ candidateId: string; taskKey: string; phase: string; status: string; score: number | null }> }>(
+        `/agent-org-proposals/evaluations/${String(job.id)}`);
+      childDetails.push({ jobId: job.id,
+        candidates: detail.candidates.map(({ id, role, changeJson }) => ({ id, role, changeJson })),
+        results: detail.results.map(({ candidateId, taskKey, phase, status, score }) => ({ candidateId, taskKey, phase, status, score })) });
+    }
+    if (childDetails.length) evidence.childDetails = childDetails;
     expect(dispatch, 'the durable revision request must remain observable').toMatchObject({
       id: revisionRequestId, proposal_id: proposalId, evaluation_id: oldEvaluationId,
       owner_user_id: manifest.ownerUserId, target_ref: targetRef, reviewer_note: reviewerNote,

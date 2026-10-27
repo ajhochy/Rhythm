@@ -4,7 +4,7 @@ repo: Rhythm
 branch: test/feature-playwright-2026-10-19
 pr: null
 issues: []
-status: six packaged windows run; window 6 hit provider rate limiting (HTTP 429) late in the run
+status: seven packaged windows run; window 7 (final HEAD) passes every tier except two model-dependent org-eval specs
 tags: [run, rhythm, playwright, org-reviewer, qualification]
 index: "[[Rhythm]]"
 ---
@@ -28,6 +28,7 @@ This run continues `2026-10-23-ai-qualification-orchestration.md`. Work moved fr
 | `d3041bd4a3` | 94 / 95 (78) | 11 / 11 | 1 / 3 | 8 / 8 |
 | `a432c89996` | 95 / 93 (77) | 10 / 11 (conversation:211 audit 404) | 1 / 3 | 8 / 8 |
 | `5a94526db8` | 95 / 93 (77) | **11 / 11** | 1 / 3 (journey and revise reach their final step) | 0 / 8 (provider HTTP 429 ×5, sandbox no-signal ×3) |
+| `fdc34a95df` | 95 / 93 (77) | **11 / 11** | 1 / 3 (journey: spec budget; revise: composed proposal failed re-execution) | **8 / 8** |
 
 Each window:
 - ran one `run_packaged_ai.mjs --project=no-model` qualification;
@@ -44,6 +45,7 @@ Evidence directories:
 - `~/Documents/Codex/rhythm-qualification/evidence-d3041bd4a3-rerun`
 - `~/Documents/Codex/rhythm-qualification/evidence-a432c89996-rerun`
 - `~/Documents/Codex/rhythm-qualification/evidence-5a94526db8-rerun`
+- `~/Documents/Codex/rhythm-qualification/evidence-fdc34a95df-rerun`
 
 ## Defects found and fixed
 
@@ -111,7 +113,13 @@ Later source checks:
 - **revise:** passed every behavior assertion and failed only its final job count. The spec's own seeded evaluation is created after its `jobsBefore` snapshot, so it was counted as new; this is fixed in the spec.
 - **Live cases:** 0 / 8. Five failed with "Provider returned HTTP 429" and three with sandbox "no-signal" exit at the same stage. They passed in all five earlier windows, so this reads as provider quota exhaustion after six windows of real-model runs, not a code change.
 
-## Remaining
+## Window 7 (`fdc34a95df`, 2026-10-27)
+
+Provider quota had recovered. OpenAI 11 / 11, live cases 8 / 8, actual-snapshot passes, no-model unchanged at 95.
+
+- **journey:** inconclusive, "Whole-run evaluation token budget limit reached". The spec lowers the budget to 100k. Each provider call reserves its input bytes plus its max output (`org_evaluation_provider_gate.ts` `reservedTokens`), about 29k late in a run, against 65k of exploration budget. Window 6 finished with 32,049 exploration tokens left; window 7 had settled 36,041 and its next reservation was refused. The product enforced the budget correctly; the spec budget left one call of headroom. The spec now uses 200k and records the evaluation detail before asserting.
+- **revise:** the revision child was inconclusive with "Composed proposal did not pass safe execution". The real model's composed change did not score 1 on every probe when re-executed. The run kept no per-candidate scores, so the cause (a bad merge or model variance) cannot be told apart. The spec now attaches every candidate's change and probe scores when the child does not qualify.
+- Both spec changes are typechecked, not yet packaged-confirmed.
 
 ## After window 5 (source-verified, not yet packaged-confirmed)
 

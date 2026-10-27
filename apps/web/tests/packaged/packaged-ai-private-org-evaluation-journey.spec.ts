@@ -20,6 +20,7 @@ type Detail = { job: Job; candidates: Candidate[];
 type Proposal = { id: string; status: string; kind: string; targetRef: string; changeJson: string;
   preReviewEvaluation: { evaluationId: string; originalHash: string; finalCandidateHash: string; status: string } | null };
 type Settings = { tokenLimit: number; candidateCount: 2 | 3; lookbackDays: 7 | 14 };
+const journeyTokenLimit = 200_000;
 const requireApi = createRequire(new URL('../../../api_server/package.json', import.meta.url));
 type WritableDb = { prepare(sql: string): { run(...args: unknown[]): unknown; all(...args: unknown[]): Array<Record<string, unknown>> };
   transaction<T>(fn: () => T): () => T; close(): void };
@@ -112,7 +113,8 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
     } finally { db.close(); }
     expect(localRows('SELECT id,status,profile_id,owner_user_id FROM agent_sessions WHERE id IN (?,?)', ...sessionIds)).toHaveLength(2);
     // Bug: the settings route returns lookbackDays; dropping it made this journey reject its own valid response.
-    const changed: Settings = { tokenLimit: 100_000, candidateCount: 2, lookbackDays: settingsBefore.lookbackDays };
+    // Each call reserves its input bytes plus max output (~29k late in a run), so 100k left one call of headroom.
+    const changed: Settings = { tokenLimit: journeyTokenLimit, candidateCount: 2, lookbackDays: settingsBefore.lookbackDays };
     const settingsResponse = await api.fetch('/agent-org-proposals/evaluations/settings', { method: 'PATCH',
       headers: { 'content-type': 'application/json' }, body: JSON.stringify(changed) });
     expect(settingsResponse.status).toBe(200);
@@ -176,13 +178,13 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
     }
     expect(child, `Real model must diagnose the two owned failure transcripts and target exact profile; observed ${observed}${reviewerOutcome}`).toBeDefined();
     evaluationIds = [cycle!.id, child!.id];
-    expect(cycle!.status, cycle!.failureReason ?? 'cycle did not qualify').toBe('qualified');
-    expect(child!.status, child!.failureReason ?? 'child did not qualify').toBe('qualified');
     const detail = await api.json<Detail>(`/agent-org-proposals/evaluations/${child!.id}`);
     evidence.evaluationDetails = [detail];
-    expect(detail.budget.maxTokens).toBe(100_000);
+    expect(cycle!.status, cycle!.failureReason ?? 'cycle did not qualify').toBe('qualified');
+    expect(child!.status, child!.failureReason ?? 'child did not qualify').toBe('qualified');
+    expect(detail.budget.maxTokens).toBe(journeyTokenLimit);
     expect(detail.budget.settledTokens).toBeGreaterThan(0);
-    expect(detail.budget.settledTokens).toBeLessThanOrEqual(100_000);
+    expect(detail.budget.settledTokens).toBeLessThanOrEqual(journeyTokenLimit);
     expect(detail.budget.outstandingTokens).toBe(0);
     expect(detail.budget.hasUnknownUsage).toBe(false);
     const variants = detail.candidates.filter(candidate => candidate.role === 'variant');
