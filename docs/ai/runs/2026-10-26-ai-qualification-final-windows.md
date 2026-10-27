@@ -4,7 +4,7 @@ repo: Rhythm
 branch: test/feature-playwright-2026-10-19
 pr: null
 issues: []
-status: seven packaged windows run; window 7 (final HEAD) passes every tier except two model-dependent org-eval specs
+status: seven full windows plus one short window; journey and revise root causes found and fixed, awaiting packaged confirmation
 tags: [run, rhythm, playwright, org-reviewer, qualification]
 index: "[[Rhythm]]"
 ---
@@ -46,6 +46,7 @@ Evidence directories:
 - `~/Documents/Codex/rhythm-qualification/evidence-a432c89996-rerun`
 - `~/Documents/Codex/rhythm-qualification/evidence-5a94526db8-rerun`
 - `~/Documents/Codex/rhythm-qualification/evidence-fdc34a95df-rerun`
+- `~/Documents/Codex/rhythm-qualification/evidence-ca73eb93f8-short` (journey and revise only)
 
 ## Defects found and fixed
 
@@ -120,6 +121,11 @@ Provider quota had recovered. OpenAI 11 / 11, live cases 8 / 8, actual-snapshot 
 - **journey:** inconclusive, "Whole-run evaluation token budget limit reached". The spec lowers the budget to 100k. Each provider call reserves its input bytes plus its max output (`org_evaluation_provider_gate.ts` `reservedTokens`), about 29k late in a run, against 65k of exploration budget. Window 6 finished with 32,049 exploration tokens left; window 7 had settled 36,041 and its next reservation was refused. The product enforced the budget correctly; the spec budget left one call of headroom. The spec now uses 200k and records the evaluation detail before asserting.
 - **revise:** the revision child was inconclusive with "Composed proposal did not pass safe execution". The real model's composed change did not score 1 on every probe when re-executed. The run kept no per-candidate scores, so the cause (a bad merge or model variance) cannot be told apart. The spec now attaches every candidate's change and probe scores when the child does not qualify.
 - Both spec changes are typechecked, not yet packaged-confirmed.
+
+## Short window (`ca73eb93f8`, journey and revise only)
+
+- **journey:** the 200k budget held. The evaluation qualified and passed human approval, then the post-approval check read empty output, as in window 6. Root cause is a spec bug: it kept messages with `role === 'assistant'`, but stored agent-session roles are `input` / `output` / `system`, so it could never see a reply. The rate-limiting explanation recorded for window 6 was wrong. The spec now reads `output` rows, like the other passing specs.
+- **revise:** the new per-candidate scores showed the composition was byte-identical to variant 1, and every candidate scored 1 on `tool-request` and 0 on `arbitrary-question`. The Reviewer's case required `READY-2753178d4e39` and excluded `"4"`, which the required token itself contains, so no candidate could ever pass. This is a product defect in `scoreEvaluationExecution`: forbidden terms are now checked against the output with required tokens removed. `READY-…` passes and `READY-… 4` still fails. A new runtime test fails without the fix. Org-eval vitest: 273 pass. API typecheck is clean.
 
 ## After window 5 (source-verified, not yet packaged-confirmed)
 

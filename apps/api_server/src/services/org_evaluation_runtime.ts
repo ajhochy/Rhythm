@@ -1231,8 +1231,12 @@ export function scoreEvaluationExecution(input: {
 } {
   const positiveChecksMatched = input.task.outputIncludes.filter((needle) =>
     input.execution.output.toLowerCase().includes(needle.toLowerCase()));
+  // Required tokens are removed before forbidden checks: a model-written case such as
+  // includes ["READY-2753178d4e39"] / excludes ["4"] must not be unsatisfiable by construction.
+  const remainder = input.task.outputIncludes.reduce((text, needle) =>
+    needle ? text.split(needle.toLowerCase()).join(' ') : text, input.execution.output.toLowerCase());
   const forbiddenChecksMatched = input.task.outputExcludes.filter((needle) =>
-    input.execution.output.toLowerCase().includes(needle.toLowerCase()));
+    remainder.includes(needle.toLowerCase()));
   const heldoutEvidence = !input.heldoutTaskKey ||
     hasHeldOutValidationEvidence(input.execution, input.heldoutTaskKey, input.jobId);
   const missing = heldoutEvidence ? [...input.effectMissing]

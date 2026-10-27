@@ -287,7 +287,8 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
     let output = '';
     while (Date.now() < outputDeadline) {
       const messages = await api.json<{ messages?: Array<{ role: string; strippedText?: string; rawText?: string }> }>(`/agent-sessions/${fresh.id}/messages`);
-      output = (messages.messages ?? []).filter(message => message.role === 'assistant').map(message => message.strippedText ?? message.rawText ?? '').join('\n');
+      // Bug: stored agent-session roles are input/output/system; filtering 'assistant' always read ''.
+      output = (messages.messages ?? []).filter(message => message.role === 'output').map(message => message.strippedText ?? message.rawText ?? '').join('\n');
       if (output.includes(desired)) break;
       await delay(1_000);
     }

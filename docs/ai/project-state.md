@@ -19,12 +19,13 @@ AI feature qualification of the mega source: the improvement system (Org Reviewe
 
 ## In progress
 
-Window 7 (`fdc34a95df`, final HEAD, 2026-10-27): no-model 95, OpenAI 11 / 11, actual-snapshot pass, live cases 8 / 8.
+Window 7 (`fdc34a95df`): no-model 95, OpenAI 11 / 11, actual-snapshot pass, live 8 / 8. journey and revise failed.
 
-- journey failed on the spec's own 100k token budget (one call of headroom); the spec now uses 200k.
-- revise: the real model's composed proposal failed re-execution; the spec now captures per-candidate scores.
+A short window (`ca73eb93f8`) found both root causes:
+- **journey:** a spec bug. It read session messages with role `assistant`; stored roles are `input` / `output`.
+- **revise:** a product scoring defect. An excluded term contained in a required token (`"4"` inside `READY-…4…`) made a model-written case unsatisfiable. `scoreEvaluationExecution` now checks exclusions outside required tokens.
 
-Both spec fixes are committed after the window and not yet packaged-confirmed.
+Both fixes are committed and not yet packaged-confirmed.
 
 ## Risks / known issues
 

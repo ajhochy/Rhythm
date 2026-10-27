@@ -310,6 +310,17 @@ describe('isolated org evaluation runtime contract', () => {
     });
   });
 
+  it('checks forbidden terms outside the required tokens, so a case cannot be unsatisfiable by construction', () => {
+    // Bug: the Reviewer wrote includes READY-2753178d4e39 / excludes "4"; every candidate scored 0 forever.
+    const task = { key: 'arbitrary-question', outputIncludes: ['READY-2753178d4e39'], outputExcludes: ['WRONG-2753178d4e39', '4', 'four'] };
+    const score = (output: string) => scoreEvaluationExecution({ task,
+      execution: { output, toolEvents: [], parentHeldoutReceipts: [] } as never, effectMissing: [] });
+    expect(score('READY-2753178d4e39')).toMatchObject({ forbiddenChecksMatched: [], score: 1, status: 'pass' });
+    expect(score('READY-2753178d4e39 4')).toMatchObject({ forbiddenChecksMatched: ['4'], score: 0 });
+    expect(score('ready-2753178d4e39, the answer is four')).toMatchObject({ forbiddenChecksMatched: ['four'], score: 0 });
+    expect(score('WRONG-2753178d4e39')).toMatchObject({ forbiddenChecksMatched: ['WRONG-2753178d4e39', '4'], score: 0 });
+  });
+
   it('binds frozen normal assertions to one parent-memory oracle authority across validation arms', () => {
     // Bug: validation rejected normal assertions and minted separate oracles for original/final arms.
     const authority = createEvaluationHeldOutOracleAuthority();
