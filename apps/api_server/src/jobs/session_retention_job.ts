@@ -344,7 +344,8 @@ async function runRhythm(p: string, o: Resolved, cutoffMs: number, db: Database.
 }
 
 export async function runSessionRetention(options: RetentionOptions): Promise<RetentionReport> {
-  const o = { days: 30, now: new Date(), batchSize: 200, ...options };
+  // An explicit undefined (the nightly timer) must not override the default clock.
+  const o = { days: 30, batchSize: 200, ...options, now: options.now ?? new Date() };
   const cutoffMs = o.now.getTime() - o.days * DAY_MS;
   const report: RetentionReport = {
     mode: o.mode, days: o.days, cutoff: new Date(cutoffMs).toISOString(),

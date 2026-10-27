@@ -3,6 +3,7 @@ import { AppError } from '../errors/app_error';
 import { AgentConfigsRepository } from '../repositories/agent_configs_repository';
 import { AgentCookbookRepository } from '../repositories/agent_cookbook_repository';
 import * as AgentRunner from '../services/agent_runner';
+import { localOperatorUserId } from '../services/local_operator';
 
 const repo = new AgentCookbookRepository();
 
@@ -141,9 +142,9 @@ export class AgentCookbookController {
         prompt,
         outputTarget: 'session',
         sessionName: recipe.title,
-        ...(req.mobileDevice
-          ? { ownerUserId: req.mobileDevice.userId }
-          : {}),
+        // Same owner resolution as interactive session creation (agent_sessions_controller):
+        // the paired device user, else the signed-in desktop user, else the local operator.
+        ownerUserId: req.mobileDevice?.userId ?? req.auth?.user.id ?? localOperatorUserId(),
         ...(recipe.boundConfigId
           ? {
               agentConfigId: recipe.boundConfigId,

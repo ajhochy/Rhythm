@@ -66,6 +66,8 @@ async function setup({ agentLocal = '' }: { agentLocal?: string } = {}) {
   db.pragma('foreign_keys = ON');
   runMigrations(db);
   setDb(db);
+  // Every stage in these fixtures declares profileId 'p'; the dispatcher refuses an unknown profile.
+  db.prepare(`INSERT INTO agent_configs (id, label, icon, command, is_agent) VALUES ('p', 'Stage profile', '', '', 1)`).run();
 
   const { AgentCookbookRepository } = await import('../../repositories/agent_cookbook_repository');
   const { AgentSessionsRepository } = await import('../../repositories/agent_sessions_repository');
@@ -438,5 +440,100 @@ describe('#1485 S3a-2 — restart reconciliation', () => {
     } finally {
       heartbeat?.stop();
     }
+  });
+});
+
+describe('#1485 S3a-2 — the stage runs with its declared profile and the run owner', () => {
+  afterEach(() => { vi.unstubAllEnvs(); vi.resetModules(); });
+
+  it('recipe_workflow_s3a_binding:profile-1 — AgentRunner receives the stage profileId and the run owner', async () => {
+    const s = await setup();
+    s.db.prepare(`INSERT INTO users (id, name, email) VALUES (7, 'Run Owner', 'owner@example.invalid')`).run();
+    const recipe = await s.cookbookRepo.createAsync({ title: 'Wf', schemaVersion: 1, definitionJson: JSON.stringify(makeLinearDefinition()) });
+    const runner = new s.RecipeWorkflowRunner(s.workflowRepo, s.cookbookRepo);
+    const started = await runner.start({ recipeId: recipe.id, ownerUserId: 7, input: {} });
+    if (!started.ok) throw new Error('setup failed');
+    seedSession(s.db, 's1');
+    const fakeRunner = makeFakeRunner({ sessionIds: ['s1'] });
+    await runner.tick(started.runId, s.createAgentRunnerDispatcher(s.workflowRepo, s.sessionsRepo, fakeRunner));
+
+    // Regression caught: the dispatcher dropped profileId/owner, so every stage ran as the default
+    // claude-code agent with an unowned session while the stage row still recorded profile 'p'.
+    expect(fakeRunner.run).toHaveBeenCalledOnce();
+    expect(vi.mocked(fakeRunner.run).mock.calls[0][0]).toMatchObject({ agentConfigId: 'p', agentKind: 'p', ownerUserId: 7 });
+    expect(s.workflowRepo.listStageExecutions(started.runId)[0]).toMatchObject({ status: 'succeeded', profileId: 'p' });
+  });
+
+  it('recipe_workflow_s3a_binding:profile-2 — an unknown stage profile fails closed before any session or model work', async () => {
+    const s = await setup();
+    s.db.prepare(`DELETE FROM agent_configs WHERE id = 'p'`).run();
+    const { runner, runId } = await startRun(s, makeLinearDefinition());
+    const fakeRunner = makeFakeRunner({ sessionIds: ['s1'] });
+    await runner.tick(runId, s.createAgentRunnerDispatcher(s.workflowRepo, s.sessionsRepo, fakeRunner));
+
+    expect(fakeRunner.run).not.toHaveBeenCalled();
+    expect(s.workflowRepo.listStageExecutions(runId)[0]).toMatchObject({ status: 'failed', provisionalSessionId: null });
+    expect(runner.getDto(runId)!.status).toBe('failed');
+  });
+});
+
+describe('#1485 S3a-2 — a completion still in flight when the run is fenced is dropped', () => {
+  afterEach(() => { vi.unstubAllEnvs(); vi.resetModules(); });
+
+  async function inFlight(definition: RecipeWorkflowDefinitionV1, final: Partial<AgentRunResult>) {
+    const s = await setup();
+    const aborter = vi.fn(async () => {});
+    const recipe = await s.cookbookRepo.createAsync({ title: 'Wf', schemaVersion: 1, definitionJson: JSON.stringify(definition) });
+    const runner = new s.RecipeWorkflowRunner(s.workflowRepo, s.cookbookRepo, aborter);
+    const started = await runner.start({ recipeId: recipe.id, ownerUserId: null, input: {} });
+    if (!started.ok) throw new Error('setup failed');
+    seedSession(s.db, 's1');
+    let release!: () => void;
+    const turnEnded = new Promise<void>((resolve) => { release = resolve; });
+    let bound!: () => void;
+    const sessionBound = new Promise<void>((resolve) => { bound = resolve; });
+    const fakeRunner: Runner = {
+      run: vi.fn(async (opts: AgentRunOptions): Promise<AgentRunResult> => {
+        await opts.onSessionCreated?.('s1');
+        bound();
+        await turnEnded; // the engine turn is still running while cancel lands
+        return { sessionId: 's1', result: '{"outcome":"pass"}', status: 'done', ...final };
+      }),
+    };
+    const tick = runner.tick(started.runId, s.createAgentRunnerDispatcher(s.workflowRepo, s.sessionsRepo, fakeRunner));
+    await sessionBound;
+    return { s, runner, runId: started.runId, aborter, tick, release };
+  }
+
+  it('recipe_workflow_s3a_binding:late-1 — an aborted turn failing after cancel leaves the run and stage cancelled', async () => {
+    const { s, runner, runId, aborter, tick, release } = await inFlight(makeLinearDefinition(), { status: 'error', result: '' });
+    expect(await runner.cancel(runId)).toEqual({ ok: true, status: 'cancelled' });
+    expect(aborter).toHaveBeenCalledWith('s1');
+    release();
+    await tick;
+
+    // Regression caught: processAgent wrote the late failure over the fence (run 'failed', stage 'failed').
+    const dto = runner.getDto(runId)!;
+    expect(dto.status).toBe('cancelled');
+    expect(dto.stages.map((st) => st.status)).toEqual(['cancelled']);
+    expect(s.workflowRepo.getRun(runId)!.stageExecutionCount).toBe(0);
+  });
+
+  it('recipe_workflow_s3a_binding:late-2 — a late success after cancel neither resurrects nor advances the run', async () => {
+    const definition = {
+      ...makeLinearDefinition(),
+      stages: [
+        { id: 'start', kind: 'agent', profileId: 'p', inputs: {}, output: { fields: { outcome: 'string' } }, next: 'end' },
+        { id: 'end', kind: 'agent', profileId: 'p', inputs: {}, output: { fields: { outcome: 'string' } }, terminal: true },
+      ],
+    } as RecipeWorkflowDefinitionV1;
+    const { runner, runId, tick, release } = await inFlight(definition, {});
+    await runner.cancel(runId);
+    release();
+    await tick;
+
+    const dto = runner.getDto(runId)!;
+    expect(dto.status).toBe('cancelled');
+    expect(dto.stages.map(({ stageId, status }) => ({ stageId, status }))).toEqual([{ stageId: 'start', status: 'cancelled' }]);
   });
 });

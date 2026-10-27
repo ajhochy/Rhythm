@@ -15,7 +15,9 @@ const aiTestMatch = [
   'packaged-session-project-scope.spec.ts',
   'packaged-conversation.spec.ts',
   'packaged-rhythm-primary-chat.spec.ts',
-  'packaged-coordinator-multi-run.spec.ts',
+  'packaged-coordinator-*.spec.ts',
+  'packaged-session-transport-*.spec.ts',
+  'packaged-w2-*.spec.ts',
   'packaged-approval-expiry.spec.ts',
   'packaged-model-router.spec.ts',
 ];

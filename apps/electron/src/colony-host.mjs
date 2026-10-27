@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { createColonyActions } from './colony-actions.mjs'
 import { EXPECTED_COLONY_ELECTRON_MAJOR, PINNED_COLONY_SOURCE_COMMIT } from './colony-desktop-config.mjs'
 import { createColonyPreferences } from './colony-preferences.mjs'
+import { createColonyQualificationImportDialog } from './colony-qualification-dialog.mjs'
 import { createColonyService } from './colony-service.mjs'
 import { discover, toServiceSources } from './colony-sources.mjs'
 import { registerColonyView } from './colony-view.mjs'
@@ -55,6 +56,11 @@ export function registerColonyHost(/** @type {any} */ options) {
   let importSession = /** @type {any} */ (null)
   let pendingImportPath = ''
   const refsByGeneration = new Map()
+  // A qualification launch is headless: answer import selection only from its fixture control, never the native dialog.
+  const qualificationManifest = options.environment?.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST
+  const importDialog = qualificationManifest
+    ? createColonyQualificationImportDialog({ manifestPath: qualificationManifest, userDataPath: options.userDataPath, loadActor: options.loadQualificationActor })
+    : options.dialog
 
   const requireHost = (/** @type {any} */ event, /** @type {boolean} */ allowSettings = false) => {
     if (!authorizeColony(event) && !(allowSettings && authorizeSettings(event))) throw new Error('Bot Crossing IPC denied')
@@ -216,10 +222,10 @@ export function registerColonyHost(/** @type {any} */ options) {
     },
     'colony:import:preview': async (event, ...args) => {
       requireHost(event, true)
-      if (args.length || !options.dialog?.showOpenDialog) return { ok: false, reason: 'Invalid Bot Crossing import request.' }
+      if (args.length || !importDialog?.showOpenDialog) return { ok: false, reason: 'Invalid Bot Crossing import request.' }
       return profileOperation(async () => {
         const win = options.getWindow()
-        const result = await options.dialog.showOpenDialog(win && !win.isDestroyed?.() ? win : undefined, {
+        const result = await importDialog.showOpenDialog(win && !win.isDestroyed?.() ? win : undefined, {
           title: 'Import Bot Crossing state', properties: ['openFile'], filters: [{ name: 'Bot Crossing state', extensions: ['json'] }],
         })
         if (result.canceled || result.filePaths?.length !== 1) return { ok: false, cancelled: true }

@@ -1,5 +1,6 @@
 import { env } from '../config/env';
 import { getDb } from '../database/db';
+import { AgentConfigsRepository } from '../repositories/agent_configs_repository';
 import { AgentCookbookRepository } from '../repositories/agent_cookbook_repository';
 import { AgentSessionsRepository } from '../repositories/agent_sessions_repository';
 import {
@@ -70,6 +71,8 @@ export interface StageDispatchOutcome {
 
 export type StageDispatcher = (ctx: {
   runId: string;
+  /** The run's owner; the stage session is owned by the same user. */
+  ownerUserId: number | null;
   stageExecutionId: string;
   stage: AgentStageV1;
   itemKey: string | null;
@@ -287,7 +290,7 @@ export class RecipeWorkflowRunner {
 
     const def = run.definition;
     if (budgetExceeded(run, def)) {
-      this.repo.updateRunStatus(runId, 'budget_exhausted');
+      this.exhaustBudget(runId);
       return;
     }
     const stageDefs = flattenStages(def);
@@ -307,6 +310,9 @@ export class RecipeWorkflowRunner {
         if (!stageDef) continue;
         if (stageDef.kind === 'agent') {
           if (await this.processAgent(run, row, stageDef, dispatcher)) progressed = true;
+          // The dispatch awaited a whole turn; a cancel/flag-off/budget fence may have landed meanwhile.
+          // Every other row in this pass is a stale snapshot, so stop here.
+          if (isTerminalRun(this.repo.getRun(runId)?.status ?? 'cancelled')) return;
         } else if (stageDef.kind === 'gate') {
           if (this.processGate(run, row, stageDef, byOccurrence)) progressed = true;
         } else if (stageDef.kind === 'fanOut') {
@@ -328,11 +334,24 @@ export class RecipeWorkflowRunner {
       const refreshed = this.repo.getRun(runId)!;
       if (isTerminalRun(refreshed.status)) return;
       if (budgetExceeded(refreshed, def)) {
-        this.repo.updateRunStatus(runId, 'budget_exhausted');
+        this.exhaustBudget(runId);
         return;
       }
       if (!progressed) return;
     }
+  }
+
+  /** Terminal budget state closes every still-open occurrence, like cancel/flag-off, so none looks live. */
+  private exhaustBudget(runId: string): void {
+    this.repo.transaction(() => {
+      this.repo.updateRunStatus(runId, 'budget_exhausted');
+      getDb()
+        .prepare(
+          `UPDATE recipe_workflow_stage_executions SET status = 'cancelled', updated_at = ?
+           WHERE run_id = ? AND status NOT IN ('succeeded', 'failed', 'cancelled')`,
+        )
+        .run(new Date().toISOString(), runId);
+    });
   }
 
   private resolveInputs(
@@ -371,7 +390,7 @@ export class RecipeWorkflowRunner {
     let result: StageDispatchOutcome;
     try {
       result = await dispatcher({
-        runId: run.id, stageExecutionId: row.id, stage: stageDef,
+        runId: run.id, ownerUserId: run.ownerUserId, stageExecutionId: row.id, stage: stageDef,
         itemKey: row.itemKey, itemId: row.itemId, resolvedInputs,
       });
     } catch {
@@ -391,6 +410,13 @@ export class RecipeWorkflowRunner {
     // reconcileAfterRestart()'s stalled-run sweep for the remaining case
     // (a crash between this transaction committing and the NEXT tick).
     this.repo.transaction(() => {
+      // A completion that returns after the run was fenced (cancel, flag-off, budget) or after this
+      // occurrence left 'running' (restart reconciliation) is late: it must not overwrite the terminal
+      // run/stage or advance the run. better-sqlite3 runs this callback synchronously on the one
+      // connection the cancel route also uses, so the check and the writes below cannot interleave.
+      const current = this.repo.getRun(run.id);
+      const stageNow = this.repo.listStageExecutions(run.id).find((s) => s.id === row.id);
+      if (!current || isTerminalRun(current.status) || stageNow?.status !== 'running') return;
       this.repo.recordCompletion(row.id, {
         status: result.status === 'succeeded' ? 'succeeded' : 'failed',
         outcome,
@@ -640,8 +666,14 @@ export function createAgentRunnerDispatcher(
   workflowRepo: RecipeWorkflowRepository = new RecipeWorkflowRepository(),
   sessionsRepo: AgentSessionsRepository = new AgentSessionsRepository(),
   runner: Runner = AgentRunner,
+  profileExists: (profileId: string) => boolean = (profileId) => Boolean(new AgentConfigsRepository().getById(profileId)),
 ): StageDispatcher {
-  return async ({ runId, stageExecutionId, stage, resolvedInputs }) => {
+  return async ({ runId, ownerUserId, stageExecutionId, stage, resolvedInputs }) => {
+    // The stage row records stage.profileId as its profile, so it must be the profile that runs.
+    // AgentRunner silently falls back to its default agent for an unknown config id; fail closed
+    // before any session or model work instead.
+    if (!profileExists(stage.profileId)) return { status: 'failed' };
+
     let provisionalSessionId: string | null = null;
     let bindingFailed = false;
 
@@ -652,6 +684,10 @@ export function createAgentRunnerDispatcher(
           prompt: buildStagePrompt(stage, resolvedInputs),
           outputTarget: 'session',
           sessionName: `Workflow ${runId} · ${stage.id}`,
+          // Same binding the cookbook's bound-profile Run uses: the config id is also the agent kind.
+          agentConfigId: stage.profileId,
+          agentKind: stage.profileId,
+          ownerUserId,
           // Pinned stages never silently re-run on a different (teacher)
           // model — that would invalidate the exact provider this dispatch
           // was asked for. See agent_runner.ts's suppressTeacherEscalation (S2).

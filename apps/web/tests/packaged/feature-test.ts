@@ -22,6 +22,8 @@ const stalePrivateProfileIds = new Set<string>();
 const retiredProposalApprovals = new Map<string, number>();
 const inconclusiveReviewerCycles = new Map<string, string>();
 const deniedColonyChannels = new Set<string>();
+const colonyOwnershipDenials = new Set<string>();
+const ownedApiErrorLines = new Map<string, number>();
 export const expectedRevision = process.env.RHYTHM_FEATURE_EXPECTED_REVISION
   ?? execFileSync('git', ['rev-parse', 'mega/2026-09-29-consolidation'], { encoding: 'utf8' }).trim();
 process.env.RHYTHM_FEATURE_EXPECTED_REVISION ??= expectedRevision;
@@ -313,11 +315,17 @@ export function expectExpiredOwnedApprovalDenial(id: string, action: string, dec
   expect(manifestPath, 'negative approval setup requires a disposable actor').toBeTruthy();
   expect(readQualificationFixture(manifestPath!, expectedRevision).manifest.syntheticActor).toBeDefined();
   expect(id).toMatch(/^[a-f0-9-]{36}$/);
-  expect(action).toMatch(/^\[smoke\] .+/);
   expect(decisionNonce.length).toBeGreaterThan(0);
   const rows = localRows('SELECT id,status,session_id,expires_at FROM agent_approvals WHERE id=? AND action=? AND decision_nonce=?', id, action, decisionNonce);
   expect(rows).toHaveLength(1);
-  expect(rows[0]).toMatchObject({ id, status: 'pending', session_id: null });
+  if (rows[0].session_id === null) expect(action).toMatch(/^\[smoke\] .+/);
+  else {
+    // Security-bound cards carry a server-authored label; ownership comes from the nonce-named session.
+    expect(action).toMatch(/^Authorize [a-z.-]+$/);
+    expect(localRows('SELECT name FROM agent_sessions WHERE id=?', rows[0].session_id))
+      .toEqual([{ name: expect.stringMatching(/^\[smoke\] /) }]);
+  }
+  expect(rows[0]).toMatchObject({ id, status: 'pending' });
   expect(Date.parse(String(rows[0].expires_at))).toBeLessThan(Date.now());
   expiredOwnedApprovalIds.add(id);
 }
@@ -366,6 +374,20 @@ export function expectColonyIpcDenial(channel: 'colony:action:run') {
   deniedColonyChannels.add(channel);
 }
 
+/** Permit one exact handled-API error line a nonce-owned negative case deliberately triggers (consumed once). */
+export function expectOwnedApiErrorLine(line: string) {
+  expect(line).toMatch(/^\[api_server\] \[ERROR\] Handled [A-Za-z_]+ (GET|POST|PATCH|PUT|DELETE) \/\S+ — [^{}]+ \{ authUserId: (\d+|null) \}$/);
+  ownedApiErrorLines.set(line, (ownedApiErrorLines.get(line) ?? 0) + 1);
+}
+
+/** Allow only main's ownership readback NOT_FOUND for a disposable foreign or deleted Colony row. */
+export function expectColonyOwnershipDenial(sessionId: string) {
+  expect(sessionId).toMatch(/^[A-Za-z0-9_-]{1,128}$/);
+  colonyOwnershipDenials.add(sessionId);
+  // The stale row is hard-deleted; OwnedRecords cleanup then reads it and gets a 404.
+  deletedOwnSessions.add(sessionId);
+}
+
 export const test = packagedTest.extend<{ tasks: OwnedRecords; sessions: OwnedRecords; audit: void }, { engineColdStart: void }>({
   // Once per launched app: the first post-ready engine reconciliation took 16-58s+ in packaged
   // runs, longer than any per-test budget. Spend it here, under the worker's own timeout.
@@ -395,10 +417,15 @@ export const test = packagedTest.extend<{ tasks: OwnedRecords; sessions: OwnedRe
     retiredProposalApprovals.clear();
     inconclusiveReviewerCycles.clear();
     deniedColonyChannels.clear();
+    colonyOwnershipDenials.clear();
+    ownedApiErrorLines.clear();
     try { await use(); } finally {
-      await page.unrouteAll({ behavior: 'wait' });
+      // After packaged.restart() the test-scoped page is closed; unroute the live one.
+      await packaged.page.unrouteAll({ behavior: 'wait' });
       // Private per-case evidence survives the next worker truncating the shared app log.
-      const fresh = readFileSync(log).subarray(offset).toString('utf8');
+      // A relaunch truncates the log; then every line in it belongs to this test.
+      const bytes = readFileSync(log);
+      const fresh = bytes.subarray(bytes.length < offset ? 0 : offset).toString('utf8');
       await info.attach('runtime-output', { body: fresh, contentType: 'text/plain' });
       expect(packaged.pageErrors, 'uncaught renderer errors during this test').toEqual([]);
       const unexpected = fresh.split('\n').filter(line => /\[ERROR\]|^Error occurred in handler for /.test(line)).filter(line => ![...deletedOwnSessions].some(id =>
@@ -419,6 +446,8 @@ export const test = packagedTest.extend<{ tasks: OwnedRecords; sessions: OwnedRe
           taskNotFoundCounts.set(taskError[1], count);
           if (count <= 2) return false;
         }
+        const owned = ownedApiErrorLines.get(line) ?? 0;
+        if (owned > 0) { ownedApiErrorLines.set(line, owned - 1); return false; }
         return ![...absentPrivateArtifactIds].some(([id, owner]) =>
           line === `[api_server] [ERROR] Handled NOT_FOUND GET /live-artifacts/${id} — Live artifact not found { authUserId: ${owner} }`)
           && ![...stalePrivateProfileIds].some(id =>
@@ -428,7 +457,9 @@ export const test = packagedTest.extend<{ tasks: OwnedRecords; sessions: OwnedRe
           && ![...inconclusiveReviewerCycles].some(([name, reason]) =>
             line === `[api_server] [ERROR] [AgentScheduler] Task "${name}" failed: [infra_config] ${reason}`)
           && ![...deniedColonyChannels].some(channel =>
-            line === `Error occurred in handler for '${channel}': Error: Bot Crossing IPC denied`);
+            line === `Error occurred in handler for '${channel}': Error: Bot Crossing IPC denied`)
+          && ![...colonyOwnershipDenials].some(id =>
+            line.includes(`Handled NOT_FOUND GET /agent-sessions/${id}/ownership — AgentSession not found`));
       });
       expect(errors, 'unexpected app errors in this test window').toEqual([]);
     }

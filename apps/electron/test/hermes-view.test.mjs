@@ -11,7 +11,7 @@ const ARTIFACT = Object.freeze({
   preloadPath: '/fixture/hermes-desktop/electron/preload.cjs',
 });
 
-function fixture(t, { artifactError, allowedOrigins, deferHost = false, deferRenderer = false, hostImport, onHostDispose, permissionResult = false, resolver, updateStore } = {}) {
+function fixture(t, { artifactError, allowedOrigins, deferHost = false, deferRenderer = false, guestApi, hostImport, onHostDispose, permissionResult = false, resolver, updateStore } = {}) {
   const handlers = new Map(), views = [], children = new Set(), hostCalls = [], intents = [], permissionRequests = [], guestOpens = [], guestNavigations = [];
   let mainStorageClears = 0;
   let publishAllowedOrigins;
@@ -34,6 +34,8 @@ function fixture(t, { artifactError, allowedOrigins, deferHost = false, deferRen
         close: () => { contents.destroyed = true; children.delete(this); },
         setWindowOpenHandler: (handler) => { contents.windowOpenHandler = handler; },
         setZoomFactor: (zoom) => { contents.zoom = zoom; },
+        // Evaluates the real main-process script against a fake guest main world.
+        executeJavaScript: async (code) => new Function('window', `return ${code}`)({ hermesDesktop: guestApi ? { api: guestApi } : undefined }),
         loadURL: async (url) => {
           contents.loads.push(url);
           signalRendererLoadStarted();
@@ -432,4 +434,35 @@ test('issue-1542-desktop-c6: reports a missing artifact honestly and never start
   assert.match(result.reason, /artifact is missing.*Rebuild/i);
   assert.equal(f.views.length, 0);
   assert.equal(f.hostCalls.length, 0);
+});
+
+test('HERMES-02: navigate-session forwards only an id the owned Hermes backend lists and refuses unknown or deleted ids before the renderer loads them', async (t) => {
+  // Bug: main forwarded any well-formed id; the pinned renderer then loaded /api/sessions/<id> and 404'd in the hermes:api handler.
+  const requests = [];
+  const owned = 'smoke-owned';
+  const rows = [...Array.from({ length: 100 }, (_, index) => ({ id: `filler-${index}` })), { id: owned, archived: true }];
+  const guestApi = async (request) => {
+    requests.push(request);
+    const url = new URL(request.path, 'http://hermes.invalid');
+    const offset = Number(url.searchParams.get('offset')), limit = Number(url.searchParams.get('limit'));
+    return { sessions: rows.slice(offset, offset + limit), total: rows.length };
+  };
+  const f = fixture(t, { guestApi });
+  const { attachment } = await f.call('hermes:view:attach');
+  for (const sessionId of ['unknown-1', 'deleted-1']) {
+    assert.deepEqual(await f.call('hermes:intent', { attachment, intent: { v: 1, type: 'navigate-session', sessionId } }), { ok: false, reason: 'unknown-session' });
+  }
+  assert.deepEqual(f.intents, [], 'a refused id must never reach the pinned host or renderer');
+  assert.deepEqual(await f.call('hermes:intent', { attachment, intent: { v: 1, type: 'navigate-session', sessionId: owned } }), { ok: true });
+  assert.deepEqual(f.intents, [{ v: 1, type: 'navigate-session', sessionId: owned }]);
+  assert.ok(requests.every((request) => Object.keys(request).length === 1 && /^\/api\/sessions\?limit=100&offset=\d+&archived=include$/.test(request.path)),
+    'ownership readback must use only the paged list route, never /api/sessions/<id> which 404s in the host handler');
+});
+
+test('HERMES-02: navigate-session fails closed when the guest history API is unavailable', async (t) => {
+  // Bug: a missing or throwing readback treated as permission to navigate.
+  const f = fixture(t, { guestApi: async () => { throw new Error('404: {"detail":"x"}'); } });
+  const { attachment } = await f.call('hermes:view:attach');
+  assert.deepEqual(await f.call('hermes:intent', { attachment, intent: { v: 1, type: 'navigate-session', sessionId: 'smoke-owned' } }), { ok: false, reason: 'unknown-session' });
+  assert.deepEqual(f.intents, []);
 });

@@ -128,7 +128,8 @@ const result = spawnSync(process.execPath, [
   cwd: path.join(root, 'apps/web'), stdio: 'inherit',
   env: { ...process.env, RHYTHM_PACKAGED_APP: app, RHYTHM_FEATURE_EXPECTED_REVISION: revision,
     ...(manifestPath ? { RHYTHM_QUALIFICATION_FIXTURE_MANIFEST: manifestPath,
-      RHYTHM_WORKSTREAMS_ENABLED: 'true', RHYTHM_MANAGED_CONTEXT_EXPORTS: '1' } : {}) },
+      RHYTHM_WORKSTREAMS_ENABLED: 'true', RHYTHM_MANAGED_CONTEXT_EXPORTS: '1',
+      RHYTHM_RECIPE_WORKFLOWS_ENABLED: 'true' } : {}) },
 });
 if (result.error) throw result.error;
 let receiptError;

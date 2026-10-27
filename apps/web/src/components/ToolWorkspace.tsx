@@ -1364,6 +1364,18 @@ function CookbookTool() {
   </ToolFrame>;
 }
 
+/**
+ * Runs `task` only when no earlier call sharing `inFlight` is still pending. A second call made
+ * while the first awaits (a double click) is dropped, not queued. Synchronous on purpose: React
+ * state alone would let two click events land before the disabled re-render.
+ */
+export async function runOnce(inFlight: { current: boolean }, task: () => Promise<void>): Promise<boolean> {
+  if (inFlight.current) return false;
+  inFlight.current = true;
+  try { await task(); } finally { inFlight.current = false; }
+  return true;
+}
+
 // Live cookbook — apps/web/src/gateway/cookbook.ts's CookbookRecipe is the canonical
 // GET/POST/PATCH /agent-cookbook row (stepsJson stays a JSON string end-to-end, never
 // re-parsed into local array state, so PATCH round-trips the exact bytes the server persisted).
@@ -1379,6 +1391,9 @@ function LiveCookbookTool() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [trace, setTrace] = useState<Trace>({ method: 'GET', route: '/agent-cookbook', detail: 'Loading cookbook recipes' });
+  // POST /run blocks for the whole agent turn; one dispatch at a time across every recipe.
+  const runInFlight = useRef(false);
+  const [runningId, setRunningId] = useState<string | null>(null);
   const effectiveId = selectedId ?? items[0]?.id ?? null;
   const selected = items.find((item) => item.id === effectiveId) ?? null;
   useEffect(() => { if (selectedId === null && items[0]) setSelectedId(items[0].id); }, [selectedId, items, setSelectedId]);
@@ -1407,7 +1422,8 @@ function LiveCookbookTool() {
     } catch (err) { notify(err instanceof Error ? err.message : 'Recipe save failed'); }
   };
 
-  const run = async (recipe: CookbookRecipe) => {
+  const run = (recipe: CookbookRecipe) => runOnce(runInFlight, async () => {
+    setRunningId(recipe.id);
     try {
       const result = await gateway.domains.cookbook!.run(recipe.id);
       setTrace({ method: 'POST', route: `/agent-cookbook/${recipe.id}/run`, detail: `Recipe dispatched session ${result.sessionId}` });
@@ -1415,7 +1431,8 @@ function LiveCookbookTool() {
       setTrace({ method: 'GET', route: `/agent-sessions/${session.id}`, detail: 'Opened the recipe’s owned session' });
       navigate('/agents');
     } catch (err) { notify(err instanceof Error ? err.message : 'Recipe run failed'); }
-  };
+    finally { setRunningId(null); }
+  });
 
   const remove = async (recipe: CookbookRecipe) => {
     try {
@@ -1437,7 +1454,7 @@ function LiveCookbookTool() {
       error={error ? <section className="tool-state-panel error" data-testid="cookbook-error"><span className="tool-state-code">Error</span><p>{error}</p></section> : undefined}
       toolbar={<><button className="secondary-button compact" type="button" onClick={() => void load()} data-testid="cookbook-refresh"><Icon name="refresh" size={14} />Refresh</button><button className="primary-button" type="button" onClick={() => setEditing('new')} data-testid="cookbook-new"><Icon name="plus" size={14} />New Recipe</button></>}
       emptyState={<EmptyState title="Your cookbook is empty">Create a recipe to turn a proven sequence into a repeatable agent run.</EmptyState>}
-      inspector={(item) => item && selected ? <><header className="detail-header"><div><p>{selected.description}</p></div><div className="row-actions"><button className="primary-button compact" type="button" onClick={() => void run(selected)} data-testid={`cookbook-run-${selected.id}`}><Icon name="resume" size={13} />Run recipe</button><button className="text-danger-button" type="button" onClick={() => setDeleting(selected)} data-testid={`cookbook-delete-${selected.id}`}><Icon name="delete" size={14} />Delete</button></div></header><ol className="recipe-steps">{selectedSteps.map((step) => <li key={step}>{step}</li>)}</ol></> : <p>Select a recipe to inspect its steps.</p>}
+      inspector={(item) => item && selected ? <><header className="detail-header"><div><p>{selected.description}</p></div><div className="row-actions"><button className="primary-button compact" type="button" onClick={() => void run(selected)} disabled={runningId !== null} aria-busy={runningId === selected.id} data-testid={`cookbook-run-${selected.id}`}><Icon name="resume" size={13} />{runningId === selected.id ? 'Running…' : 'Run recipe'}</button><button className="text-danger-button" type="button" onClick={() => setDeleting(selected)} data-testid={`cookbook-delete-${selected.id}`}><Icon name="delete" size={14} />Delete</button></div></header><ol className="recipe-steps">{selectedSteps.map((step) => <li key={step}>{step}</li>)}</ol></> : <p>Select a recipe to inspect its steps.</p>}
     />
     <FocusDialog open={Boolean(editing)} onClose={() => setEditing(null)} title="New Recipe" description="Steps are serialized as the shipping stepsJson array." testId="cookbook-editor"><form className="form-grid" onSubmit={(event) => void save(event)}><label className="field span-2">Title<input name="title" required data-autofocus /></label><label className="field span-2">Description<input name="description" /></label><label className="field span-2">Steps (one per line)<textarea name="steps" required rows={6} /></label><footer className="dialog-actions span-2"><button className="secondary-button" type="button" onClick={() => setEditing(null)}>Cancel</button><button className="primary-button" type="submit" data-testid="cookbook-save">Save</button></footer></form></FocusDialog>
     <ConfirmDialog open={Boolean(deleting)} title="Delete Recipe" description={deleting ? `Delete “${deleting.title}”? This cannot be undone.` : ''} confirmLabel="Delete" onClose={() => setDeleting(null)} onConfirm={() => { if (deleting) void remove(deleting); }} testId="cookbook-delete-dialog" />

@@ -60,6 +60,7 @@ function makeDb() {
 describe('#740 — POST /agent-cookbook/:id/run (authenticated)', () => {
   let baseUrl: string;
   let authHeader: Record<string, string>;
+  let userId: number;
   let closeServer: () => Promise<void>;
 
   beforeEach(async () => {
@@ -75,6 +76,7 @@ describe('#740 — POST /agent-cookbook/:id/run (authenticated)', () => {
     const usersRepo = new UsersRepository();
     const sessionsRepo = new SessionsRepository();
     const user = usersRepo.create({ name: 'Chef', email: 'chef@example.com' });
+    userId = user.id;
     const session = await sessionsRepo.createAsync(user.id);
     authHeader = { Authorization: `Bearer ${session.token}` };
 
@@ -120,6 +122,22 @@ describe('#740 — POST /agent-cookbook/:id/run (authenticated)', () => {
     // Prompt should contain the description and/or step text
     expect(callArgs.prompt.toLowerCase()).toContain('weekly summary');
     expect(callArgs.prompt).toContain('List open tasks');
+  });
+
+  it('a signed-in desktop Run owns its session as the caller, like interactive session creation', async () => {
+    const createRes = await fetch(`${baseUrl}/agent-cookbook`, {
+      method: 'POST',
+      headers: { ...authHeader, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Owned run', steps: ['Do the owned thing'] }),
+    });
+    const recipe = (await createRes.json()) as { id: string; ownerUserId: number | null };
+    expect(recipe.ownerUserId).toBe(userId);
+
+    const runRes = await fetch(`${baseUrl}/agent-cookbook/${recipe.id}/run`, { method: 'POST', headers: authHeader });
+    expect(runRes.status).toBe(202);
+    // Regression caught: only a paired mobile caller's id was forwarded, so a desktop Run's
+    // session was recorded with owner NULL (org-global) instead of the signed-in user.
+    expect((mockAgentRun.mock.calls[0][0] as Record<string, unknown>).ownerUserId).toBe(userId);
   });
 
   it('returns 404 for unknown recipe id', async () => {

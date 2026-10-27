@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { mkdtemp } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { test, expect, API, ENGINE, responseFor, assertResponse, expectedRevision, type Row } from './feature-test';
-import { test as gap } from '@playwright/test';
+import { test, expect, API, ENGINE, OwnedRecords, responseFor, assertResponse, expectedRevision, type Row } from './feature-test';
+import { test as gap, type WebSocket as PlaywrightSocket } from '@playwright/test';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
+import { ScriptedSessionTransport } from './helpers/session-transport-provider';
 
 type TranscriptMessage = { id: number; rawText: string };
 type TranscriptPageInfo = { nextCursor: string | null; hasMore: boolean };
@@ -16,6 +18,7 @@ type WritableDb = {
 
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
 const pagingTitle = '[P0] conversation: private owned older history keeps API and renderer page boundaries canonical @tier:no-model';
+const reconnectTitle = '[P0] conversation: reconnect preserves one canonical transcript @tier:no-model';
 const requireApi = createRequire(new URL('../../../api_server/package.json', import.meta.url));
 
 function modelOptIn() {
@@ -62,9 +65,182 @@ test('[P0] conversation: real answer, canonical transcript and reload agree with
   expect(order.indexOf(prompt)).toBeLessThan(order.lastIndexOf('91'));
 });
 
-gap('[P0] conversation: UNVERIFIED reconnect preserves one canonical transcript @tier:no-model', () => {
-  // Would catch lost deltas or duplicate/reordered rows after a controlled stream disconnect and reconciliation.
-  throw new Error('UNVERIFIED: arithmetic/reload does not exercise controlled stream disconnect/reconnect with API, engine, and UI order assertions');
+type TransportProbe = { sockets: WebSocket[]; blocked: boolean; refused: number };
+type ProbeWindow = Window & { __rhythmTransportProbe?: TransportProbe };
+type ObservedSocket = { socket: PlaywrightSocket; sent: string[]; received: string[]; closed: boolean };
+
+if (!manifestPath) {
+  gap(reconnectTitle, () => {
+    throw new Error('UNVERIFIED: the controlled reconnect registers a loopback scripted provider and therefore requires an explicit disposable qualification fixture manifest');
+  });
+} else test(reconnectTitle, async ({ page }) => {
+  // Regression caught: after a controlled /ws/agents disconnect mid-turn, the renderer loses the deltas
+  // emitted during the outage, keeps a stale partial bubble, duplicates/reorders the prompt or reply on
+  // reconciliation, re-dispatches a prompt, never clears "Session service unavailable", or stops
+  // streaming because the reconnected socket is not resubscribed.
+  test.setTimeout(240_000);
+  const { manifest } = readQualificationFixture(manifestPath, expectedRevision);
+  expect(manifest.syntheticActor, 'the scripted transport may only be registered for the disposable synthetic actor').toBeDefined();
+  const sessions = new OwnedRecords(page, 'sessions', 'transport-reconnect');
+  const observed: ObservedSocket[] = [];
+  const onSocket = (socket: PlaywrightSocket) => {
+    const url = new URL(socket.url());
+    if (url.host !== new URL(API).host || url.pathname !== '/ws/agents') return;
+    const entry: ObservedSocket = { socket, sent: [], received: [], closed: false };
+    socket.on('framesent', frame => entry.sent.push(String(frame.payload)));
+    socket.on('framereceived', frame => entry.received.push(String(frame.payload)));
+    socket.on('close', () => { entry.closed = true; });
+    observed.push(entry);
+  };
+  let probe: { dispose(): Promise<void> } | undefined;
+  let transport: ScriptedSessionTransport | undefined;
+  try {
+    page.on('websocket', onSocket);
+    // ponytail: an inert constructor wrapper, disposed after this test, is the only test hook. It records the
+    // app's real /ws/agents sockets so the test can close them, and while `blocked` sends reconnect attempts to a
+    // refused loopback port: a controlled network outage. Backoff, queueing and resubscription stay product code.
+    probe = await page.addInitScript(() => {
+      const Native = window.WebSocket;
+      const state: TransportProbe = { sockets: [], blocked: false, refused: 0 };
+      (window as ProbeWindow).__rhythmTransportProbe = state;
+      window.WebSocket = new Proxy(Native, {
+        construct(target, args: ConstructorParameters<typeof WebSocket>) {
+          const agents = new URL(String(args[0]), location.href).pathname === '/ws/agents';
+          if (agents && state.blocked) {
+            state.refused += 1;
+            return Reflect.construct(target, ['ws://127.0.0.1:9/']) as WebSocket;
+          }
+          const socket = Reflect.construct(target, args) as WebSocket;
+          if (agents) state.sockets.push(socket);
+          return socket;
+        },
+      });
+    });
+    await sessions.open();
+    expect(await page.evaluate(() => (window as ProbeWindow).__rhythmTransportProbe?.sockets.length ?? 0), 'the probe must wrap the app session socket').toBeGreaterThan(0);
+
+    transport = new ScriptedSessionTransport(sessions.api!);
+    await transport.start(sessions.prefix);
+    sessions.directory = await mkdtemp('/private/tmp/rhythm-transport-reconnect-');
+    const created = await sessions.api!.fetch('/agent-sessions', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ profileId: transport.profileId, cwd: sessions.directory, name: `${sessions.prefix} reconnect`, modelMode: 'fixed', permissionMode: 'default' }),
+    });
+    expect(created.status, 'the scripted session must start').toBe(201);
+    const session = await created.json() as Row;
+    sessions.remember(session);
+    // Pin the scripted model on the session so the real composer's own frames route there.
+    const pinned = await sessions.api!.fetch(`/agent-sessions/${encodeURIComponent(session.id)}`, {
+      method: 'PATCH', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ modelMode: 'fixed', providerId: transport.providerId, modelId: transport.modelId }),
+    });
+    expect(pinned.status, 'the scripted model must pin onto the session').toBe(200);
+    const row = await sessions.read(session.id);
+    expect(row).toMatchObject({ id: session.id, providerId: transport.providerId, modelId: transport.modelId, modelMode: 'fixed' });
+
+    await page.reload();
+    await page.getByTestId(`session-${session.id}`).click();
+    await expect(page.getByTestId('composer-input')).toBeEnabled();
+    const transcript = page.getByTestId('transcript');
+    const status = page.getByTestId('connection-status');
+    const started = (turn: { started: Promise<void> }, label: string) => Promise.race([turn.started, new Promise<never>((_, reject) => setTimeout(() => reject(new Error(
+      `${label} never reached the loopback receiver (${transport!.diagnostics()})`)), 45_000))]);
+    const sentInput = (entry: ObservedSocket, prompt: string) => entry.sent.some(frame => frame.includes('"session.input"') && frame.includes(prompt));
+
+    // Turn one streams its first chunk live over the original socket, then is held open.
+    const prompt1 = `${sessions.prefix} TRANSPORT-1`;
+    const turn1 = transport.turn(prompt1, `R1 ${transport.nonce} alpha`, ' omega');
+    await page.getByTestId('composer-input').fill(prompt1);
+    await page.getByTestId('composer-send').click();
+    await started(turn1, 'turn one');
+    await expect(transcript).toContainText(`R1 ${transport.nonce} alpha`, { timeout: 30_000 });
+    const original = observed.find(entry => sentInput(entry, prompt1));
+    expect(original, 'the composer must send turn one through the app session socket').toBeDefined();
+    await expect.poll(() => original!.received.some(frame => frame.includes(`R1 ${transport!.nonce} alpha`)), { message: 'the partial reply must arrive on the live socket' }).toBe(true);
+
+    // Controlled disconnect: close every live session socket and refuse reconnects until released.
+    const outageStart = observed.length;
+    const closed = await page.evaluate(() => {
+      const state = (window as ProbeWindow).__rhythmTransportProbe!;
+      state.blocked = true;
+      let count = 0;
+      for (const socket of state.sockets) if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) { socket.close(4000, 'smoke controlled disconnect'); count += 1; }
+      return count;
+    });
+    expect(closed).toBeGreaterThan(0);
+    await expect.poll(() => original!.closed, { message: 'the original session socket must close' }).toBe(true);
+    await expect.poll(() => page.evaluate(() => (window as ProbeWindow).__rhythmTransportProbe!.refused), { timeout: 15_000, message: 'the real client must retry into the outage' }).toBeGreaterThan(0);
+    await expect(status).toContainText('Session service unavailable', { timeout: 15_000 });
+
+    // Finish turn one while no stream exists: its remaining deltas and idle status are never delivered live.
+    turn1.release();
+    const detail = () => sessions.api!.json<{ messages: Array<{ role: string; rawText: string }> }>(`/agent-sessions/${session.id}`);
+    await expect.poll(async () => (await detail()).messages.filter(message => message.rawText.trim() === turn1.reply).length,
+      { timeout: 30_000, message: 'the API must persist turn one while the renderer is disconnected' }).toBe(1);
+    expect(await page.evaluate(() => (window as ProbeWindow).__rhythmTransportProbe!.sockets.filter(socket => socket.readyState === WebSocket.OPEN).length), 'turn one completed during the outage').toBe(0);
+
+    // Reconnect: the product's own backoff opens a new socket and resubscribes the selected session.
+    await page.evaluate(() => { (window as ProbeWindow).__rhythmTransportProbe!.blocked = false; });
+    const resubscribed = () => observed.slice(outageStart).find(entry => !entry.closed
+      && entry.sent.some(frame => frame.includes('"session.subscribe"') && frame.includes(`"${session.id}"`)));
+    await expect.poll(() => Boolean(resubscribed()), { timeout: 45_000, message: 'the reconnected socket must resubscribe this session' }).toBe(true);
+    const reconnected = resubscribed()!;
+    await expect(status).not.toContainText('unavailable', { timeout: 20_000 });
+    await expect(transcript.getByText(prompt1, { exact: true })).toHaveCount(1);
+    await expect(transcript.getByText(turn1.reply, { exact: true })).toHaveCount(1, { timeout: 20_000 });
+    await expect(transcript.getByText(`R1 ${transport.nonce} alpha`, { exact: true }), 'no stale partial bubble survives reconciliation').toHaveCount(0);
+    await expect(page.getByTestId('composer-send')).toBeVisible();
+
+    // Turn two travels and streams on the reconnected socket.
+    const prompt2 = `${sessions.prefix} TRANSPORT-2`;
+    const turn2 = transport.turn(prompt2, `R2 ${transport.nonce} alpha`, ' omega');
+    await page.getByTestId('composer-input').fill(prompt2);
+    await page.getByTestId('composer-send').click();
+    await started(turn2, 'turn two');
+    expect(sentInput(reconnected, prompt2), 'turn two must be sent on the reconnected socket').toBe(true);
+    await expect.poll(() => reconnected.received.some(frame => frame.includes(`R2 ${transport!.nonce} alpha`)),
+      { timeout: 30_000, message: 'the reconnected socket must stream live deltas' }).toBe(true);
+    await expect(transcript).toContainText(`R2 ${transport.nonce} alpha`);
+    turn2.release();
+    await expect(transcript.getByText(turn2.reply, { exact: true })).toHaveCount(1, { timeout: 30_000 });
+    expect(transport.turnLog, 'each prompt reached the provider exactly once').toHaveLength(2);
+    expect(transport.unexpected, 'reconnect must never re-dispatch a prompt').toEqual([]);
+
+    // API, engine and UI agree on one copy of each message in one order.
+    const canonical = [prompt1, turn1.reply, prompt2, turn2.reply];
+    await expect.poll(async () => (await detail()).messages.map(message => message.rawText.trim()).filter(text => canonical.includes(text)),
+      { timeout: 30_000, message: 'API transcript order' }).toEqual(canonical);
+    const roles = (await detail()).messages.filter(message => canonical.includes(message.rawText.trim())).map(message => message.role);
+    expect(roles).toEqual(['input', 'output', 'input', 'output']);
+    await expect.poll(async () => (await engineMessages(row, sessions.directory!)).flatMap(message => message.parts
+      .filter(part => part.type === 'text').map(part => (part.text ?? '').trim()).filter(text => canonical.includes(text))),
+    { timeout: 30_000, message: 'engine transcript order' }).toEqual(canonical);
+    const assertUi = async () => {
+      for (const text of canonical) await expect(transcript.getByText(text, { exact: true })).toHaveCount(1, { timeout: 20_000 });
+      const rendered = await transcript.innerText();
+      const positions = canonical.map(text => rendered.indexOf(text));
+      expect(positions, 'UI transcript order').toEqual([...positions].sort((left, right) => left - right));
+    };
+    await assertUi();
+    await page.reload();
+    await page.getByTestId(`session-${session.id}`).click();
+    await assertUi();
+  } finally {
+    const cleanupErrors: unknown[] = [];
+    page.off('websocket', onSocket);
+    // Restore a document with the native WebSocket before any other test uses this page.
+    if (probe) {
+      try { await probe.dispose(); await page.goto('rhythm://app/index.html#/tasks'); await page.reload(); } catch (error) { cleanupErrors.push(error); }
+      try {
+        expect(await page.evaluate(() => (window as ProbeWindow).__rhythmTransportProbe === undefined), 'the probe must be gone').toBe(true);
+      } catch (error) { cleanupErrors.push(error); }
+    }
+    try { await sessions.cleanup(); } catch (error) { cleanupErrors.push(error); }
+    if (transport) {
+      try { await transport.cleanup(); } catch (error) { cleanupErrors.push(error); }
+    }
+    if (cleanupErrors.length) throw new AggregateError(cleanupErrors, 'owned reconnect qualification cleanup failed');
+  }
 });
 
 if (!manifestPath) {

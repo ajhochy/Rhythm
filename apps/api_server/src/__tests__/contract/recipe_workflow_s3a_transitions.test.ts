@@ -326,6 +326,23 @@ describe('#1485 S3a-1 — run-level budgets', () => {
     const dto = runner.getDto(started.runId)!;
     expect(dto.status).toBe('budget_exhausted');
   });
+
+  it('recipe_workflow_s3a:12b — budget exhaustion closes every still-open stage occurrence', async () => {
+    const { cookbookRepo, runner } = await setup('sqlite', 'true');
+    const recipe = await cookbookRepo.createAsync({
+      title: 'Wf', schemaVersion: 1,
+      definitionJson: JSON.stringify(makeLinearDefinition({ budgets: { maxStageExecutions: 1 } })),
+    });
+    const started = await runner.start({ recipeId: recipe.id, ownerUserId: null, input: {} });
+    if (!started.ok) throw new Error('setup failed');
+    await runner.tick(started.runId, vi.fn(async () => outcome({ outcome: 'pass' })));
+    const dto = runner.getDto(started.runId)!;
+    expect(dto.status).toBe('budget_exhausted');
+    // Regression caught: the gate occurrence created by start's completion stayed 'pending' on a
+    // terminal run, so the run looked live to anything reading its stages.
+    expect(Object.fromEntries(dto.stages.map(({ stageId, status }) => [stageId, status])))
+      .toEqual({ start: 'succeeded', gate1: 'cancelled' });
+  });
 });
 
 describe('#1485 S3a-1 — one-level fan-out', () => {

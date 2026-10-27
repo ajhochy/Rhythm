@@ -43,6 +43,7 @@ import { getCuratorRefineStatus } from '../services/skill_refiner';
 import { getSyncStatus } from '../services/sync_orchestrator_service';
 import { PAGE_BUDGET_BYTES } from '../services/mobile_transcript_bounds';
 import { AgentSessionMemoryProvenanceRepository } from '../repositories/agent_session_memory_provenance_repository';
+import { AgentMemoryTurnReceiptsRepository } from '../repositories/agent_memory_turn_receipts_repository';
 import { getModelProvenance } from '../services/model_provenance_service';
 import {
   McpAppCapabilityBroker,
@@ -622,7 +623,10 @@ export class AgentSessionsController {
       const scheduledTaskIdParam = req.query.scheduledTaskId;
       const includeArchived = req.query.includeArchived === 'true';
       const archivedOnly = req.query.archivedOnly === 'true';
-      const archiveOpts = { includeArchived, archivedOnly };
+      // Scope the legacy catalog exactly like the paged history above: an authenticated caller
+      // sees only their own and ownerless rows; a bearer-less AGENT_LOCAL operator keeps the full view.
+      const ownerUserId = req.auth?.user.id;
+      const archiveOpts = { includeArchived, archivedOnly, ownerUserId };
       let sessions: ReturnType<typeof repo.listAll>;
       if (typeof scheduledTaskIdParam === 'string' && scheduledTaskIdParam === '') {
         // An empty scheduledTaskId is a caller bug (e.g. a stale/malformed
@@ -634,7 +638,7 @@ export class AgentSessionsController {
         // #904 — activity log for a single scheduled task, most recent runs
         // first. Distinct from the project/all branches below: scheduled
         // runs are is_system=1 and intentionally excluded from those lists.
-        sessions = repo.listByScheduledTaskId(scheduledTaskIdParam, 20);
+        sessions = repo.listByScheduledTaskId(scheduledTaskIdParam, 20, ownerUserId);
       } else if (typeof projectIdParam === 'string') {
         // Literal "null" → unassigned bucket; any other string → filter by id.
         sessions = projectIdParam === 'null'
@@ -651,7 +655,7 @@ export class AgentSessionsController {
             : 'chats';
         sessions = repo.listAll(100, { ...archiveOpts, scope });
       }
-      const resumable = archivedOnly ? [] : repo.listResumable();
+      const resumable = archivedOnly ? [] : repo.listResumable(ownerUserId);
       res.json({ sessions, resumable });
     } catch (err) {
       next(err);
@@ -1790,7 +1794,33 @@ export class AgentSessionsController {
         if (!ok) throw new AppError(502, 'WORKTREE_REMOVE_FAILED', 'engine failed to remove worktree');
       }
 
+      // The engine delete above is recursive, so the local rows of that tree must go too:
+      // parent_session_id is ON DELETE SET NULL, and a surviving child would resurface as an
+      // orphan root with no engine session. Owner-checked: only rows owned exactly like the
+      // deleted session are removed; another owner's row is never deleted on this request.
+      const descendants = repo.listDescendantsDeepestFirst(session.id)
+        .filter((child) => child.ownerUserId === session.ownerUserId);
+      if (removeWorktreeFlag) {
+        for (const child of descendants) {
+          if (!child.worktreePath) continue;
+          const ok = await opencodeClient.removeWorktree(resolveWorktreeEngineDirectory(child)!, child.worktreePath);
+          if (!ok) throw new AppError(502, 'WORKTREE_REMOVE_FAILED', 'engine failed to remove a child worktree');
+        }
+      }
+      // Memory receipts/provenance have no FK to agent_sessions; remove them with each row.
+      const forgetMemory = (id: string) => {
+        new AgentSessionMemoryProvenanceRepository().deleteBySession(id);
+        new AgentMemoryTurnReceiptsRepository().deleteBySession(id);
+      };
+      for (const child of descendants) {
+        streamBridge.stopStream(child.id);
+        opencodeSessionMap.delete(child.id);
+        forgetMemory(child.id);
+        if (repo.deleteById(child.id) > 0) broadcastSessionRemoved(child.id);
+      }
+
       opencodeSessionMap.delete(session.id);
+      forgetMemory(session.id);
       const changes = repo.deleteById(session.id);
       if (changes === 0) throw AppError.notFound('AgentSession');
 

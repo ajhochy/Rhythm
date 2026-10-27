@@ -66,6 +66,12 @@ export function readQualificationFixture(manifestPath, expectedRevision) {
     if (createHash('sha256').update(readFileSync(ref.manifestPath)).digest('hex') !== ref.manifestSha256)
       throw new Error('Qualification Hermes runtime manifest changed');
   }
+  if (m.syntheticActor.hermesIntentSessions !== undefined) {
+    const ids = m.syntheticActor.hermesIntentSessions, nonce = String(ids?.ownedSessionId ?? '').replace(/^smoke-/, '');
+    if (!ids || Object.keys(ids).length !== 3 || !/^[0-9a-f-]{36}$/.test(nonce) || ids.ownedSessionId !== `smoke-${nonce}`
+      || ids.staleSessionId !== `smoke-stale-${nonce}` || ids.foreignSessionId !== `smoke-foreign-${nonce}`)
+      throw new Error('Qualification Hermes intent sessions invalid');
+  }
   assertQualificationModelLoan(m);
   return { manifest: m, userDataPath };
 }
@@ -110,7 +116,7 @@ export function createQualificationFixture(sourceRevision, {
     syntheticActor: { tokenPath, expiresAt: new Date(Date.now() + 23 * 3_600_000).toISOString(), approvalSigner } };
   if (hermesRuntimeRoot) {
     const runtime = snapshotQualificationHermesRuntime(hermesRuntimeRoot);
-    seedQualificationHermesHistory(fixtureRoot, runtime);
+    manifest.syntheticActor.hermesIntentSessions = seedQualificationHermesHistory(fixtureRoot, runtime);
     const manifestPath = join(fixtureRoot, 'hermes-runtime.json');
     const bytes = JSON.stringify(runtime, null, 2) + '\n';
     writeFileSync(manifestPath, bytes, { mode: 0o600, flag: 'wx' });
@@ -118,7 +124,7 @@ export function createQualificationFixture(sourceRevision, {
   }
   if (hermesBackendArtifactRoot) {
     const bundledBackend = resolveHermesBackendArtifact(hermesBackendArtifactRoot);
-    seedQualificationHermesHistory(fixtureRoot, bundledBackend, { bundled: true });
+    manifest.syntheticActor.hermesIntentSessions = seedQualificationHermesHistory(fixtureRoot, bundledBackend, { bundled: true });
   }
   const manifestPath = join(fixtureRoot, 'manifest.json');
   const colonyRoot = join(fixtureRoot, 'electron-user-data', 'colony');

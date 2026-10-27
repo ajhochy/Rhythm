@@ -23,6 +23,29 @@ function publicFailure(message) {
   return 'Hermes Desktop could not open. Rebuild the pinned Hermes Desktop artifact and retry.';
 }
 
+// ponytail: linear page scan capped at 5,000 sessions; switch to an id lookup once the pinned host can answer one without a 404 handler error.
+const SESSION_PAGE = 100;
+const SESSION_PAGES = 50;
+/** True only when the owned backend behind this exact Desktop document lists the id
+ * (archived included; deleted, other-profile and invented ids are absent). Uses the
+ * paged list route because GET /api/sessions/<id> rejects inside the host handler.
+ * @param {Electron.WebContents} contents @param {string} sessionId */
+function listsHermesSession(contents, sessionId) {
+  if (contents.isDestroyed?.()) return Promise.resolve(false);
+  return Promise.resolve(contents.executeJavaScript(`(async (id) => {
+    const api = window.hermesDesktop && window.hermesDesktop.api;
+    if (typeof api !== 'function') return false;
+    for (let page = 0; page < ${SESSION_PAGES}; page += 1) {
+      const body = await api({ path: '/api/sessions?limit=${SESSION_PAGE}&offset=' + page * ${SESSION_PAGE} + '&archived=include' });
+      const rows = body && Array.isArray(body.sessions) ? body.sessions : null;
+      if (!rows) return false;
+      if (rows.some((row) => row && row.id === id)) return true;
+      if (rows.length < ${SESSION_PAGE}) return false;
+    }
+    return false;
+  })(${JSON.stringify(sessionId)})`)).then((found) => found === true, () => false);
+}
+
 /** @param {{ipcMain: Electron.IpcMain, getWindow: () => Electron.BrowserWindow | undefined,
  * electron?: Pick<typeof import('electron'), 'WebContentsView'>,
  * getBackendCredentialOptions?: () => any, enabled?: () => boolean, getArtifactRoot?: () => string | undefined,
@@ -436,6 +459,9 @@ export function registerHermesView(options) {
     const intent = parseHermesIntent(value.intent);
     if (!intent) return { ok: false, reason: 'invalid-intent' };
     const record = active;
+    if (intent.type === 'navigate-session' && !await listsHermesSession(record.view.webContents, intent.sessionId)) {
+      return active === record && ownsAttachment(event, value) ? { ok: false, reason: 'unknown-session' } : { ok: false, reason: 'unavailable' };
+    }
     const result = await record.host.handleIntent(intent).catch(() => ({ ok: false, reason: 'Hermes Desktop could not open that draft.' }));
     return active === record && ownsAttachment(event, value) ? result : { ok: false, reason: 'unavailable' };
   });

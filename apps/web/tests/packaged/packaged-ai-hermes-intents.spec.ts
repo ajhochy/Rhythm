@@ -87,40 +87,28 @@ test('[AI Hermes][HERMES-02] navigate-session opens only the exact owned fixture
   }
 
   const fixtureIds = fixture.syntheticActor.hermesIntentSessions;
-  const ownedId = fixtureIds?.ownedSessionId ?? owned.id;
-  const foreignId = fixtureIds?.foreignSessionId ?? `foreign-${randomUUID().replaceAll('-', '')}`;
-  const staleId = fixtureIds?.staleSessionId ?? `stale-${randomUUID().replaceAll('-', '')}`;
+  if (!fixtureIds?.ownedSessionId || !fixtureIds.foreignSessionId || !fixtureIds.staleSessionId) {
+    throw new Error('UNVERIFIED: fixture manifest has no Hermes intent session provenance — requires a Hermes-seeded qualification fixture (qualification_hermes_history) that publishes syntheticActor.hermesIntentSessions');
+  }
+  // Bug (fixed in hermes-view.mjs): main forwarded any well-formed id; the pinned renderer then
+  // loaded /api/sessions/<id>, 404'd inside the hermes:api handler, and the audit logged app errors.
+  // Foreign = a real session in a sibling Hermes owner home; stale = a real owned session that was deleted.
+  expect(fixtureIds.ownedSessionId, 'fixture owned id must be the rendered seeded row').toBe(owned.id);
+  const foreignId = fixtureIds.foreignSessionId;
+  const staleId = fixtureIds.staleSessionId;
   const unknownId = `unknown-${randomUUID().replaceAll('-', '')}`;
-  const problems: string[] = [];
-  if (ownedId !== owned.id || before.some(row => row.id === unknownId)) {
-    problems.push('fixture does not bind the owned/unknown IDs to the rendered history');
+  expect(before.map(row => row.id), 'foreign and stale ids must be absent from the owned history').not.toContain(foreignId);
+  expect(before.map(row => row.id)).not.toContain(staleId);
+
+  expect(await sendIntent(page, { v: 1, type: 'navigate-session', sessionId: owned.id })).toEqual({ ok: true });
+  expect(await seededTranscriptIsVisible(desktop), 'the exact owned session must render its seeded transcript').toBe(true);
+
+  for (const [label, sessionId] of [['foreign', foreignId], ['stale', staleId], ['unknown', unknownId]] as const) {
+    expect(await sendIntent(page, { v: 1, type: 'navigate-session', sessionId }), `${label} session id must be refused in main before it reaches Hermes`)
+      .toEqual({ ok: false, reason: 'unknown-session' });
   }
 
-  const ownedResult = await sendIntent(page, { v: 1, type: 'navigate-session', sessionId: ownedId });
-  const openedOwnedTranscript = ownedResult.ok === true && await seededTranscriptIsVisible(desktop);
-  if (ownedResult.ok !== true || !openedOwnedTranscript) {
-    problems.push(`owned session did not render its seeded transcript (result=${ownedResult.ok === true ? 'ok' : ownedResult.reason ?? 'rejected'})`);
-  }
-
-  const foreignResult = await sendIntent(page, { v: 1, type: 'navigate-session', sessionId: foreignId });
-  const staleResult = await sendIntent(page, { v: 1, type: 'navigate-session', sessionId: staleId });
-  const unknownResult = await sendIntent(page, { v: 1, type: 'navigate-session', sessionId: unknownId });
-  if (foreignResult.ok !== false) problems.push('foreign-looking session ID was not refused');
-  if (staleResult.ok !== false) problems.push('stale session ID was not refused');
-  if (unknownResult.ok !== false) problems.push('unknown session ID was not refused');
-
-  const after = await readHistory(desktop);
-  const searchRemainsVisible = await desktop.getByRole('textbox', { name: 'Search sessions', exact: true }).isVisible().catch(() => false);
-  const transcriptRemainsVisible = await seededTranscriptIsVisible(desktop);
-  if (historyDigest(after) !== historyDigest(before)) problems.push('navigate-session changed the fixture history readback');
-  if (!searchRemainsVisible || !transcriptRemainsVisible) problems.push('Hermes did not remain usable after refused IDs');
-  // The current fixture intentionally seeds only one actor's session. Do not relabel
-  // synthetic unknown IDs as a cross-owner proof: require explicit provenance instead.
-  if (!fixtureIds?.foreignSessionId || !fixtureIds?.staleSessionId) {
-    problems.push('fixture has no owner-scoped foreign session or tombstoned stale session');
-  }
-
-  if (problems.length) {
-    throw new Error(`UNVERIFIED: ${problems.join('; ')} — requires a pinned Hermes Desktop artifact with owner-checked navigate-session routing plus a synthetic fixture manifest that supplies owned, foreign, and stale session IDs`);
-  }
+  expect(historyDigest(await readHistory(desktop)), 'navigate-session must not change the fixture history readback').toBe(historyDigest(before));
+  await expect(desktop.getByRole('textbox', { name: 'Search sessions', exact: true }), 'Hermes must remain usable after refused ids').toBeVisible();
+  expect(await seededTranscriptIsVisible(desktop), 'a refused id must leave the owned transcript selected').toBe(true);
 });

@@ -87,9 +87,8 @@ test('[AI Bot Crossing] packaged import previews, confirms, survives a fresh wor
     await openColonySettings(page);
     const status = await page.evaluate(async () => (window as any).rhythmShell?.colonyView?.getStatus());
     expect(status).toMatchObject({ available: true, enabled: true });
-    if (manifest.syntheticActor?.colonyImportDialog !== true) {
-      throw new Error('UNVERIFIED: packaged Colony import cannot select a disposable state file — requires a qualification-fixture-gated native dialog control and durable state readback');
-    }
+    // colony-qualification-dialog.mjs answers the open dialog from fixture.control only because this launch carries
+    // the qualification manifest; an ordinary launch keeps the native dialog and never reads the control.
 
     const stores = [fixture.valid, fixture.malformed, fixture.harnessStore, ...(existsSync(manifest.dbPath) ? [manifest.dbPath] : [])];
     const before = await sourceHashes(stores);

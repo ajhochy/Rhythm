@@ -10,6 +10,7 @@ import { Timestamp } from '../../components/Timestamp';
 import type { ResearchGateway } from '../../gateway/research';
 import { ARTIFACT_ID, ANCHOR } from '../../research/magazineArtifact';
 import { useResearchMagazine } from './ResearchMagazineTools';
+import { artifactBridgeIdentity } from './liveArtifactBridgeIdentity';
 import './liveArtifacts.css';
 
 type TabStatus = 'loading' | 'ready' | 'unavailable' | 'deleted' | 'conflict' | 'error';
@@ -224,13 +225,18 @@ function LiveArtifactSurface({
   const [visibility, setVisibility] = useState<LiveArtifactVisibility | null>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const frameGenerationRef = useRef(0);
+  // The bridge reads the latest detail through a ref and is keyed on bridgeIdentity (artifact, bundle,
+  // capabilities), so a state-revision-only detail update keeps the mounted document's port alive.
+  const detailRef = useRef(tab.detail);
+  detailRef.current = tab.detail;
+  const bridgeIdentity = artifactBridgeIdentity(tab.detail);
 
   // Host side of the artifact bridge (post-m1-p8-c4g). Bound to exactly this tab's id and current
   // declaredCapabilities — a stale/removed tab's listener is torn down by the cleanup below, so a
   // response can never be delivered against a since-closed or switched artifact.
   useEffect(() => {
     const generation = ++frameGenerationRef.current;
-    const detail = tab.detail;
+    const detail = detailRef.current;
     const sourceWindow = iframeRef.current?.contentWindow;
     let activePort: MessagePort | null = null;
     let handshakeAccepted = false;
@@ -267,6 +273,11 @@ function LiveArtifactSurface({
         };
         if (data.method === 'state.get') {
           if (data.params != null) { respond({ error: 'invalid_request' }); return; }
+          // A newer revision loaded by the host (e.g. a tab refresh) supersedes this mount's copy.
+          const latest = detailRef.current;
+          if (latest && artifactBridgeIdentity(latest) === artifactBridgeIdentity(detail) && (!currentState || latest.currentStateRevision > currentState.stateRevision)) {
+            currentState = { state: latest.state, stateRevision: latest.currentStateRevision };
+          }
           respond({ result: currentState });
           return;
         }
@@ -307,7 +318,7 @@ function LiveArtifactSurface({
       activePort = null;
       if (frameGenerationRef.current === generation) frameGenerationRef.current += 1;
     };
-  }, [tab.id, tab.status, tab.detail, liveArtifacts, onStateRevisionChange]);
+  }, [tab.id, tab.status, tab.frameUrl, tab.html, bridgeIdentity, liveArtifacts, onStateRevisionChange]);
 
   if (tab.status === 'loading') {
     return (

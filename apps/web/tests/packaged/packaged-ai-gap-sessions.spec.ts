@@ -19,6 +19,7 @@ import {
   type Row,
 } from './feature-test';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
+import { ScriptedSessionTransport } from './helpers/session-transport-provider';
 
 type Project = { id: string; name: string; cwd: string; archivedAt: string | null };
 type SessionRow = Row & {
@@ -34,12 +35,6 @@ type EngineMessage = {
   info: { role: string };
   parts: Array<{ type: string; text?: string }>;
 };
-type QueueProviderStatus = {
-  activeRequests: number;
-  queueOrder: string[];
-  requestLog: Array<{ user: string }>;
-};
-
 function requireDisposableFixture() {
   const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
   expect(manifestPath, 'UNVERIFIED: packaged gap coverage requires a disposable qualification fixture manifest').toBeTruthy();
@@ -69,12 +64,6 @@ async function removeOwnedWorktree(api: ObservedApi, records: OwnedRecords, id: 
   if (!current?.worktreePath) return;
   const removed = await api.fetch(`/agent-sessions/${encodeURIComponent(id)}/worktree/remove`, { method: 'POST' });
   expect(removed.status, 'owned worktree cleanup must remove the exact nonce-owned worktree').toBe(200);
-}
-
-async function providerStatus(endpoint: string): Promise<QueueProviderStatus> {
-  const response = await fetch(endpoint, { signal: AbortSignal.timeout(10_000) });
-  expect(response.status, 'the deterministic queue receiver must remain reachable').toBe(200);
-  return await response.json() as QueueProviderStatus;
 }
 
 async function engineMessages(session: SessionRow): Promise<EngineMessage[]> {
@@ -230,49 +219,24 @@ test('[P0] package worktree controls preserve project binding and change only th
 });
 
 test('[P0] package busy prompts retain their real WebSocket and engine transcript order @tier:no-model', async ({ page }) => {
-  // Regression caught: a held first turn lets later prompt frames overwrite or reorder the engine queue.
-  test.setTimeout(120_000);
+  // Regression caught: a held first turn lets later prompt frames overwrite or reorder the engine queue
+  // (the #1424 sandbox once delivered QUEUE-1, QUEUE-3 and lost QUEUE-2), or dispatches them concurrently.
+  test.setTimeout(150_000);
   requireDisposableFixture();
-  const queueStatusUrl = process.env.RHYTHM_1424_PROVIDER_STATUS_URL;
-  expect(queueStatusUrl, 'UNVERIFIED: this packaged no-model tier requires the loopback #1424 queue receiver status URL').toBeTruthy();
-  const providerUrl = new URL(queueStatusUrl!);
-  expect(['127.0.0.1', '::1', 'localhost'], 'the queue receiver must stay loopback-only').toContain(providerUrl.hostname);
-
   const sessions = new OwnedRecords(page, 'sessions', 'gap-busy-queue');
-  let api: ObservedApi | undefined;
-  let profileId: string | undefined;
-  let profileLabel: string | undefined;
+  let transport: ScriptedSessionTransport | undefined;
   let workdir: string | undefined;
 
   try {
     await sessions.open();
-    api = sessions.api;
-    profileId = `smoke-gap-queue-${randomUUID().slice(0, 12)}`;
-    profileLabel = `${sessions.prefix} scripted queue`;
+    // The deterministic receiver lives in this worker on an ephemeral loopback port; no runner env is needed.
+    transport = new ScriptedSessionTransport(sessions.api!);
+    await transport.start(sessions.prefix);
+    const { profileId, providerId, modelId } = transport;
     workdir = await mkdtemp('/private/tmp/rhythm-gap-busy-queue-');
     sessions.directory = workdir;
-    const createdProfile = await api!.fetch('/agent-configs', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        id: profileId,
-        label: profileLabel,
-        isAgent: true,
-        enabled: true,
-        sessionSelectable: true,
-        ocAgent: profileId,
-        modelProvider: 'issue1424',
-        modelId: 'turn-lifecycle-scripted',
-        corePermissionsJson: JSON.stringify({ '*': 'deny' }),
-        systemPrompt: 'Use only the disposable scripted queue receiver.',
-      }),
-    });
-    expect(createdProfile.status, 'the disposable scripted queue profile must be created').toBe(201);
-    expect(await createdProfile.json()).toMatchObject({ id: profileId, label: profileLabel, enabled: true });
-    const refreshed = await api!.fetch('/system/refresh', { method: 'POST' });
-    expect(refreshed.status, 'the packaged engine must reload the disposable scripted profile').toBe(200);
 
-    const createdSessionResponse = await api!.fetch('/agent-sessions', {
+    const createdSessionResponse = await sessions.api!.fetch('/agent-sessions', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -292,66 +256,56 @@ test('[P0] package busy prompts retain their real WebSocket and engine transcrip
     await page.getByTestId(`session-${session.id}`).click();
     const queueTags = ['QUEUE-1', 'QUEUE-2', 'QUEUE-3'];
     const prompts = queueTags.map(tag => `${sessions.prefix} ${tag}`);
-    const before = await providerStatus(queueStatusUrl!);
-    const requestOffset = before.requestLog.length;
+    const acks = queueTags.map(tag => `ACK ${tag} ${transport!.nonce}`);
+    const first = transport.turn(prompts[0], acks[0]);
+    for (const [index, prompt] of prompts.slice(1).entries()) transport.turn(prompt, acks[index + 1], '', { hold: false });
 
-    await page.evaluate(({ firstPrompt, sessionId, agentId, apiBase }) => new Promise<void>((resolve, reject) => {
+    await page.evaluate(({ firstPrompt, sessionId, agentId, apiBase, override }) => new Promise<void>((resolve, reject) => {
       const holder = window as Window & { __gapBusyQueueSocket?: WebSocket };
       const socket = new WebSocket(`${apiBase.replace(/^http/, 'ws')}/ws/agents`);
       socket.addEventListener('open', () => {
         holder.__gapBusyQueueSocket = socket;
-        socket.send(JSON.stringify({
-          v: 1,
-          type: 'session.input',
-          id: sessionId,
-          data: firstPrompt,
-          agent: agentId,
-          modelOverride: { providerId: 'issue1424', modelId: 'turn-lifecycle-scripted' },
-        }));
+        socket.send(JSON.stringify({ v: 1, type: 'session.input', id: sessionId, data: firstPrompt, agent: agentId, modelOverride: override }));
         resolve();
       }, { once: true });
       socket.addEventListener('error', () => reject(new Error('the packaged WebSocket could not connect to the real API')), { once: true });
-    }), { firstPrompt: prompts[0], sessionId: session.id, agentId: profileId, apiBase: API });
+    }), { firstPrompt: prompts[0], sessionId: session.id, agentId: profileId, apiBase: API, override: { providerId, modelId } });
 
-    await expect.poll(async () => {
-      const status = await providerStatus(queueStatusUrl!);
-      return status.activeRequests > 0 && status.requestLog.slice(requestOffset).some(entry => entry.user === prompts[0]);
-    }, { timeout: 30_000, message: 'the first deterministic turn must be held by the real receiver before queueing later prompts' }).toBe(true);
+    await Promise.race([first.started, new Promise((_, reject) => setTimeout(() => reject(new Error(
+      `the first deterministic turn never reached the loopback receiver (${transport!.diagnostics()})`)), 45_000))]);
+    expect(transport.activeTurns, 'the first turn must be held open by the receiver').toBe(1);
 
-    await page.evaluate(({ laterPrompts, sessionId, agentId }) => {
+    await page.evaluate(({ laterPrompts, sessionId, agentId, override }) => {
       const holder = window as Window & { __gapBusyQueueSocket?: WebSocket };
       const socket = holder.__gapBusyQueueSocket;
       if (!socket || socket.readyState !== WebSocket.OPEN) throw new Error('the owned queue socket closed before later prompts were sent');
-      for (const data of laterPrompts) {
-        socket.send(JSON.stringify({
-          v: 1,
-          type: 'session.input',
-          id: sessionId,
-          data,
-          agent: agentId,
-          modelOverride: { providerId: 'issue1424', modelId: 'turn-lifecycle-scripted' },
-        }));
-      }
-    }, { laterPrompts: prompts.slice(1), sessionId: session.id, agentId: profileId });
+      for (const data of laterPrompts) socket.send(JSON.stringify({ v: 1, type: 'session.input', id: sessionId, data, agent: agentId, modelOverride: override }));
+    }, { laterPrompts: prompts.slice(1), sessionId: session.id, agentId: profileId, override: { providerId, modelId } });
 
-    await expect.poll(async () => {
-      const status = await providerStatus(queueStatusUrl!);
-      return status.requestLog.slice(requestOffset)
-        .filter(entry => prompts.includes(entry.user))
-        .map(entry => entry.user);
-    }, { timeout: 60_000, message: 'the real scripted provider must observe all three queued prompts' }).toEqual(prompts);
-    const observed = await providerStatus(queueStatusUrl!);
-    expect(observed.queueOrder.slice(-3)).toEqual(queueTags);
-    await expect.poll(async () => {
-      const messages = await engineMessages(session);
-      return messages
-        .filter(message => message.info.role === 'user')
-        .flatMap(message => message.parts.map(part => part.text ?? ''))
-        .filter(text => prompts.includes(text));
-    }, { timeout: 30_000, message: 'the real engine transcript must retain the queued input order' }).toEqual(prompts);
-    for (const tag of queueTags) {
-      await expect(page.getByTestId('transcript').getByText(`ACK ${tag}`, { exact: true })).toBeVisible({ timeout: 30_000 });
+    const userTexts = async () => (await engineMessages(session))
+      .filter(message => message.info.role === 'user')
+      .flatMap(message => message.parts.map(part => part.text ?? ''))
+      .filter(text => prompts.includes(text));
+    // The busy state is real only if the engine accepted both later prompts while turn one is still held.
+    await expect.poll(userTexts, { timeout: 30_000, message: 'later prompts must persist behind the held first turn' }).toEqual(prompts);
+    expect(transport.turnLog, 'no later prompt may reach the provider while the first turn is busy').toHaveLength(1);
+    first.release();
+
+    await expect.poll(() => transport!.turnLog.filter(user => prompts.some(prompt => user.includes(prompt))).length,
+      { timeout: 60_000, message: 'the real scripted provider must observe all three queued prompts' }).toBe(3);
+    expect(transport.turnLog.map(user => prompts.findIndex(prompt => user.includes(prompt))), 'provider-observed turn order').toEqual([0, 1, 2]);
+    expect(transport.unexpected, 'no prompt may be dispatched twice or unscripted').toEqual([]);
+    expect(transport.maxActiveTurns, 'queued turns must never run concurrently').toBe(1);
+    await expect.poll(userTexts, { timeout: 30_000, message: 'the real engine transcript must retain the queued input order' }).toEqual(prompts);
+    for (const ack of acks) {
+      await expect(page.getByTestId('transcript').getByText(ack, { exact: true })).toHaveCount(1, { timeout: 30_000 });
     }
+    const rendered = await page.getByTestId('transcript').innerText();
+    const at = (texts: string[]) => texts.map(text => rendered.indexOf(text));
+    expect(at(prompts).every(position => position >= 0), 'every prompt is rendered').toBe(true);
+    expect(at(prompts), 'UI keeps prompts in send order').toEqual([...at(prompts)].sort((left, right) => left - right));
+    expect(at(acks), 'UI keeps replies in dispatch order').toEqual([...at(acks)].sort((left, right) => left - right));
+    for (const index of prompts.keys()) expect(at([prompts[index]])[0], `${queueTags[index]} precedes its own reply`).toBeLessThan(at([acks[index]])[0]);
   } finally {
     const cleanupErrors: unknown[] = [];
     try {
@@ -363,19 +317,8 @@ test('[P0] package busy prompts retain their real WebSocket and engine transcrip
     } catch (error) { cleanupErrors.push(error); }
     try { await page.goto('rhythm://app/index.html#/tasks'); } catch (error) { cleanupErrors.push(error); }
     try { await sessions.cleanup(); } catch (error) { cleanupErrors.push(error); }
-    if (api && profileId && profileLabel) {
-      try {
-        const profile = await api.fetch(`/agent-configs/${encodeURIComponent(profileId)}`);
-        if (profile.status === 200) {
-          expect(await profile.json()).toMatchObject({ id: profileId, label: profileLabel });
-          const removed = await api.fetch(`/agent-configs/${encodeURIComponent(profileId)}`, { method: 'DELETE' });
-          expect(removed.status, 'owned scripted queue profile cleanup must succeed').toBe(204);
-        } else {
-          expect(profile.status, 'owned scripted queue profile should be absent only after a successful delete').toBe(404);
-        }
-        const refreshed = await api.fetch('/system/refresh', { method: 'POST' });
-        expect(refreshed.status, 'the packaged engine must remove the owned scripted profile after cleanup').toBe(200);
-      } catch (error) { cleanupErrors.push(error); }
+    if (transport) {
+      try { await transport.cleanup(); } catch (error) { cleanupErrors.push(error); }
     }
     if (cleanupErrors.length) throw new AggregateError(cleanupErrors, 'owned busy-queue qualification cleanup failed');
   }

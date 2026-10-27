@@ -292,6 +292,12 @@ const mcpStatusPresentation = (status: string) => {
   };
 };
 
+/** A connect/reconnect the server answered `ok:false` (and no OAuth URL) did not connect. */
+export function mcpConnectOutcome(name: string, result: { ok: boolean; authorizationUrl: string | null }): { notice: string } | { error: string } {
+  if (result.authorizationUrl) return { notice: `${name} requires browser authorization.` };
+  return result.ok ? { notice: `${name} connected.` } : { error: `${name} did not connect. Check its command or configuration, then retry.` };
+}
+
 // Inspector header fact line: a sanitized locator only (program name / host —
 // never args, env, or a full URL, any of which may carry secrets).
 function mcpTransportSummary(server: McpServer): string | null {
@@ -1000,7 +1006,8 @@ export function LiveSettingsTool({ Frame }: AgentSettingsToolProps) {
       if (action === 'connect') {
         const result = await mcp.connect(server.name);
         if (result.authorizationUrl) setMcpAuthorization({ name: server.name, url: result.authorizationUrl });
-        setActionNotice('mcp', result.authorizationUrl ? `${server.name} requires browser authorization.` : `${server.name} connected.`);
+        const outcome = mcpConnectOutcome(server.name, result);
+        if ('error' in outcome) setMcpActionError(outcome.error); else setActionNotice('mcp', outcome.notice);
       } else {
         await mcp.disconnect(server.name);
         setActionNotice('mcp', `${server.name} disconnected.`);

@@ -183,6 +183,16 @@ describe('session retention', () => {
     for (const bad of ['ON', 'dryrun', 'report', '', null, undefined, 1, true, {}]) expect(isRetentionMode(bad)).toBe(false);
   });
 
+  it('the nightly timer sweep (no injected clock) uses the current time', async () => {
+    // Bug: sweepSessionRetention(env) passed now: undefined, which overrode the default clock and threw every night.
+    const rhythm = makeRhythm([{ session: 'idle', created: OLD, parts: [toolPart('bash', 'clock1')] }], { idle: OLD });
+    rhythm.exec(ORG_SETTINGS_SCHEMA);
+    const env = { RHYTHM_SESSION_RETENTION_ENGINE_DB: path.join(dir, 'absent.db') };
+    const report = await sweepSessionRetention(env, rhythm, rhythmPath());
+    expect(report?.mode).toBe('dry-run');
+    expect(Math.abs(Date.parse(report!.cutoff) - (Date.now() - 30 * 86_400_000))).toBeLessThan(60_000);
+  });
+
   it('reads the setting at run time: a change applies on the next sweep without a restart', async () => {
     const rhythm = makeRhythm([{ session: 'idle', created: OLD, parts: [toolPart('bash', 'rt1')] }], { idle: OLD });
     rhythm.exec(ORG_SETTINGS_SCHEMA);

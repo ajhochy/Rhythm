@@ -24,6 +24,11 @@ export class AgentMemoryTurnReceiptsRepository {
     return [...ids].slice(0, 10);
   }
 
+  /** Remove a session's receipts on permanent session deletion (no FK: rows would outlive the session). */
+  deleteBySession(sessionId: string): number {
+    return getDb().prepare('DELETE FROM agent_memory_turn_receipts WHERE session_id = ?').run(sessionId).changes;
+  }
+
   append(sessionId: string, preface: MemoryPreface): void {
     const candidates = (preface.candidates ?? []).slice(0, 10).map(c => ({
       memoryId: c.memoryId, sourceId: c.sourceId, lane: c.lane,

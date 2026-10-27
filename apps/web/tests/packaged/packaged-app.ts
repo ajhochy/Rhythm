@@ -68,6 +68,8 @@ export type PackagedApp = {
   output(): string;
   /** Idempotent: SIGTERM (graceful quit), escalate to SIGKILL after 15s. */
   quit(): Promise<{ code: number | null; signal: string | null }>;
+  /** Quit and relaunch against the same fixture; this object then holds the new process and page. */
+  restart(): Promise<Page>;
 };
 
 export function packagedLaunchEnvironment(
@@ -167,7 +169,8 @@ async function attach(
   const pageErrors: string[] = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
   const quit = async () => { await browser.close().catch(() => {}); return stop(); };
-  return { app: { page, child, appPath, pageErrors, output, quit }, browser };
+  const restart = async (): Promise<Page> => { throw new Error('restart is provided by the packaged worker fixture'); };
+  return { app: { page, child, appPath, pageErrors, output, quit, restart }, browser };
 }
 
 /** Wait for the main UI; in login mode, give the human time to finish Google sign-in once. */
@@ -188,6 +191,14 @@ export async function waitForSignedIn(page: Page) {
 export const test = base.extend<{ page: Page }, { packaged: PackagedApp }>({
   packaged: [async ({}, use) => {
     const { app } = await launch();
+    app.restart = async () => {
+      await app.quit();
+      const { app: next } = await launch();
+      // Keep one error ledger and one object so the worker teardown quits the live process.
+      next.page.on('pageerror', (error) => app.pageErrors.push(error.message));
+      Object.assign(app, { page: next.page, child: next.child, output: next.output, quit: next.quit });
+      return app.page;
+    };
     try { await use(app); } finally { await app.quit(); }
   }, { scope: 'worker', timeout: 120_000 }],
   page: async ({ packaged }, use) => { await use(packaged.page); },

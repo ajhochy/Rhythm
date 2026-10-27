@@ -196,6 +196,13 @@ function rowToModel(row: AgentSessionRow): AgentSession {
   };
 }
 
+/** Same visibility rule as the paged history (listPage): the caller's rows plus ownerless rows. */
+function ownerScope(ownerUserId: number | undefined): { root: string; child: string; params: unknown[] } {
+  return ownerUserId === undefined
+    ? { root: '', child: '', params: [] }
+    : { root: ' AND (owner_user_id IS NULL OR owner_user_id = ?)', child: ' AND (child.owner_user_id IS NULL OR child.owner_user_id = ?)', params: [ownerUserId] };
+}
+
 export function flattenAgentSessionTree(sessions: AgentSession[]): AgentSession[] {
   return sessions.flatMap((session) => [
     session,
@@ -659,20 +666,21 @@ export class AgentSessionsRepository {
   listByProject(
     projectId: string | null,
     limit = 100,
-    opts: { includeArchived?: boolean; archivedOnly?: boolean } = {},
+    opts: { includeArchived?: boolean; archivedOnly?: boolean; ownerUserId?: number } = {},
   ): AgentSession[] {
     const archiveClause = opts.archivedOnly
       ? ' AND archived_at IS NOT NULL'
       : opts.includeArchived
         ? ''
         : ' AND archived_at IS NULL';
+    const owner = ownerScope(opts.ownerUserId);
     // #747: exclude background/system sessions from the normal session list.
     const sql = projectId === null
-      ? `SELECT * FROM agent_sessions WHERE project_id IS NULL AND is_system = 0 AND parent_session_id IS NULL${archiveClause} ORDER BY COALESCE(last_activity_at, updated_at, created_at) DESC LIMIT ?`
-      : `SELECT * FROM agent_sessions WHERE project_id = ? AND is_system = 0 AND parent_session_id IS NULL${archiveClause} ORDER BY COALESCE(last_activity_at, updated_at, created_at) DESC LIMIT ?`;
+      ? `SELECT * FROM agent_sessions WHERE project_id IS NULL AND is_system = 0 AND parent_session_id IS NULL${archiveClause}${owner.root} ORDER BY COALESCE(last_activity_at, updated_at, created_at) DESC LIMIT ?`
+      : `SELECT * FROM agent_sessions WHERE project_id = ? AND is_system = 0 AND parent_session_id IS NULL${archiveClause}${owner.root} ORDER BY COALESCE(last_activity_at, updated_at, created_at) DESC LIMIT ?`;
     const rows = projectId === null
-      ? (getDb().prepare(sql).all(limit) as AgentSessionRow[])
-      : (getDb().prepare(sql).all(projectId, limit) as AgentSessionRow[]);
+      ? (getDb().prepare(sql).all(...owner.params, limit) as AgentSessionRow[])
+      : (getDb().prepare(sql).all(projectId, ...owner.params, limit) as AgentSessionRow[]);
     const childArchiveClause = opts.archivedOnly
       ? 'child.archived_at IS NOT NULL'
       : opts.includeArchived
@@ -681,8 +689,8 @@ export class AgentSessionsRepository {
     const childProjectClause = projectId === null ? 'child.project_id IS NULL' : 'child.project_id = ?';
     return this.attachChildren(
       rows,
-      `${childProjectClause} AND child.is_system = 0 AND ${childArchiveClause}`,
-      projectId === null ? [] : [projectId],
+      `${childProjectClause} AND child.is_system = 0 AND ${childArchiveClause}${owner.child}`,
+      [...(projectId === null ? [] : [projectId]), ...owner.params],
     );
   }
 
@@ -692,12 +700,13 @@ export class AgentSessionsRepository {
    * intentionally does NOT apply the is_system=0 filter listAll/listByProject
    * use — this is the one place background-loop runs are meant to surface.
    */
-  listByScheduledTaskId(scheduledTaskId: string, limit = 20): AgentSession[] {
+  listByScheduledTaskId(scheduledTaskId: string, limit = 20, ownerUserId?: number): AgentSession[] {
+    const owner = ownerScope(ownerUserId);
     const rows = getDb()
       .prepare(
-        `SELECT * FROM agent_sessions WHERE scheduled_task_id = ? ORDER BY created_at DESC LIMIT ?`,
+        `SELECT * FROM agent_sessions WHERE scheduled_task_id = ?${owner.root} ORDER BY created_at DESC LIMIT ?`,
       )
-      .all(scheduledTaskId, limit) as AgentSessionRow[];
+      .all(scheduledTaskId, ...owner.params, limit) as AgentSessionRow[];
     return rows.map(rowToModel);
   }
 
@@ -742,7 +751,7 @@ export class AgentSessionsRepository {
 
   listAll(
     limit = 100,
-    opts: { includeArchived?: boolean; archivedOnly?: boolean; scope?: SessionScope } = {},
+    opts: { includeArchived?: boolean; archivedOnly?: boolean; scope?: SessionScope; ownerUserId?: number } = {},
   ): AgentSession[] {
     // USO B1 (#1028): the `scope` selects which slice of sessions to return,
     // filtered on the persisted `category` column (upgraded from A1's
@@ -767,9 +776,11 @@ export class AgentSessionsRepository {
       : opts.includeArchived
         ? ''
         : ' AND archived_at IS NULL';
+    // Omitted owner = internal whole-catalog callers (org audit/reviewer, workflow signals).
+    const owner = ownerScope(opts.ownerUserId);
     const rows = getDb()
-      .prepare(`SELECT * FROM agent_sessions WHERE ${scopeClause} AND parent_session_id IS NULL${archiveClause} ORDER BY COALESCE(last_activity_at, updated_at, created_at) DESC LIMIT ?`)
-      .all(limit) as AgentSessionRow[];
+      .prepare(`SELECT * FROM agent_sessions WHERE ${scopeClause} AND parent_session_id IS NULL${archiveClause}${owner.root} ORDER BY COALESCE(last_activity_at, updated_at, created_at) DESC LIMIT ?`)
+      .all(...owner.params, limit) as AgentSessionRow[];
     const childScopeClause = scope === 'scheduled'
       ? "child.category = 'scheduled'"
       : scope === 'self_improvement'
@@ -780,7 +791,7 @@ export class AgentSessionsRepository {
       : opts.includeArchived
         ? '1 = 1'
         : 'child.archived_at IS NULL';
-    return this.attachChildren(rows, `${childScopeClause} AND ${childArchiveClause}`);
+    return this.attachChildren(rows, `${childScopeClause} AND ${childArchiveClause}${owner.child}`, owner.params);
   }
 
   /**
@@ -832,12 +843,13 @@ export class AgentSessionsRepository {
     return rows.map(rowToModel);
   }
 
-  listResumable(): AgentSession[] {
+  listResumable(ownerUserId?: number): AgentSession[] {
+    const owner = ownerScope(ownerUserId);
     const rows = getDb()
       .prepare(
-        `SELECT * FROM agent_sessions WHERE status = 'resumable' AND session_token IS NOT NULL ORDER BY created_at DESC`,
+        `SELECT * FROM agent_sessions WHERE status = 'resumable' AND session_token IS NOT NULL${owner.root} ORDER BY created_at DESC`,
       )
-      .all() as AgentSessionRow[];
+      .all(...owner.params) as AgentSessionRow[];
     return rows.map(rowToModel);
   }
 
@@ -1198,6 +1210,28 @@ export class AgentSessionsRepository {
   }
 
   /** Hard-delete a single session row. Foreign-key cascade removes messages. */
+  /**
+   * Every local descendant of `id` (delegated, task-tool and nested children), deepest first,
+   * so a caller deleting the tree never leaves a row whose parent is already gone.
+   */
+  listDescendantsDeepestFirst(id: string): AgentSession[] {
+    const rows = getDb()
+      .prepare(
+        `WITH RECURSIVE tree(id, depth) AS (
+           SELECT id, 1 FROM agent_sessions WHERE parent_session_id = ?
+           UNION
+           SELECT child.id, tree.depth + 1 FROM agent_sessions child
+           JOIN tree ON child.parent_session_id = tree.id
+           WHERE tree.depth < 64
+         )
+         SELECT session.* FROM agent_sessions session
+         JOIN (SELECT id, MAX(depth) AS depth FROM tree GROUP BY id) ranked ON ranked.id = session.id
+         ORDER BY ranked.depth DESC, session.created_at DESC`,
+      )
+      .all(id) as AgentSessionRow[];
+    return rows.map(rowToModel);
+  }
+
   deleteById(id: string): number {
     const db = getDb();
     initializeMobileOpenCodeOwnershipSchema(db);
