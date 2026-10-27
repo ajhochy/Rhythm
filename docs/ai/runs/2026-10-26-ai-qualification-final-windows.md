@@ -4,7 +4,7 @@ repo: Rhythm
 branch: test/feature-playwright-2026-10-19
 pr: null
 issues: []
-status: seven full windows plus one short window; journey and revise root causes found and fixed, awaiting packaged confirmation
+status: seven full windows plus two short windows; revise passes; journey passes every behavior step and failed only its own cleanup (fixed)
 tags: [run, rhythm, playwright, org-reviewer, qualification]
 index: "[[Rhythm]]"
 ---
@@ -47,6 +47,7 @@ Evidence directories:
 - `~/Documents/Codex/rhythm-qualification/evidence-5a94526db8-rerun`
 - `~/Documents/Codex/rhythm-qualification/evidence-fdc34a95df-rerun`
 - `~/Documents/Codex/rhythm-qualification/evidence-ca73eb93f8-short` (journey and revise only)
+- `~/Documents/Codex/rhythm-qualification/evidence-d595de101d-short` (journey and revise only)
 
 ## Defects found and fixed
 
@@ -126,6 +127,11 @@ Provider quota had recovered. OpenAI 11 / 11, live cases 8 / 8, actual-snapshot 
 
 - **journey:** the 200k budget held. The evaluation qualified and passed human approval, then the post-approval check read empty output, as in window 6. Root cause is a spec bug: it kept messages with `role === 'assistant'`, but stored agent-session roles are `input` / `output` / `system`, so it could never see a reply. The rate-limiting explanation recorded for window 6 was wrong. The spec now reads `output` rows, like the other passing specs.
 - **revise:** the new per-candidate scores showed the composition was byte-identical to variant 1, and every candidate scored 1 on `tool-request` and 0 on `arbitrary-question`. The Reviewer's case required `READY-2753178d4e39` and excluded `"4"`, which the required token itself contains, so no candidate could ever pass. This is a product defect in `scoreEvaluationExecution`: forbidden terms are now checked against the output with required tokens removed. `READY-…` passes and `READY-… 4` still fails. A new runtime test fails without the fix. Org-eval vitest: 273 pass. API typecheck is clean.
+
+## Second short window (`d595de101d`)
+
+- **revise: passes.** This confirms the scoring fix.
+- **journey:** every behavior step passed (evidence `status: qualified-approved-used`). Qualification, human approval and a fresh post-approval session all worked, and the changed profile replied `READY-…`. Only the spec's own fixture cleanup failed, with "FOREIGN KEY constraint failed". Approving an agent-config proposal starts post-apply monitoring, whose `agent_org_post_apply_events` row references the proposal. The cleanup now deletes that owned row first. An in-memory reproduction fails in the old order and passes in the new one. This is not yet packaged-confirmed.
 
 ## After window 5 (source-verified, not yet packaged-confirmed)
 

@@ -339,6 +339,10 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
             if (proposal) {
               if (proposal.target_ref !== `agent_config:${profileId}` || Number(proposal.owner_user_id) !== manifest.ownerUserId)
                 throw Error('Refusing foreign proposal cleanup');
+              // Approval starts post-apply monitoring, whose row references the proposal.
+              const events = db.prepare('SELECT profile_id FROM agent_org_post_apply_events WHERE proposal_id=?').all(proposalId);
+              if (events.some(event => event.profile_id !== profileId)) throw Error('Refusing foreign post-apply cleanup');
+              db.prepare('DELETE FROM agent_org_post_apply_events WHERE proposal_id=?').run(proposalId);
               db.prepare('DELETE FROM agent_org_proposals WHERE id=?').run(proposalId);
             }
           }

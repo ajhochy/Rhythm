@@ -19,13 +19,11 @@ AI feature qualification of the mega source: the improvement system (Org Reviewe
 
 ## In progress
 
-Window 7 (`fdc34a95df`): no-model 95, OpenAI 11 / 11, actual-snapshot pass, live 8 / 8. journey and revise failed.
+At the final source, every tier has now passed in a packaged run except one step:
+- window 7 (`fdc34a95df`): no-model 95, OpenAI 11 / 11, actual-snapshot, live 8 / 8;
+- short window `d595de101d`: revise passes. journey passes every behavior step (qualify, approve, changed behavior) and failed only its own fixture cleanup.
 
-A short window (`ca73eb93f8`) found both root causes:
-- **journey:** a spec bug. It read session messages with role `assistant`; stored roles are `input` / `output`.
-- **revise:** a product scoring defect. An excluded term contained in a required token (`"4"` inside `READY-…4…`) made a model-written case unsatisfiable. `scoreEvaluationExecution` now checks exclusions outside required tokens.
-
-Both fixes are committed and not yet packaged-confirmed.
+That cleanup's delete order is fixed after the window: the post-apply event row now goes before the proposal. This is not yet packaged-confirmed.
 
 ## Risks / known issues
 
@@ -40,5 +38,5 @@ Source at the final HEAD: see `docs/ai/runs/2026-10-26-ai-qualification-final-wi
 
 ## Next step
 
-1. Re-run journey and revise in a short window (needs approval to pause rhythm-web-host).
+1. Optionally re-run journey in a short window to confirm its cleanup fix (needs approval to pause rhythm-web-host).
 2. Then decide whether to open a draft PR from this branch.
