@@ -171,6 +171,9 @@ if (!manifestPath) {
       await assertResponse(checked, 'GET', `/opencode/mcp/${name}/oauth/status`, 200);
       expect(await checked.json()).toEqual({ status: 'connected' });
       await expect(page.getByRole('status').filter({ hasText: `${name} authorization status: connected.` })).toBeVisible();
+      // Regression caught: the engine's own first connect parked a 5-minute pending OAuth transport, so the API's
+      // post-consent reconnect answered "Authorization already pending" without contacting the server and the entry
+      // stayed `failed` with valid tokens on disk (McpOAuthService now retires the engine flow first).
       await expect.poll(() => engineStatus(name), { timeout: 30_000, message: stub.diagnostics() }).toBe('connected');
       expect(await engineTools(name)).toEqual([`${name}_w3_echo`, `${name}_w3_probe`]);
       const used = stub.authorized.filter(item => item.method === 'tools/list');

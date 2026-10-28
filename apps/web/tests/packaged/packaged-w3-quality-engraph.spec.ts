@@ -145,10 +145,16 @@ if (!manifestPathOrNull()) {
     expect(anonymous.status, 'the managed service must refuse a request without the private key').toBe(401);
     expect(await (await post('/check-health')).json()).toMatchObject({ ok: true, latencyMs: expect.any(Number) });
 
-    // Native-ranked, owner-safe reference to exactly the canonical note.
+    // Native-ranked, owner-safe reference to exactly the canonical note. nativeRank is the backend's own ordinal:
+    // the vault's navigation notes (index.md) also mention the note and may rank above it; they are dropped as
+    // noise without renumbering. Regression caught: ranks renumbered after filtering, or a navigation note released.
     const found = await references();
-    expect(found).toMatchObject({ status: 'used', returned: 1, references: [{ id: memoryIndexId, sourceId: memoryPath, lane: 'semantic',
-      nativeRank: 1, confidence: null, excerpt: content, referenceSourceId: `memory:${memoryIndexId}` }] });
+    const native = stub.calls().filter(call => call.cmd === 'search' && call.auth && call.query === token).at(-1)?.files ?? [];
+    const canonicalRank = native.findIndex(file => file === memoryPath || file.endsWith(`/${memoryPath}`)) + 1;
+    expect(canonicalRank, `the backend must return the canonical note: ${JSON.stringify(native)}`).toBeGreaterThan(0);
+    for (const file of native.slice(0, canonicalRank - 1)) expect(['index.md', 'log.md'], `only navigation noise may outrank it: ${file}`).toContain(path.basename(file));
+    expect(found).toMatchObject({ status: 'used', hitCount: native.length, returned: 1, references: [{ id: memoryIndexId, sourceId: memoryPath,
+      lane: 'semantic', nativeRank: canonicalRank, confidence: null, excerpt: content, referenceSourceId: `memory:${memoryIndexId}` }] });
 
     // Rebuild replaces the owned backend through a --rebuild index.
     expect(await (await post('/rebuild')).json()).toMatchObject({ accepted: true });

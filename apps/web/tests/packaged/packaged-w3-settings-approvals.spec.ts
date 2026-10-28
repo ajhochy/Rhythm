@@ -17,6 +17,10 @@ const tamperTitle = '[AI GAP:approval-expiry] a tampered signature and a signatu
 const executeTitle = '[AI GAP:approval-expiry] a fresh signed Approve executes the bound task.create exactly once through the real continuation, consumes the token and refuses a replay @tier:no-model';
 const NOT_PENDING = 'agent approval (or it is no longer pending) not found';
 const BAD_SIGNATURE = 'Human approval signature is invalid';
+// The renderer surfaces the server's own 403 reason only for an expired card; every other 403 (a bad signature
+// included) reads as this access-denied guidance (gateway/approvals.ts, pinned by tests/gateway/gateway.spec.ts).
+// The exact server reason is asserted on the wire below.
+const ACCESS_DENIED = 'Approval access denied.';
 
 type Card = { id: string; sessionId: string | null; action: string; status: string; payloadDigest: string | null;
   decisionNonce: string; securityAction?: string | null };
@@ -145,15 +149,20 @@ if (!manifestPath) {
       await page.route(patchMatch, flip);
       expectOwnedApiErrorLine(`[api_server] [ERROR] Handled FORBIDDEN PATCH /agent-approvals/${id} — ${BAD_SIGNATURE} { authUserId: ${manifest.ownerUserId} }`);
       const tampered = responseFor(page, 'PATCH', `/agent-approvals/${id}`);
+      await expect(page.getByTestId('approval-queue-error')).toHaveCount(0);
       await visible.getByRole('menuitem', { name: 'Approve', exact: true }).click();
       const tamperedResponse = await tampered;
       await assertResponse(tamperedResponse, 'PATCH', `/agent-approvals/${id}`, 403);
       expect(await tamperedResponse.json()).toEqual({ error: { code: 'FORBIDDEN', message: BAD_SIGNATURE } });
       expect(sent).toMatchObject({ status: 'approved', signature: expect.any(String) });
-      await expect(page.getByTestId('approval-queue-error')).toContainText(BAD_SIGNATURE);
+      await expect(page.getByTestId('approval-queue-error')).toContainText(ACCESS_DENIED);
       await page.unroute(patchMatch, flip);
       routes.pop();
       expect(decisionState(id), 'a refused signature must not decide, consume or queue a continuation').toEqual(untouched);
+      // A refused decision's alert survives queue refreshes; reload so (b) must raise its own alert, not inherit (a)'s.
+      await page.reload();
+      await page.getByTestId('notifications-button').click();
+      await expect(page.getByTestId('approval-queue-error')).toHaveCount(0);
 
       // (b) The renderer is handed an altered payload digest and honestly signs over it: the signature then does not
       // cover the payload the server bound, so it must not authorize that payload.
@@ -177,7 +186,7 @@ if (!manifestPath) {
       await assertResponse(digestResponse, 'PATCH', `/agent-approvals/${id}`, 403);
       expect(digestResponse.request().postDataJSON()).toMatchObject({ status: 'approved', signature: expect.any(String) });
       expect(await digestResponse.json()).toEqual({ error: { code: 'FORBIDDEN', message: BAD_SIGNATURE } });
-      await expect(page.getByTestId('approval-queue-error')).toContainText(BAD_SIGNATURE);
+      await expect(page.getByTestId('approval-queue-error')).toContainText(ACCESS_DENIED);
       await page.unroute(listMatch, alter);
       routes.pop();
       expect(decisionState(id), 'a signature over another digest must not decide the bound card').toEqual(untouched);
@@ -248,12 +257,12 @@ if (!manifestPath) {
       transport = new ToolScriptedTransport(sessions.api!);
       await transport.start(sessions.prefix);
       // Engine permission keys for MCP tools are the engine tool ids (`<server>_<tool>`); last match wins.
-      await transport.permit({ '*': 'deny', rhythm_rhythm_list_tasks: 'allow', rhythm_rhythm_request_approval: 'allow',
+      await transport.permit({ '*': 'deny', rhythm_rhythm_list_message_threads: 'allow', rhythm_rhythm_request_approval: 'allow',
         rhythm_rhythm_create_task: 'allow' });
       await w2EnsureRhythmMcp(page, token);
       await expect.poll(async () => {
         const tools = await w2EngineJson<string[]>('/mcp/tools').catch(() => [] as string[]);
-        return ['rhythm_rhythm_list_tasks', 'rhythm_rhythm_request_approval', 'rhythm_rhythm_create_task'].every(tool => tools.includes(tool));
+        return ['rhythm_rhythm_list_message_threads', 'rhythm_rhythm_request_approval', 'rhythm_rhythm_create_task'].every(tool => tools.includes(tool));
       }, { timeout: 60_000, message: 'the restarted engine must serve the rhythm MCP tools this case drives' }).toBe(true);
 
       const workdir = await mkdtemp('/private/tmp/rhythm-w3-approvals-');
@@ -280,12 +289,15 @@ if (!manifestPath) {
       };
 
       // Turn 1: a real external-content read through the rhythm MCP server arms the engine-signed taint gate.
-      const read = transport.script(`${sessions.prefix} READ`, { tool: { name: 'rhythm_rhythm_list_tasks', args: {} }, reply: `READ-DONE ${transport.nonce}` });
+      // Shared message threads are genuine third-party ingress; the user's own task list is first-party and
+      // deliberately does not arm the gate (#1302, SOURCES_EXEMPT_FROM_APPROVAL_GATE in mcp_server).
+      const read = transport.script(`${sessions.prefix} READ`, { tool: { name: 'rhythm_rhythm_list_message_threads', args: {} }, reply: `READ-DONE ${transport.nonce}` });
       await send(read.prompt);
-      await within(read.answered, transport, 'the list_tasks tool result');
+      const readResult = await within(read.answered, transport, 'the list_message_threads tool result');
+      expect(readResult, 'the read must succeed, fenced as untrusted data').toContain('Source: shared message threads.');
       await expect(transcript.getByText(`READ-DONE ${transport.nonce}`, { exact: true })).toHaveCount(1, { timeout: 30_000 });
       await expect.poll(() => localRows('SELECT source,tainted_agent FROM agent_external_taint_state WHERE session_id=?', session.id),
-        { timeout: 20_000, message: 'a real untrusted read must arm the session taint' }).toEqual([{ source: 'task.list', tainted_agent: expect.any(String) }]);
+        { timeout: 20_000, message: 'a real untrusted read must arm the session taint' }).toEqual([{ source: 'message-thread.list', tainted_agent: expect.any(String) }]);
       const sdk = String(localRows('SELECT sdk_session_id AS s FROM agent_sessions WHERE id=?', session.id)[0]?.s);
       expect(sdk).toMatch(/^ses_/);
 

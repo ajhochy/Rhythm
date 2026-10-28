@@ -82,6 +82,14 @@ export interface McpOAuthServiceDeps {
   authFilePath?: string;
   /** Raw `client.mcp.connect` reconnect (NOT auth.start-first). Returns connected. */
   reconnect: (name: string) => Promise<boolean>;
+  /**
+   * Retire the engine's OWN OAuth attempt for `name` (DELETE /mcp/{name}/auth) before our tokens are written.
+   * The engine's first connect to an OAuth server parks a pending OAuth transport for 5 minutes; while it is
+   * parked every raw `mcp.connect` answers "Authorization already pending" without contacting the server, so
+   * the reconnect below silently failed and the server stayed `failed` despite valid tokens. Its removal also
+   * drops the engine's half-written entry (its own DCR client + verifier), so it must run BEFORE store.set.
+   */
+  retireEngineFlow?: (name: string) => Promise<void>;
   /** Injected fetch (defaults to global fetch). */
   fetchImpl?: FetchLike;
   /**
@@ -94,6 +102,7 @@ export interface McpOAuthServiceDeps {
 export class McpOAuthService {
   private readonly store: McpAuthStore;
   private readonly reconnect: (name: string) => Promise<boolean>;
+  private readonly retireEngineFlow?: (name: string) => Promise<void>;
   private readonly fetchImpl: FetchLike;
   private readonly configuredPort: number;
 
@@ -109,6 +118,7 @@ export class McpOAuthService {
   constructor(deps: McpOAuthServiceDeps) {
     this.store = new McpAuthStore(deps.authFilePath);
     this.reconnect = deps.reconnect;
+    this.retireEngineFlow = deps.retireEngineFlow;
     this.fetchImpl = deps.fetchImpl ?? ((globalThis as any).fetch as FetchLike);
     this.configuredPort =
       deps.callbackPort ??
@@ -400,6 +410,9 @@ export class McpOAuthService {
         Math.floor(Date.now() / 1000) +
         (typeof tokens.expires_in === 'number' ? tokens.expires_in : 0);
 
+      // Best-effort: a failed retire must never cost the user the tokens they just granted.
+      await this.retireEngineFlow?.(matchedName).catch((err) =>
+        logger.warn(`[McpOAuthService] retire engine OAuth flow failed for ${matchedName}:`, err));
       // Preserve/refresh clientInfo + serverUrl; write the exact schema.
       this.store.set(matchedName, {
         clientInfo: flow.clientInfo,

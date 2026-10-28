@@ -1,6 +1,7 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 import './ListInspector.css';
 import { Splitter } from './Splitter';
+import { selectionHash, topRoute } from './selection-hash';
 
 export type ListInspectorItem = { id: string; title: string; subtitle?: string; meta?: string; badge?: string; group?: string; disabled?: boolean; leading?: ReactNode; dragData?: string };
 
@@ -28,15 +29,14 @@ function subscribeToSelection(listener: () => void) {
 export function useSelectedId(key: string): [string | null, (id: string | null) => void] {
   const read = useCallback(() => new URLSearchParams(window.location.hash.split('?')[1] ?? '').get(key), [key]);
   const selectedId = useSyncExternalStore(subscribeToSelection, read, () => null);
+  const [ownerRoute] = useState(() => topRoute(window.location.hash));
   const select = useCallback((id: string | null) => {
-    const [route, query = ''] = window.location.hash.split('?');
-    const params = new URLSearchParams(query);
-    if (id === null) params.delete(key); else params.set(key, id);
-    const nextQuery = params.toString();
-    window.history.replaceState(window.history.state, '', `${route || '#/'}${nextQuery ? `?${nextQuery}` : ''}`);
+    const next = selectionHash(window.location.hash, key, id, ownerRoute);
+    if (next === null) return;
+    window.history.replaceState(window.history.state, '', next);
     // replaceState does not emit hashchange. Notify other consumers of this hook.
     window.dispatchEvent(new Event(selectionEvent));
-  }, [key]);
+  }, [key, ownerRoute]);
   return [selectedId, select];
 }
 

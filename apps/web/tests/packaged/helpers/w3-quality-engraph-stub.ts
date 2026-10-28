@@ -7,7 +7,7 @@ import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, realpathSy
 import path from 'node:path';
 import { expect } from '../feature-test';
 
-export type StubCall = { cmd: string; args?: string[]; pid: number; home: string; configured?: boolean; url?: string; auth?: boolean; query?: string };
+export type StubCall = { cmd: string; args?: string[]; pid: number; home: string; configured?: boolean; url?: string; auth?: boolean; query?: string; files?: string[] };
 
 const source = (node: string) => `#!${node}
 'use strict';
@@ -35,15 +35,18 @@ http.createServer((req, res) => {
     const auth = req.headers.authorization === 'Bearer ' + key;
     let query = '';
     try { query = String(JSON.parse(body).query || ''); } catch {}
-    log({ cmd: 'search', url: req.url, auth, query });
-    if (req.method !== 'POST' || req.url !== '/api/search') { res.writeHead(404); res.end(); return; }
-    if (!auth || mode() === 'deny') { res.writeHead(401, { 'content-type': 'application/json' }); res.end('{}'); return; }
+    const route = req.method === 'POST' && req.url === '/api/search';
+    const allowed = route && auth && mode() !== 'deny';
     const results = [];
-    for (const file of notes(vault)) {
+    // Native order is the vault walk order; navigation notes (index.md) that mention the query are real hits too.
+    if (allowed) for (const file of notes(vault)) {
       const text = fs.readFileSync(file, 'utf8').replace(/^---\\n[\\s\\S]*?\\n---\\n/, '');
       const line = text.split('\\n').find((candidate) => query && candidate.toLowerCase().includes(query.toLowerCase()));
       if (line) results.push({ file_path: path.relative(vault, file), snippet: line.trim(), heading: null, score: 0.5, docid: 'stub-' + results.length });
     }
+    log({ cmd: 'search', url: req.url, auth, query, files: results.map((result) => result.file_path) });
+    if (!route) { res.writeHead(404); res.end(); return; }
+    if (!allowed) { res.writeHead(401, { 'content-type': 'application/json' }); res.end('{}'); return; }
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ results }));
   });

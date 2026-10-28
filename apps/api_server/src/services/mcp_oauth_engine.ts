@@ -17,4 +17,5 @@ import { opencodeClient } from './opencode_engine';
 /** Singleton MCP OAuth service — shared across the server. */
 export const mcpOAuthService = new McpOAuthService({
   reconnect: (name: string) => opencodeClient.reconnectMcp(name),
+  retireEngineFlow: (name: string) => opencodeClient.removeMcpAuth(name),
 });

@@ -200,7 +200,7 @@ export class RecipeWorkflowRepository {
 
   listStageExecutions(runId: string): StageExecutionRow[] {
     const rows = getDb()
-      .prepare(`SELECT * FROM recipe_workflow_stage_executions WHERE run_id = ? ORDER BY created_at, id`)
+      .prepare(`SELECT * FROM recipe_workflow_stage_executions WHERE run_id = ? ORDER BY created_at, rowid`)
       .all(runId);
     return (rows as Record<string, unknown>[]).map(stageFromRow);
   }

@@ -18,10 +18,26 @@ async function projectedPrompt(api: ObservedApi, cwd: string, profileId: string,
   return prompt;
 }
 
-async function selectStatus(page: Page, status: string, proposalId: string) {
-  const listed = responseFor(page, 'GET', '/agent-org-proposals');
+function listFor(page: Page, status: string) {
+  const pending = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return response.request().method() === 'GET' && url.pathname === '/agent-org-proposals' && url.searchParams.get('status') === status;
+  }, { timeout: 20_000 });
+  void pending.catch(() => {});
+  return pending;
+}
+
+/** Reload the queue, let its default (proposed) list land, then filter to `status`. */
+async function reloadToStatus(page: Page, status: string, proposalId: string) {
+  // The reload's own default list request can still be in flight when the filter changes; waiting for it
+  // first (and matching the filtered request by its status param) keeps the two responses from being confused.
+  const initial = listFor(page, 'proposed');
+  await page.reload();
+  await assertResponse(await initial, 'GET', '/agent-org-proposals', 200);
+  const listed = listFor(page, status);
   await page.getByTestId('review-filter').selectOption(status);
-  expect(new URL((await listed).url()).searchParams.get('status')).toBe(status);
+  // Bug: a filter change that never requests the selected status (times out here).
+  await assertResponse(await listed, 'GET', '/agent-org-proposals', 200);
   await page.getByTestId(`proposal-${proposalId}`).click();
   await expect(page.getByTestId(`proposal-${proposalId}-details`)).toContainText(`Deployment: ${status}`);
 }
@@ -98,8 +114,7 @@ if (!manifestPathOrNull()) {
       'the engine must project the applied prompt');
 
     // While measuring, the change is deployed but not revertible from the queue.
-    await page.reload();
-    await selectStatus(page, 'measuring', proposalId);
+    await reloadToStatus(page, 'measuring', proposalId);
     await expect(page.getByTestId(`proposal-revert-${proposalId}`)).toHaveCount(0);
 
     // The lifecycle's settle transition (see header): measuring -> active.
@@ -111,8 +126,7 @@ if (!manifestPathOrNull()) {
     })());
 
     // O8: Revert is offered once active; Cancel writes nothing; Confirm restores the exact preimage.
-    await page.reload();
-    await selectStatus(page, 'active', proposalId);
+    await reloadToStatus(page, 'active', proposalId);
     await page.getByTestId(`proposal-revert-${proposalId}`).click();
     const dialog = page.getByTestId('proposal-revert-dialog');
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -134,8 +148,7 @@ if (!manifestPathOrNull()) {
       'the engine must project the restored prompt');
 
     // Durable after a fresh document: reverted, with no further decision offered.
-    await page.reload();
-    await selectStatus(page, 'reverted', proposalId);
+    await reloadToStatus(page, 'reverted', proposalId);
     for (const action of ['approve', 'reject', 'revert']) await expect(page.getByTestId(`proposal-${action}-${proposalId}`)).toHaveCount(0);
     expect(localRows('SELECT status FROM agent_org_proposals WHERE id=?', proposalId)).toEqual([{ status: 'reverted' }]);
   } finally {

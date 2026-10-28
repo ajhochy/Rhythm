@@ -84,7 +84,9 @@ if (!manifestPath) {
 
       // Comment on version 1 from inside the sandboxed magazine.
       await page.getByTestId('research-magazine').click();
-      await expect(page).toHaveURL(new RegExp(`#/dashboard\\?artifactId=${artifactId}$`));
+      // The Dashboard opens exactly this magazine. Bug: the research list's late auto-select wrote
+      // `researchProjectId` onto the Dashboard URL as it unmounted.
+      await expect.poll(() => new URL(page.url()).hash).toBe(`#/dashboard?artifactId=${encodeURIComponent(artifactId)}`);
       await expect(magazineFrame(page, artifactId).locator('header.hero h1')).toHaveText(project.name);
       await expect(page.getByTestId('research-magazine-diff')).toContainText('First version');
       const c1 = await comment(page, artifactId, 'is teal and steady', `Lantern findings ${nonce}`, `[smoke] ${nonce} v1 comment`);

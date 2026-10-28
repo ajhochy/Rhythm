@@ -5663,6 +5663,17 @@ function validFiniteExecutionPermissionRules(
   }
 
   /**
+   * DELETE /mcp/{name}/auth — retire the engine's own pending OAuth flow and stored entry for `name`
+   * (see McpOAuthServiceDeps.retireEngineFlow). Throws AppError on the SDK error envelope.
+   */
+  async removeMcpAuth(name: string): Promise<void> {
+    const raw = await this.requireClient().mcp.auth.remove({ path: { name } });
+    if (raw.error) {
+      throw new AppError(502, 'SDK_ERROR', `removeMcpAuth failed for ${name}: ${JSON.stringify(raw.error)}`);
+    }
+  }
+
+  /**
    * POST /mcp/{name}/disconnect — disconnect a named MCP server.
    *
    * OPC-M4-3: throws AppError on SDK error envelope (never swallows to false).

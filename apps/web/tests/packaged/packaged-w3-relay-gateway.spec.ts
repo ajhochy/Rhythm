@@ -257,6 +257,29 @@ test(titles.send, async ({ page }) => {
       { timeout: 90_000, message: `the scripted turn must complete once: ${transport.diagnostics()}` }).toBe(true);
     expect((await prompt(c1, first)).status, 'retransmit after completion').toBe(204);
 
+    // Generated title: the engine names the chat from its first turn in the runner's title phase, after the answer
+    // completes and before the session idles; the desktop adopts it. Wait for it before the next prompt, as the
+    // phone would. A prompt sent inside that window left the chat untitled in the 9b8b116177 run (see report).
+    let title = '';
+    const engineTitle = async () => {
+      const response = await fetch(`${ENGINE}/session/${encodeURIComponent(sdk)}?directory=${encodeURIComponent(dir)}`, { signal: AbortSignal.timeout(10_000) });
+      return response.ok ? (await response.json() as EngineSession).title.trim() : '';
+    };
+    try {
+      await expect.poll(async () => {
+        title = await engineTitle();
+        const name = (await desktop!.json<Detail>(`/agent-sessions/${session!.id}`)).session.name;
+        return !placeholders.test(title) && name === title;
+      }, { timeout: 60_000, message: `the engine must name the chat and the desktop adopt it: ${transport.diagnostics()}` }).toBe(true);
+    } catch (error) {
+      throw new Error(`${error instanceof Error ? error.message : String(error)}\nat timeout: ${transport.diagnostics()} engine title=${JSON.stringify(title)}; title route: ${await titleRoute(dir)}`);
+    }
+    // The scripted transport answers every auxiliary call with this text: the title came from the engine's own
+    // title call over the session's (scripted) model, not a prompt-derived fallback or a real small model.
+    expect(title, 'the title came from the engine\'s own title call').toBe('Scripted transport');
+    expect(transport.auxiliaryRequests).toBeGreaterThan(0);
+    expect(await listTitle(), 'phone list right after the engine names the chat').toBe(title);
+
     // Turn 2 carries a GIF; then a stale retry of turn 1 arrives after it.
     const second = `${sessions.prefix} relay second ${nonce}`;
     const secondReply = `W3-RELAY-TWO-${nonce}`;
@@ -320,15 +343,9 @@ test(titles.send, async ({ page }) => {
     const ids = live.frames.map(frame => frame.id).filter((id): id is string => Boolean(id));
     expect(ids.length - new Set(ids).size, 'no event id is delivered twice on one stream').toBe(0);
 
-    // Generated title: engine, desktop API, rail (after reload), and both phone lists agree.
-    let title = '';
-    await expect.poll(async () => {
-      const response = await fetch(`${ENGINE}/session/${encodeURIComponent(sdk)}?directory=${encodeURIComponent(dir)}`, { signal: AbortSignal.timeout(10_000) });
-      title = response.ok ? (await response.json() as EngineSession).title.trim() : '';
-      const name = (await desktop!.json<Detail>(`/agent-sessions/${session!.id}`)).session.name;
-      return !placeholders.test(title) && name === title;
-    }, { timeout: 60_000, message: `the engine must name the chat and the desktop adopt it: ${transport.diagnostics()}` }).toBe(true);
-    expect(transport.auxiliaryRequests, 'the title came from the engine\'s own title call').toBeGreaterThan(0);
+    // The generated title survives the second turn: engine, desktop API, rail (after reload), and both phone lists agree.
+    expect(await engineTitle(), 'a later turn never renames the chat').toBe(title);
+    expect((await desktop.json<Detail>(`/agent-sessions/${session.id}`)).session.name).toBe(title);
     expect(await listTitle()).toBe(title);
     const chats = await device.fetch('/mobile-gateway/chat-catalog', { projectId: project.id });
     expect(chats.status).toBe(200);
@@ -360,6 +377,17 @@ test(titles.send, async ({ page }) => {
     if (errors.length) throw new AggregateError(errors, 'owned relay send cleanup failed');
   }
 });
+
+/** Failure-only diagnostic: which model the engine's title call would use (title agent model, else small_model, else the session model). */
+async function titleRoute(dir: string): Promise<string> {
+  try {
+    const query = `?directory=${encodeURIComponent(dir)}`;
+    const [config, agents] = await Promise.all([`${ENGINE}/config${query}`, `${ENGINE}/agent${query}`]
+      .map(url => fetch(url, { signal: AbortSignal.timeout(10_000) }).then(response => response.ok ? response.json() : null)));
+    const titleAgent = Array.isArray(agents) ? (agents as Array<{ name?: string; model?: unknown }>).find(agent => agent.name === 'title') : undefined;
+    return JSON.stringify({ smallModel: (config as { small_model?: unknown } | null)?.small_model ?? null, titleAgent: Boolean(titleAgent), titleAgentModel: titleAgent?.model ?? null });
+  } catch (error) { return `unreadable (${error instanceof Error ? error.name : typeof error})`; }
+}
 
 /** Exact removal of the GIF artifact this case's session hosted (project-scoped, nonce bytes). */
 function cleanupProjectArtifacts(manifest: ReturnType<typeof requireDisposableFixture>, sessionId: string, projectId: string) {

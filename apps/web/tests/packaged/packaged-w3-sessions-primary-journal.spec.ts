@@ -41,6 +41,11 @@ class Primary {
     this.cwd = String(localRows('SELECT cwd FROM agent_sessions WHERE id=?', this.root.id)[0].cwd);
     // Pin the root to the scripted model so no foreground turn can reach a real model.
     this.rootModel = localRows('SELECT model_mode,provider_id,model_id FROM agent_sessions WHERE id=?', this.root.id)[0];
+    // An earlier spec that restored the root to an empty model leaves it to GET /agent-sessions/:id's model backfill,
+    // which re-stamps the root with that spec's last served (now deregistered) smoke-transport-* provider. PATCH
+    // refuses an unauthenticated provider, so the restorable baseline is the empty model the backfill filled.
+    if (/^smoke-transport-/.test(String(this.rootModel.provider_id ?? '')))
+      this.rootModel = { ...this.rootModel, provider_id: null, model_id: null };
     const pinned = await this.api.fetch(`/agent-sessions/${encodeURIComponent(this.root.id)}`, { method: 'PATCH',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ modelMode: 'fixed', providerId: this.transport.providerId, modelId: this.transport.modelId }) });

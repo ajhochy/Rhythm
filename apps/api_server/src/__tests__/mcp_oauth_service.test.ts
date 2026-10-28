@@ -326,6 +326,65 @@ describe('McpOAuthService — self-contained remote OAuth (DCR + PKCE)', () => {
     expect(service.status('canva')).toBe('pending');
   });
 
+  it('retires the engine\'s own pending OAuth flow before writing tokens, then reconnects', async () => {
+    // Regression: the engine's first connect to an OAuth server parks its own pending OAuth transport for
+    // 5 minutes; until it is retired every raw mcp.connect answers "Authorization already pending" without
+    // contacting the server, so a completed consent left the server `failed`. The engine's retire also
+    // deletes its stored entry, so it must happen before our tokens are written or it would erase them.
+    const order: string[] = [];
+    const retire = vi.fn(async (name: string) => {
+      order.push(`retire:${name}`);
+      // What the engine's DELETE /mcp/{name}/auth does to the shared file.
+      if (existsSync(authFile)) {
+        const all = JSON.parse(readFileSync(authFile, 'utf8')) as Record<string, unknown>;
+        delete all[name];
+        writeFileSync(authFile, JSON.stringify(all), 'utf8');
+      }
+    });
+    reconnectSpy.mockImplementation(async (name: string) => {
+      order.push(`reconnect:${name}`);
+      return true;
+    });
+    const retiring = new McpOAuthService({ authFilePath: authFile, reconnect: reconnectSpy, retireEngineFlow: retire, callbackPort: 0 });
+    try {
+      const { authorizationUrl } = await retiring.start('canva', provider.serverUrl);
+      const url = new URL(authorizationUrl);
+      const cbUrl = new URL(url.searchParams.get('redirect_uri')!);
+      cbUrl.searchParams.set('code', 'auth-code-xyz');
+      cbUrl.searchParams.set('state', url.searchParams.get('state')!);
+      expect((await fetch(cbUrl.toString())).status).toBe(200);
+      expect(order).toEqual(['retire:canva', 'reconnect:canva']);
+      const store = JSON.parse(readFileSync(authFile, 'utf8')) as Record<string, any>;
+      expect(store.canva.tokens.accessToken, 'tokens written after the retire survive it').toBe('fake-access-token');
+      expect(retiring.status('canva')).toBe('connected');
+    } finally {
+      await retiring.shutdown();
+    }
+  });
+
+  it('keeps the granted tokens and reconnects when retiring the engine flow fails', async () => {
+    // Regression: an unreachable engine during retire must not throw away a completed consent.
+    reconnectSpy.mockResolvedValue(true);
+    const failing = new McpOAuthService({
+      authFilePath: authFile, reconnect: reconnectSpy, callbackPort: 0,
+      retireEngineFlow: async () => { throw new Error('engine unreachable'); },
+    });
+    try {
+      const { authorizationUrl } = await failing.start('canva', provider.serverUrl);
+      const url = new URL(authorizationUrl);
+      const cbUrl = new URL(url.searchParams.get('redirect_uri')!);
+      cbUrl.searchParams.set('code', 'auth-code-xyz');
+      cbUrl.searchParams.set('state', url.searchParams.get('state')!);
+      expect((await fetch(cbUrl.toString())).status).toBe(200);
+      const store = JSON.parse(readFileSync(authFile, 'utf8')) as Record<string, any>;
+      expect(store.canva.tokens.accessToken).toBe('fake-access-token');
+      expect(reconnectSpy).toHaveBeenCalledWith('canva');
+      expect(failing.status('canva')).toBe('connected');
+    } finally {
+      await failing.shutdown();
+    }
+  });
+
   it('reuses a cached client only when the stored redirectUri marker matches (else re-registers)', async () => {
     // First flow registers a client and persists clientInfo + redirectUri marker.
     await service.start('canva', provider.serverUrl);

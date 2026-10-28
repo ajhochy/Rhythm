@@ -3,9 +3,54 @@
 // only its private request handler), but it also records the FULL text of the provider input that continues a
 // tool call, because the Dayflow provider-admission guard may project that history instead of replaying the raw
 // tool message. No model call: every reply is scripted here.
+import { chmod, mkdir } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { expect, type ObservedApi } from '../feature-test';
 import { ScriptedSessionTransport } from './session-transport-provider';
+
+/**
+ * The one Dayflow journal every journal-binding spec in a qualification fixture must share. Product contract
+ * (DayflowIntegrationService.assertSelectionMayBeApplied, unit test "rejects a journal switch after an owned record
+ * exists"): once the fixture's ledger holds any card, a forgotten one included (it stays as a tombstone), binding a
+ * journal with another path, dev:inode or column set is refused with SOURCE_CHANGED ("The selected Dayflow source
+ * changed."). So a spec must never bind a journal of its own. Each spec adds and removes only its own nonce cards;
+ * AUTOINCREMENT keeps a removed card's id, which is a tombstoned source id, from being handed to a later card.
+ */
+export async function fixtureDayflowJournal(fixtureRoot: string): Promise<string> {
+  const directory = path.join(fixtureRoot, 'dayflow-shared-journal');
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const journal = path.join(directory, 'chunks.sqlite');
+  const db = new DatabaseSync(journal);
+  try {
+    db.exec(`CREATE TABLE IF NOT EXISTS timeline_cards (id INTEGER PRIMARY KEY AUTOINCREMENT, start_ts INTEGER, end_ts INTEGER,
+      title TEXT, summary TEXT, detailed_summary TEXT, category TEXT, subcategory TEXT, metadata TEXT, is_deleted INTEGER DEFAULT 0)`);
+  } finally { db.close(); }
+  await chmod(journal, 0o600);
+  return journal;
+}
+
+export type DayflowCard = { start: number; title: string; summary: string; deleted?: boolean };
+
+/** Adds 30-minute Work cards and returns their ids, in order. */
+export function addDayflowCards(journal: string, cards: DayflowCard[]): number[] {
+  const db = new DatabaseSync(journal);
+  try {
+    const insert = db.prepare('INSERT INTO timeline_cards (start_ts, end_ts, title, summary, category, is_deleted) VALUES (?, ?, ?, ?, ?, ?)');
+    return cards.map(card => Number(insert.run(card.start, card.start + 1_800, card.title, card.summary, 'Work', card.deleted ? 1 : 0).lastInsertRowid));
+  } finally { db.close(); }
+}
+
+/** Removes exactly the given card ids (a spec's own), leaving the journal's identity bound for the next spec. */
+export function removeDayflowCards(journal: string, ids: number[]) {
+  if (!ids.length) return;
+  const db = new DatabaseSync(journal);
+  try {
+    const remove = db.prepare('DELETE FROM timeline_cards WHERE id = ?');
+    for (const id of ids) remove.run(id);
+  } finally { db.close(); }
+}
 
 type ChatMessage = { role?: unknown; content?: unknown; tool_call_id?: unknown; tool_calls?: unknown };
 

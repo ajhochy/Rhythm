@@ -27,7 +27,7 @@ const ownedApiErrorLines = new Map<string, number>();
 let ownedEngineRestart = false;
 // Exactly what the API logs while an engine it owns restarts and its bridge reattaches.
 const ENGINE_RESTART_LINES = [
-  /^\[api_server\] \[ERROR\] \[OpencodeClientService\] (getSessionStatuses|subscribeToGlobalEvents) failed: TypeError: fetch failed$/,
+  /^\[api_server\] \[ERROR\] \[OpencodeClientService\] (getSessionStatuses|subscribeToGlobalEvents|listPermissions) failed: TypeError: fetch failed$/,
   /^\[api_server\] \[ERROR\] \[OpencodeStreamBridge\] ensureGlobalStream: no global stream available$/,
   /^\[api_server\] \[ERROR\] \[OpencodeStreamBridge\] global stream error: (TypeError: terminated|DOMException \[AbortError\]: This operation was aborted)$/,
   /^\[api_server\] \[ERROR\] \[OpencodeStreamBridge\] ENGINE IDENTITY CHANGED \(\d+:[\w-]+ -> \d+:[\w-]+\) — reattaching bridge and rerunning recovery$/,
@@ -471,6 +471,7 @@ export const test = packagedTest.extend<{ tasks: OwnedRecords; sessions: OwnedRe
         line.includes(`Handled NOT_FOUND GET /agent-sessions/${id} — AgentSession not found`)
         || line.includes(`Handled NOT_FOUND GET /agent-sessions/${id}?transcriptLimit=50 — AgentSession not found`)
         || line.includes(`Handled NOT_FOUND GET /agent-sessions/${id}/pending-permissions — AgentSession not found`)
+        || line.includes(`Handled NOT_FOUND GET /agent-sessions/${id}/messages?limit=200 — AgentSession not found`)
         || line.includes(`Handled NOT_FOUND GET /agent-sessions/${id}/model-provenance — AgentSession not found`)));
       const unplanned = unexpected.filter(line => ![...expiredOwnedApprovalIds].some(id =>
         line.includes(`Handled FORBIDDEN PATCH /agent-approvals/${id} — This approval expired; ask for a new proposal`)));

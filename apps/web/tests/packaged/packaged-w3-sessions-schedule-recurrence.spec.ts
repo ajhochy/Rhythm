@@ -5,7 +5,7 @@ import type { Page } from '@playwright/test';
 import { API, ObservedApi, assertResponse, expect, localRows, responseFor, test, waitForApiEngineReadiness, type Row } from './feature-test';
 import { waitForSignedIn } from './packaged-app';
 import {
-  completedAssistants, createOwnedProfile, deleteOwnedProfile, engineMessages, expandRailGroup, preserveRailGroups,
+  completedAssistants, createOwnedProfile, deleteOwnedProfile, engineMessages, expandRailGroup,
   refreshEngine, requireDisposableFixture, scriptedProfileFields, textOf,
 } from './helpers/w2-sessions-fixture';
 import { W3ScriptedTransport } from './helpers/w3-sessions-transport';
@@ -17,6 +17,8 @@ type SessionRow = Row & { cwd: string; sdkSessionId: string | null; category: st
   ownerUserId: number | null; profileId: string | null; parentSessionId: string | null };
 
 const MINUTE = 60_000;
+// ponytail: helpers/w2-sessions-fixture.ts preserveRailGroups binds the pre-restart page; its key, restored on the live one.
+const RAIL_GROUPS_KEY = 'rhythm-agents-projects-open';
 
 async function openSchedules(page: Page): Promise<ObservedApi> {
   const pending = responseFor(page, 'GET', '/agent-schedules');
@@ -46,11 +48,11 @@ test('[AI GAP:agent-schedules-crud-and-manual-run] [AI GAP:scheduled-run-visible
   let api: ObservedApi | undefined;
   let transport: W3ScriptedTransport | undefined;
   let schedule: Schedule | undefined;
-  let restoreRail: (() => Promise<void>) | undefined;
+  let railBefore: string | null | undefined;
   let primary: unknown;
   try {
     api = await openSchedules(page);
-    restoreRail = await preserveRailGroups(page);
+    railBefore = await page.evaluate(key => localStorage.getItem(key), RAIL_GROUPS_KEY);
     transport = new W3ScriptedTransport(api);
     await transport.start(`[smoke] w3recur${n}`);
     await createOwnedProfile(api, { id: profileId, label: profileLabel, schedulable: true, sessionSelectable: false,
@@ -157,7 +159,11 @@ test('[AI GAP:agent-schedules-crud-and-manual-run] [AI GAP:scheduled-run-visible
     primary = error;
   } finally {
     const errors: string[] = [];
-    try { await restoreRail?.(); } catch (error) { errors.push(String(error)); }
+    // After packaged.restart() the test-scoped `page` is closed: restore the rail on the live page.
+    if (railBefore !== undefined) try {
+      await live.evaluate(({ key, value }) => { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value); },
+        { key: RAIL_GROUPS_KEY, value: railBefore });
+    } catch (error) { errors.push(`rail: ${String(error)}`); }
     try { await live.goto('rhythm://app/index.html#/tasks'); } catch (error) { errors.push(String(error)); }
     if (api) {
       const owned = () => localRows('SELECT id,created_by_user_id,last_run_status,enabled FROM agent_scheduled_tasks WHERE name=? AND prompt=?', name, prompt);

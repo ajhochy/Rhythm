@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { chmod, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import type { Page } from '@playwright/test';
 import { expect, OwnedRecords, test, type Row } from './feature-test';
 import { companionFixture, storeHashes } from './helpers/w2-companions-fixture';
-import { DAYFLOW_SEARCH_ENGINE_TOOL, DayflowToolTransport, type DayflowToolStep } from './helpers/w3-companions-dayflow-transport';
+import {
+  addDayflowCards, DAYFLOW_SEARCH_ENGINE_TOOL, DayflowToolTransport, fixtureDayflowJournal, removeDayflowCards, type DayflowToolStep,
+} from './helpers/w3-companions-dayflow-transport';
 
 // The receiving path: a UI-committed Dayflow import is released to an agent only through the signed
 // rhythm_search_dayflow_activity tool inside a chat of the consented owner/project (generic memory injection
@@ -24,19 +25,15 @@ async function ownedIds(page: Page) {
   return page.locator('[data-testid^="dayflow-forget-"]').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-testid')!.slice('dayflow-forget-'.length)));
 }
 
-/** One card on yesterday (UTC): inside the automatic window (today plus two prior days) the evidence reader admits. */
-async function createJournal(root: string, token: string) {
-  const journal = path.join(root, 'chunks.sqlite');
+/** One card on yesterday (UTC), inside the automatic window (today plus two prior days) the evidence reader admits,
+ * in the fixture's shared journal: an earlier import in this fixture (packaged-w2-companions-dayflow.spec.ts) leaves a
+ * ledger tombstone, after which the product refuses any other journal identity (see fixtureDayflowJournal). */
+async function addCard(fixtureRoot: string, token: string) {
+  const journal = await fixtureDayflowJournal(fixtureRoot);
   const day = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
   const start = Math.floor(Date.parse(`${day}T12:00:00Z`) / 1000);
-  const db = new DatabaseSync(journal);
-  try {
-    db.exec(`CREATE TABLE timeline_cards (id INTEGER PRIMARY KEY, start_ts INTEGER, end_ts INTEGER, title TEXT, summary TEXT,
-      detailed_summary TEXT, category TEXT, subcategory TEXT, metadata TEXT, is_deleted INTEGER DEFAULT 0)`);
-    db.prepare('INSERT INTO timeline_cards VALUES (1, ?, ?, ?, ?, NULL, ?, NULL, NULL, 0)').run(start, start + 1_800, `[smoke] ${token}`, `[smoke] ${token} rehearsal planning`, 'Work');
-  } finally { db.close(); }
-  await chmod(journal, 0o600);
-  return { journal, day };
+  const cards = addDayflowCards(journal, [{ start, title: `[smoke] ${token}`, summary: `[smoke] ${token} rehearsal planning` }]);
+  return { journal, day, cards };
 }
 
 async function sendInSession(page: Page, sessionId: string, prompt: string) {
@@ -58,9 +55,7 @@ test('[AI GAP:DAYFLOW-03] a UI-committed Dayflow import reaches the provider inp
   const fixture = companionFixture('Dayflow receiving context');
   const nonce = randomUUID().slice(0, 8);
   const token = `Dayflow receiving card ${nonce}`;
-  const root = await mkdtemp(path.join(fixture.fixtureRoot, 'dayflow-receiving-'));
-  await chmod(root, 0o700);
-  const { journal, day } = await createJournal(root, token);
+  const { journal, day, cards } = await addCard(fixture.fixtureRoot, token);
   const before = await storeHashes([journal]);
   const records = new OwnedRecords(page, 'sessions', 'dayflow-receiving');
   const projectName = records.prefix;
@@ -182,6 +177,8 @@ test('[AI GAP:DAYFLOW-03] a UI-committed Dayflow import reaches the provider inp
       await page.getByTestId('dayflow-disable').click();
       await expect(notice).toHaveText('Dayflow disabled. Existing observations remain available to forget.');
     });
+    // Only this test's own card; the journal file (its bound identity) stays for the next spec in the fixture.
+    await attempt(async () => removeDayflowCards(journal, cards));
     await attempt(() => records.cleanup({ keepDirectory: true }));
     if (transport) await attempt(() => transport!.cleanup());
     if (records.api) await attempt(async () => {
@@ -190,7 +187,7 @@ test('[AI GAP:DAYFLOW-03] a UI-committed Dayflow import reaches the provider inp
       if (projectId) expect(owned.map(row => row.id)).toContain(projectId);
       for (const row of owned) expect((await records.api!.fetch(`/projects/${encodeURIComponent(row.id)}`, { method: 'DELETE' })).status, 'owned project deletion').toBe(204);
     });
-    for (const directory of [root, projectDir, controlDir]) await rm(directory, { recursive: true, force: true });
+    for (const directory of [projectDir, controlDir]) await rm(directory, { recursive: true, force: true });
     if (errors.length && failure === undefined) throw new AggregateError(errors, 'Dayflow receiving cleanup failed');
   }
 });

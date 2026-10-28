@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import type { Page } from '@playwright/test';
 import { expect, OwnedRecords, test } from './feature-test';
 import { companionFixture, storeHashes } from './helpers/w2-companions-fixture';
+import { addDayflowCards, fixtureDayflowJournal, removeDayflowCards } from './helpers/w3-companions-dayflow-transport';
 
 /** Pids of any running Dayflow.app main executable (the operator's own copy included, so only a NEW pid counts). */
 function dayflowPids(): number[] {
@@ -46,21 +46,18 @@ test('[AI GAP:DAYFLOW-01] a Dayflow artifact that fails validation is shown unav
 const DATE = '2026-10-01';
 const at = (hour: number) => Math.floor(Date.UTC(2026, 9, 1, hour, 0, 0) / 1000);
 
-async function createJournal(root: string, nonce: string) {
-  const journal = path.join(root, 'chunks.sqlite');
-  const db = new DatabaseSync(journal);
-  try {
-    db.exec(`CREATE TABLE timeline_cards (id INTEGER PRIMARY KEY, start_ts INTEGER, end_ts INTEGER, title TEXT, summary TEXT,
-      detailed_summary TEXT, category TEXT, subcategory TEXT, metadata TEXT, is_deleted INTEGER DEFAULT 0)`);
-    const insert = db.prepare('INSERT INTO timeline_cards VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, NULL, ?)');
-    insert.run(1, at(10), at(10) + 1_800, `[smoke] Dayflow card A ${nonce}`, `[smoke] Dayflow card A ${nonce}`, 'Work', 0);
-    insert.run(2, at(11), at(11) + 1_800, `[smoke] Dayflow card B ${nonce}`, `[smoke] Dayflow card B ${nonce} https://example.invalid/notes?token=qualification-only`, 'Work', 0);
+/** This test's cards in the fixture's shared journal: after any import in a fixture the product refuses every other
+ * journal identity (SOURCE_CHANGED), so all journal-binding specs share one file (see fixtureDayflowJournal). */
+async function createJournal(fixtureRoot: string, nonce: string) {
+  const journal = await fixtureDayflowJournal(fixtureRoot);
+  const cards = addDayflowCards(journal, [
+    { start: at(10), title: `[smoke] Dayflow card A ${nonce}`, summary: `[smoke] Dayflow card A ${nonce}` },
+    { start: at(11), title: `[smoke] Dayflow card B ${nonce}`, summary: `[smoke] Dayflow card B ${nonce} https://example.invalid/notes?token=qualification-only` },
     // A synthetic credential-shaped summary: never a real secret, but it must be withheld from preview.
-    insert.run(3, at(12), at(12) + 1_800, `[smoke] Dayflow card C ${nonce}`, `[smoke] Dayflow card C ${nonce} api_key= qualification-not-a-secret`, 'Work', 0);
-    insert.run(4, at(13), at(13) + 1_800, `[smoke] Dayflow card D ${nonce}`, `[smoke] Dayflow card D ${nonce}`, 'Work', 1);
-  } finally { db.close(); }
-  await chmod(journal, 0o600);
-  return journal;
+    { start: at(12), title: `[smoke] Dayflow card C ${nonce}`, summary: `[smoke] Dayflow card C ${nonce} api_key= qualification-not-a-secret` },
+    { start: at(13), title: `[smoke] Dayflow card D ${nonce}`, summary: `[smoke] Dayflow card D ${nonce}`, deleted: true },
+  ]);
+  return { journal, cards };
 }
 
 function statusValue(page: Page, term: string) {
@@ -80,7 +77,7 @@ test('[AI GAP:DAYFLOW-03] a sanitized read-only journal is checked, consented, p
   const nonce = randomUUID().slice(0, 8);
   const root = await mkdtemp(path.join(fixture.fixtureRoot, 'dayflow-journal-'));
   await chmod(root, 0o700);
-  const journal = await createJournal(root, nonce);
+  const { journal, cards } = await createJournal(fixture.fixtureRoot, nonce);
   const malformed = path.join(root, 'malformed.sqlite');
   await writeFile(malformed, 'not a Dayflow journal\n', { mode: 0o600, flag: 'wx' });
   const before = await storeHashes([journal, malformed]);
@@ -191,6 +188,8 @@ test('[AI GAP:DAYFLOW-03] a sanitized read-only journal is checked, consented, p
     if (imported) await forget(page, imported).catch(() => undefined);
     if (consented) await consent('revoke').catch(() => undefined);
     if (enabled) await disable(page).catch(() => undefined);
+    // Only this test's cards; the journal file (its bound identity) stays for the next spec in the fixture.
+    removeDayflowCards(journal, cards);
     await rm(root, { recursive: true, force: true });
     const cleanupErrors: unknown[] = [];
     try { await consentRecords.cleanup({ keepDirectory: true }); } catch (error) { cleanupErrors.push(error); }

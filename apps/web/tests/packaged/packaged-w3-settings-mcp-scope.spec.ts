@@ -94,8 +94,10 @@ if (!manifestPath) {
       const pinned = await sessions.api!.fetch(`/agent-sessions/${encodeURIComponent(session.id)}`, { method: 'PATCH',
         headers: { 'content-type': 'application/json' }, body: JSON.stringify({ modelMode: 'fixed', providerId: transport.providerId, modelId: transport.modelId }) });
       expect(pinned.status).toBe(200);
-      const policy = localRows('SELECT mcp_allowed_tools_json FROM agent_sessions WHERE id=?', session.id)[0]?.mcp_allowed_tools_json;
-      expect(typeof policy === 'string' ? JSON.parse(policy) : policy, 'the session must carry the profile scope').toEqual(scope);
+      // Contract (ws_gateway #765, as packaged-ai-private-mcp-profile-scope asserts): POST /agent-sessions persists a
+      // scope only for an explicit mcpRole; a profile's scope is resolved and written onto the row by the first turn.
+      const scopeRow = () => localRows('SELECT mcp_role,mcp_allowed_tools_json FROM agent_sessions WHERE id=?', session.id)[0];
+      expect(scopeRow()).toEqual({ mcp_role: null, mcp_allowed_tools_json: null });
 
       await page.reload();
       await page.getByTestId(`session-${session.id}`).click();
@@ -121,6 +123,9 @@ if (!manifestPath) {
       const allowedPing = await dispatch('allowed-rhythm-ping', 'rhythm_rhythm_ping');
       expect(allowedPing.status, allowedPing.detail).toBe('completed');
       expect(DENIED.test(allowedPing.result)).toBe(false);
+      const policy = scopeRow();
+      expect(policy?.mcp_role, 'the first turn must record the profile as the session scope').toBe(transport.profileId);
+      expect(JSON.parse(String(policy?.mcp_allowed_tools_json)), 'the session must carry the profile scope').toEqual(scope);
       const allowedList = await dispatch('allowed-second-list', `${name}_rhythm_list_tasks`);
       expect(allowedList.status, allowedList.detail).toBe('completed');
       expect(DENIED.test(allowedList.result)).toBe(false);

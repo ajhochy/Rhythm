@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Page } from '@playwright/test';
@@ -90,11 +90,18 @@ test('[AI GAP:HERMES-02][CROSS-01] a foreign frame cannot reach the Hermes inten
   } finally { guests.stop(); }
 });
 
-test('[AI GAP:CROSS-01] owner A\'s Hermes history is visible in both Hermes and Bot Crossing, a deleted or sibling-owner Hermes session reaches neither, and revoking Bot Crossing\'s Hermes source removes it there only @tier:no-model', async ({ page }) => {
+test('[AI GAP:CROSS-01] owner A\'s Hermes history is visible in both Hermes and Bot Crossing, a deleted or sibling-owner Hermes session reaches neither, and revoking Bot Crossing\'s Hermes source removes it there only @tier:no-model', async ({ page, sessions }) => {
   // Bug: Bot Crossing reads a Hermes home other than the owner's (the sibling owner's sessions appear), a deleted
   // Hermes session resurfaces in either surface, or disabling the Hermes source in one surface leaves its rows in
   // Bot Crossing or breaks the embedded Hermes child's own history.
   const { fixture, ids, ownedTitle, staleTitle, foreignTitle } = seededHermes();
+  // Positive control from the still-enabled Rhythm source: after the revoke its row proves the list re-attached and
+  // read a fresh inventory, so the Hermes row's absence is not just an unloaded rail, and the host inventory read
+  // below never races the attach (the preload then sends no attachment: "Invalid Bot Crossing inventory page").
+  sessions.directory = await mkdtemp(path.join(fixture.fixtureRoot, 'hermes-colony-control-'));
+  await chmod(sessions.directory, 0o700);
+  await sessions.open();
+  const controlTitle = String((await sessions.create(' colony control')).name);
   const desktop = await hermesDesktop(page);
   await waitForHermesUsable(desktop);
   const hermesIds = await allHermesIds(desktop);
@@ -127,7 +134,8 @@ test('[AI GAP:CROSS-01] owner A\'s Hermes history is visible in both Hermes and 
     const after = await page.evaluate(() => (window as any).rhythmShell.colonyView.setSource('hermes', false));
     expect(after).toMatchObject({ enabled: true, sources: expect.arrayContaining([{ id: 'hermes', enabled: false }]) });
     await withColonyMode(page, 'list', async () => {
-      await expect(page.locator('[role="option"]').filter({ hasText: ownedTitle }), 'a revoked source must leave Bot Crossing on the next inventory').toHaveCount(0, { timeout: 60_000 });
+      await railRecord(page, controlTitle);
+      await expect(page.locator('[role="option"]').filter({ hasText: ownedTitle }), 'a revoked source must leave Bot Crossing on the next inventory').toHaveCount(0);
       const inventory = await hostInventory(page);
       expect(inventory.threads.filter(thread => String(thread.id).startsWith('hermes:'))).toEqual([]);
     });
