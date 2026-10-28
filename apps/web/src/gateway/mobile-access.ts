@@ -1,3 +1,4 @@
+import { humanApprovalCapability } from '../security/humanApprovalSigner';
 import type { GatewayMode } from '.';
 
 // Canonical desktop access states — apps/api_server/src/services/tailscale_serve_service.ts:8-13.
@@ -50,7 +51,8 @@ export interface MobileAccessGateway {
 }
 
 export class MobileAccessGatewayError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  readonly status: number;
+  constructor(status: number, message: string) { super(message); this.status = status; }
 }
 
 const failureText = (status: number): string => ({
@@ -85,22 +87,23 @@ export function createFixtureMobileAccessGateway(): MobileAccessGateway {
   };
 }
 
-export function createLiveMobileAccessGateway(apiBase: string, token: string | undefined, fetcher: typeof fetch = fetch): MobileAccessGateway {
+export function createLiveMobileAccessGateway(apiBase: string, token: string | undefined, fetcher: typeof fetch = fetch, nativeCapability: () => Promise<string> = humanApprovalCapability): MobileAccessGateway {
   if (!token?.trim()) throw new Error('Live configuration error: an explicit live token is required');
   // requireDesktopHumanCapability (apps/api_server/src/security/human_approval_security.ts:89-125)
-  // gates every one of these routes behind the signed desktop app's Keychain capability digest. Same
-  // precedent as apps/web/src/gateway/approvals.ts's HumanApprovalMaterial: no signer exists in this
-  // renderer yet, so the capability is an explicit, optional caller-supplied parameter — never
-  // fabricated or cached here. Until a native bridge exists, calls made without it legitimately 403,
-  // and the page must render that as a bounded error rather than crash.
-  const request = (path: string, init: RequestInit = {}, capability?: string) => fetcher(`${apiBase}/mobile-gateway${path}`, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(capability ? { 'X-Rhythm-Human-Approval': capability } : {}),
-      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-    },
-  });
+  // gates every one of these routes behind the signed desktop app's Keychain capability digest. Like
+  // approvals.ts, an explicit caller capability wins; otherwise the native bridge supplies it. If the
+  // bridge is unavailable the call goes without it, legitimately 403s, and the page shows a bounded error.
+  const request = async (path: string, init: RequestInit = {}, explicit?: string) => {
+    const capability = explicit ?? await nativeCapability().catch(() => undefined);
+    return fetcher(`${apiBase}/mobile-gateway${path}`, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(capability ? { 'X-Rhythm-Human-Approval': capability } : {}),
+        ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+      },
+    });
+  };
   return {
     mode: 'live',
     diagnose: (capability) => response<MobileAccessDiagnostic>(request('/access', {}, capability)),

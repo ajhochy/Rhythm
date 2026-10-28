@@ -18,6 +18,7 @@ const aiTestMatch = [
   'packaged-coordinator-*.spec.ts',
   'packaged-session-transport-*.spec.ts',
   'packaged-w2-*.spec.ts',
+  'packaged-w3-*.spec.ts',
   'packaged-approval-expiry.spec.ts',
   'packaged-model-router.spec.ts',
 ];

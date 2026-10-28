@@ -89,6 +89,14 @@ export function magazineBundle(html: string) {
   return { html: html.replace(/<meta\s+http-equiv="Content-Security-Policy"[^>]*>/i, ''), css: '', js: MAGAZINE_SCRIPT };
 }
 
+/** True when the magazine's current run still exists and was created after `run`. */
+async function isNewerRun(research: ResearchGateway, projectId: string, currentRunId: string, run: ResearchProjectRun): Promise<boolean> {
+  try {
+    const current = await research.getRun(projectId, currentRunId);
+    return Date.parse(current.createdAt) > Date.parse(run.createdAt);
+  } catch { return false; }
+}
+
 /**
  * Publish (or update in place) the project's magazine for `run`. Idempotent: the same run with the
  * same bytes is a no-op; the same run with changed bytes is a new bundle revision but no new
@@ -107,6 +115,9 @@ export async function publishMagazine(research: ResearchGateway, liveArtifacts: 
   }
   if (existing && !existing.deletedAt) {
     const state = magazineState(existing.state) ?? { kind: 'research-magazine' as const, projectId: project.id, runId: run.id, versions: [], comments: [] };
+    // The living magazine only moves forward: viewing an older run must not overwrite the newer report
+    // or append the old run as the newest version.
+    if (state.runId !== run.id && await isNewerRun(research, project.id, state.runId, run)) return existing.id;
     const known = state.versions.some((entry) => entry.runId === run.id);
     if (existing.currentBundleHash !== bundleHash) await liveArtifacts.updateBundle(existing.id, existing.currentBundleRevision, bundle);
     if (!known || state.runId !== run.id) {

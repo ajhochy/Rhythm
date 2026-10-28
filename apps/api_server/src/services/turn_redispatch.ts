@@ -227,6 +227,13 @@ export function onSessionError(
   ) {
     const providerID = st?.currentProviderID ?? retained.get(localSessionId)?.model?.providerID;
     if (beginHandoff(localSessionId, providerID, message, errorClass)) return 'cascade';
+    // No fallback tier serves this provider (a custom provider): nothing can hop, so the
+    // error is final. Deferring it would end the turn idle with no visible error.
+    if (handoffs.get(localSessionId)?.phase === 'active'
+      && providerID && !getConfiguredFallbackChain().some((tier) => tier.providerID === providerID)) {
+      handoffs.delete(localSessionId);
+      return 'finalize';
+    }
     // A rate-limit/auth event racing an already-started handoff belongs to the
     // interrupted attempt; never finalize it over the replacement prompt.
     return 'defer';

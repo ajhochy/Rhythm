@@ -63,8 +63,25 @@ function computeDateOffset(baseDate: string | null, daysOffset: number): string 
   return date.toISOString().slice(0, 10);
 }
 
-function scheduleToTargetDay(dateString: string | null, targetDay: number): string | null {
-  if (!dateString) return null;
+const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+
+/**
+ * UTC weekday (0 = Sunday) for an auto_schedule `targetDay`. The Automations builder stores what the
+ * person typed ("thursday"); numeric 0-6 and ISO 7 (Sunday) stay accepted. Absent keeps the historical
+ * Monday default; anything else is unschedulable rather than silently moved to Monday.
+ */
+function targetWeekday(value: unknown): number | null {
+  if (value == null || (typeof value === 'string' && !value.trim())) return 1;
+  const name = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  const named = WEEKDAYS.findIndex((day) => day === name || day.slice(0, 3) === name);
+  if (named >= 0) return named;
+  const day = asNumber(value);
+  return day != null && Number.isInteger(day) && day >= 0 && day <= 7 ? day % 7 : null;
+}
+
+function scheduleToTargetDay(dateString: string | null, targetDay: number | null): string | null {
+  // Any other value never matches getUTCDay() and would spin the event loop forever.
+  if (!dateString || targetDay == null || !Number.isInteger(targetDay) || targetDay < 0 || targetDay > 6) return null;
   const normalized = dateString.includes('T') ? dateString.slice(0, 10) : dateString;
   const date = new Date(`${normalized}T00:00:00Z`);
   if (Number.isNaN(date.getTime())) return null;
@@ -402,7 +419,7 @@ export class AutomationEngineService {
       }
     }
     const scheduledDate = autoSchedule
-      ? scheduleToTargetDay(dueDate, asNumber(config.targetDay) ?? 1)
+      ? scheduleToTargetDay(dueDate, targetWeekday(config.targetDay))
       : scheduleToWeekdayInSameWeek(
           dueBase,
           asNumber(config.targetDayOfWeek) ?? -1,

@@ -304,6 +304,16 @@ export class McpOAuthService {
     return this.statuses.get(name) ?? 'unknown';
   }
 
+  /**
+   * Forget a removed server: its pending flow, status, and stored client + tokens in mcp-auth.json.
+   * Without this a re-added server with the same name/URL reconnects on the old grant with no consent.
+   */
+  forget(name: string): void {
+    this.pending.delete(name);
+    this.statuses.delete(name);
+    this.store.delete(name);
+  }
+
   /** The loopback callback URL the provider redirects back to. */
   callbackUrl(): string {
     const port = this.boundPort ?? this.configuredPort;

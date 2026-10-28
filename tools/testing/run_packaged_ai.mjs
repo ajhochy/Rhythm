@@ -106,6 +106,13 @@ execFileSync('git', ['diff', '--exit-code', revision, '--', ...productPaths], { 
 const untracked = execFileSync('git', ['ls-files', '--others', '--exclude-standard', '--', ...productPaths], { cwd: root, encoding: 'utf8' });
 if (untracked.trim()) throw new Error('Untracked product sources require a fresh local build identity before qualification');
 const syntheticIndex = args.indexOf('--synthetic');
+// An operator's ANTHROPIC_CLI_VERSION override would bypass the vendored engine claim under test; fixture
+// launches inherit everything else.
+function fixtureEnvironment() {
+  if (!manifestPath) return process.env;
+  const { ANTHROPIC_CLI_VERSION: _operatorOverride, ...inherited } = process.env;
+  return inherited;
+}
 let manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
 let createdFixture;
 if (syntheticIndex >= 0) {
@@ -126,7 +133,7 @@ const result = spawnSync(process.execPath, [
   'test', '-c', 'tests/packaged/packaged-ai-playwright.config.ts', ...args,
 ], {
   cwd: path.join(root, 'apps/web'), stdio: 'inherit',
-  env: { ...process.env, RHYTHM_PACKAGED_APP: app, RHYTHM_FEATURE_EXPECTED_REVISION: revision,
+  env: { ...fixtureEnvironment(), RHYTHM_PACKAGED_APP: app, RHYTHM_FEATURE_EXPECTED_REVISION: revision,
     ...(manifestPath ? { RHYTHM_QUALIFICATION_FIXTURE_MANIFEST: manifestPath,
       RHYTHM_WORKSTREAMS_ENABLED: 'true', RHYTHM_MANAGED_CONTEXT_EXPORTS: '1',
       RHYTHM_RECIPE_WORKFLOWS_ENABLED: 'true' } : {}) },

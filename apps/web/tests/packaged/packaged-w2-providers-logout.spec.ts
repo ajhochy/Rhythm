@@ -46,12 +46,16 @@ if (!manifestPath) {
     await page.goto('rhythm://app/index.html#/settings?settingsSection=accounts');
     let confirmation = '';
     page.once('dialog', dialog => { confirmation = dialog.message(); void dialog.accept(); });
-    const replacement = context.waitForEvent('page', { timeout: 45_000 });
     await page.getByRole('button', { name: 'Sign out', exact: true }).click();
-    const fresh = await replacement;
     signedOut = true;
     expect(confirmation).toBe('Sign out of Rhythm on this device?');
     await expect.poll(() => page.isClosed(), { timeout: 20_000, message: 'logout must destroy the signed-in window' }).toBe(true);
+    // Find the replacement shell the way the Hermes logout case does. A one-shot context 'page' event missed it in
+    // the 7736318860 window although the trace shows the new window requesting rhythm://app/index.html 2 ms after the
+    // old one closed, so the product did open it.
+    const findShell = () => context.pages().find(candidate => !candidate.isClosed() && candidate !== page && candidate.url().startsWith('rhythm://app'));
+    await expect.poll(() => Boolean(findShell()), { timeout: 60_000, message: 'logout must open a fresh shell window' }).toBe(true);
+    const fresh = findShell()!;
     await fresh.waitForURL(/^rhythm:\/\/app\//, { timeout: 30_000 });
     await expect(fresh.getByRole('heading', { name: 'Sign in to Rhythm' })).toBeVisible({ timeout: 30_000 });
     await expect(fresh.locator('#main-content')).toHaveCount(0);

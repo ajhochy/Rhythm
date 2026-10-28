@@ -120,6 +120,23 @@ describe('auth failures hop the cascade', () => {
     expect(cascadeDeps.persistDecision).toHaveBeenCalledTimes(3);
   });
 
+  // Bug caught: a rejected key on a provider with no fallback tier (a custom OpenAI-compatible provider)
+  // was 'defer'red as if a handoff were racing it, so no error was broadcast or persisted and the turn
+  // ended idle with an empty reply.
+  it('an auth or rate-limit failure on a provider outside the fallback chain finalizes visibly', () => {
+    for (const [message, statusCode] of [['custom 401', 401], ['custom 429', 429]] as const) {
+      _resetForTests();
+      retainTurn(SID, {
+        sdkSessionId: SDK,
+        data: 'prompt',
+        cwd: '/tmp/work',
+        model: { providerID: 'smoke-custom-provider', modelID: 'scripted' },
+        mcpRoleConfig: null,
+      });
+      expect(onSessionError(SID, message, { name: 'APIError', data: { statusCode } }), message).toBe('finalize');
+    }
+  });
+
   it('non-auth, non-rate-limit errors still finalize (unchanged)', () => {
     seedAnthropicTurn();
     expect(

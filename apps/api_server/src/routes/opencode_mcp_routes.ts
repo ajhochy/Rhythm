@@ -526,6 +526,8 @@ opencodeMcpRouter.delete(
     try {
       const { name } = req.params;
       await opencodeClient.removeMcp(name);
+      // Remove also revokes local consent: drop the stored OAuth client + tokens.
+      mcpOAuthService.forget(name);
       res.status(204).end();
     } catch (err) {
       next(err);

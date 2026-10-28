@@ -36,11 +36,15 @@ test('[AI GAP:sessions-crud] a real task-tool delegate turn creates, runs and re
   // Regression caught: the existing child proofs create children directly in the engine; a real delegate tool call could
   // spawn a child the API never reconciled (no parent/owner/project), run it on the wrong model or directory, or leave
   // the child's engine session behind after the parent is permanently deleted.
+  // Interactive chat sessions deliberately confine the engine task tool to the native `general`/`explore` subagents
+  // (INTERACTIVE_TASK_PERMISSION, the session's last rules); named Rhythm profiles are delegated through
+  // rhythm_delegate_async. A task call naming a profile is denied by design (seen in the 7736318860 window), so the
+  // real task-tool child here is `general`, which inherits the manager's deny-all scope and only answers.
   test.setTimeout(360_000);
   const manifest = requireDisposableFixture();
   const sessions = new OwnedRecords(page, 'sessions', 'w2-task-delegate');
   const n = randomUUID().slice(0, 8);
-  const childId = `smoke-w2-child-${n}`;
+  const childId = 'general';
   const managerId = `smoke-w2-tmgr-${n}`;
   const token = `W2CHILD${n.toUpperCase()}`;
   let api: ObservedApi | undefined;
@@ -55,15 +59,13 @@ test('[AI GAP:sessions-crud] a real task-tool delegate turn creates, runs and re
     restoreRail = await preserveRailGroups(page);
     await requirePaidLuna(api, manifest);
     sessions.directory = await mkdtemp('/private/tmp/rhythm-w2-task-delegate-');
-    await createOwnedProfile(api, { id: childId, label: `${sessions.prefix} child`, sessionSelectable: false, schedulable: false, ...LUNA,
-      corePermissionsJson: JSON.stringify({ '*': 'deny' }),
-      systemPrompt: 'You are a delegated test subagent. Never use tools. Reply with exactly the token you are given and nothing else.' }, profiles);
-    await createOwnedProfile(api, { id: managerId, label: `${sessions.prefix} manager`, isManager: true, sessionSelectable: true, ...LUNA,
-      allowedDelegatesJson: JSON.stringify([childId]), corePermissionsJson: JSON.stringify({ '*': 'deny', task: 'allow' }),
-      systemPrompt: `When asked to delegate, call the task tool exactly once with subagent_type="${childId}" and pass the user's token in the prompt. `
+    await createOwnedProfile(api, { id: managerId, label: `${sessions.prefix} manager`, sessionSelectable: true, ...LUNA,
+      corePermissionsJson: JSON.stringify({ '*': 'deny', task: 'allow' }),
+      systemPrompt: `When asked to delegate, call the task tool exactly once with subagent_type="${childId}" and a prompt that tells the `
+        + 'subagent to use no tools and reply with exactly the user\'s token and nothing else. '
         + 'Never use any other tool and never answer directly. After the task returns, reply with exactly the token the subagent returned.' }, profiles);
     await refreshEngine(api);
-    await waitForProjectedAgents(api, sessions.directory, [managerId, childId]);
+    await waitForProjectedAgents(api, sessions.directory, [managerId]);
 
     await page.reload();
     await page.getByTestId('new-session-advanced').click();
@@ -149,9 +151,7 @@ test('[AI GAP:sessions-crud] a real task-tool delegate turn creates, runs and re
     }
     try { await sessions.cleanup(); } catch (error) { errors.push(error); }
     if (api) {
-      for (const [id, label] of [[managerId, `${sessions.prefix} manager`], [childId, `${sessions.prefix} child`]]) {
-        try { await deleteOwnedProfile(api, id, label, profiles); } catch (error) { errors.push(error); }
-      }
+      try { await deleteOwnedProfile(api, managerId, `${sessions.prefix} manager`, profiles); } catch (error) { errors.push(error); }
       try { await refreshEngine(api); } catch (error) { errors.push(error); }
     }
     // Never let a cleanup failure mask the case's own failure.
@@ -226,15 +226,22 @@ test('[AI GAP:web-worktree-controls] a real turn in a web-created isolated sessi
 
     await page.getByTestId('composer-input').fill(`Use your write tool to overwrite the file tracked.txt in the current working directory so its entire content is exactly: ${content}`);
     await page.getByTestId('composer-send').click();
+    // OpenAI models get the engine's apply_patch instead of write/edit (Luna overwrote tracked.txt as a delete patch
+    // then an add patch in the 7736318860 window), so any engine file-mutation tool counts; every one must complete.
+    const MUTATING = new Set(['write', 'edit', 'apply_patch']);
     const writes = async () => (await engineMessages(created.sdkSessionId!, worktreePath)).flatMap(message => message.parts)
-      .filter(part => part.type === 'tool' && (part.tool === 'write' || part.tool === 'edit'));
-    await expect.poll(async () => (await writes()).map(part => part.state?.status), { timeout: 180_000,
-      message: 'the real turn must complete exactly one engine file write (write or edit tool)' }).toEqual(['completed']);
-    const write = (await writes())[0];
-    const filePath = String(write.state?.input?.filePath ?? '');
-    expect(path.resolve(worktreePath, filePath), 'the engine resolved the write inside the isolated worktree').toBe(path.join(worktreePath, 'tracked.txt'));
+      .filter(part => part.type === 'tool' && MUTATING.has(String(part.tool)));
+    await expect.poll(async () => {
+      const statuses = (await writes()).map(part => part.state?.status);
+      const status = localRows('SELECT status FROM agent_sessions WHERE id=?', created.id)[0]?.status;
+      return statuses.length > 0 && statuses.every(value => value === 'completed') && status === 'idle';
+    }, { timeout: 180_000, message: 'the real turn must finish with completed engine file writes (write, edit or apply_patch)' }).toBe(true);
+    const touched = (await writes()).flatMap(part => part.tool === 'apply_patch'
+      ? ((part.state?.metadata?.files ?? []) as Array<{ filePath?: string }>).map(file => String(file.filePath ?? ''))
+      : [path.resolve(worktreePath, String(part.state?.input?.filePath ?? ''))]);
+    expect(new Set(touched), 'the engine resolved every write inside the isolated worktree').toEqual(new Set([path.join(worktreePath, 'tracked.txt')]));
     const assistant = (await engineMessages(created.sdkSessionId!, worktreePath)).find(message => message.info.role === 'assistant'
-      && message.parts.some(part => part.type === 'tool' && (part.tool === 'write' || part.tool === 'edit')))!;
+      && message.parts.some(part => part.type === 'tool' && MUTATING.has(String(part.tool))))!;
     expect(assistant.info).toMatchObject({ providerID: 'openai', modelID: 'gpt-6-luna' });
     expect(assistant.info.path?.cwd, 'engine-reported cwd of the writing turn').toBe(worktreePath);
 

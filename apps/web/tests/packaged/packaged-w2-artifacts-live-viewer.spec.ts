@@ -60,6 +60,9 @@ async function cleanup(page: Page, ids: Set<string>, titles: string[]) {
   const failures: unknown[] = [];
   await page.goto('rhythm://app/index.html#/tasks').catch(error => failures.push(error));
   try { await restoreArtifactTabs(api, ids); } catch (error) { failures.push(error); }
+  // The mounted shell keeps its own tab list and writes it back on the next tab change; reload so it re-reads the
+  // cleared server preference instead of re-saving this test's deleted tab into the next test.
+  await page.reload().catch(error => failures.push(error));
   for (const row of localRows(`SELECT id,owner_user_id FROM live_artifacts WHERE title IN (${titles.map(() => '?').join(',')})`, ...titles))
     if (row.owner_user_id === manifest.ownerUserId) ids.add(String(row.id));
   for (const id of ids) {

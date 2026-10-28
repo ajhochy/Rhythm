@@ -91,7 +91,11 @@ if (!manifestPath) {
       await expect(block.locator('summary')).toContainText('Thinking…');
       await expect(block.locator('summary')).not.toContainText('**');
       await expect(block.locator('.reasoning-content em')).toHaveText('each');
-      const article1 = transcript.locator('article').filter({ has: block });
+      // `has` is queried inside each article, so it must not be rooted at the transcript (that matched nothing
+      // and made the zero-footer check below pass vacuously).
+      const ownsBlock = page.locator('.reasoning-block').filter({ hasText: headline });
+      const article1 = transcript.locator('article').filter({ has: ownsBlock });
+      await expect(article1, 'the reasoning row belongs to exactly one reply article').toHaveCount(1);
       await expect(article1.locator('.cost-line'), 'in-flight usage is all zero and must be hidden').toHaveCount(0);
       turn1.release();
       await expect(transcript.getByText(`R1 ${nonce} done`, { exact: true })).toBeVisible({ timeout: 30_000 });
@@ -138,7 +142,7 @@ if (!manifestPath) {
       await expect(block).toBeVisible({ timeout: 30_000 });
       await expect(block).not.toHaveAttribute('data-streaming', 'true');
       await expect(block.locator('summary')).toContainText(headline);
-      await expect(transcript.locator('article').filter({ has: block }).locator('.cost-line')).toHaveText(footer1);
+      await expect(article1.locator('.cost-line')).toHaveText(footer1);
       await expect(transcript.locator('article').filter({ hasText: `W2 ${nonce} alpha omega` }).locator('.reasoning-block')).toHaveCount(0);
       await expect(transcript.locator('article').filter({ hasText: `W2 ${nonce} alpha omega` }).locator('.cost-line')).toHaveText(footer2);
       await expect(page.getByTestId('context-usage-value')).toHaveText('2.3k / 64k');

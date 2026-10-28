@@ -49,6 +49,15 @@ export async function waitForAuthBounce(previousPid: string, step: string) {
   await expect.poll(() => { const pid = listeningPid(4096); return pid !== '' && pid !== previousPid; },
     { timeout: 120_000, intervals: [250, 500, 1_000], message: `${step}: the auth-watcher engine bounce must finish` }).toBe(true);
   await waitForApiEngineReadiness(API, { timeoutMs: 120_000, requireBridge: true });
+  // A key write can restart the engine twice (direct reload, then the credential watcher). Return only once the
+  // process has held past the bridge's 10s health poll, so a late second bounce never lands in the next test.
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const pid = listeningPid(4096);
+    await new Promise(resolve => setTimeout(resolve, 15_000));
+    if (pid !== '' && listeningPid(4096) === pid) return;
+    await waitForApiEngineReadiness(API, { timeoutMs: 120_000, requireBridge: true });
+  }
+  throw new Error(`${step}: the packaged engine kept restarting after the auth-watcher bounce`);
 }
 
 export class ScriptedSessionTransport {

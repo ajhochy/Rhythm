@@ -7,7 +7,7 @@ import type { Page } from '@playwright/test';
 import { API, ENGINE, OwnedRecords, assertResponse, expect, localRows, ObservedApi, responseFor, test, type Row } from './feature-test';
 import {
   completedAssistants, createDisposableGitRepository, createOwnedProfile, deleteOwnedProfile, engineMessages,
-  expandRailGroup, git, openFixtureDb, openSessionInspector, preserveRailGroups, refreshEngine, requireDisposableFixture, scriptedProfileFields, textOf,
+  expandRailGroup, git, openSessionInspector, preserveRailGroups, refreshEngine, requireDisposableFixture, scriptedProfileFields, textOf,
 } from './helpers/w2-sessions-fixture';
 import { ScriptedSessionTransport } from './helpers/session-transport-provider';
 
@@ -44,11 +44,13 @@ async function primeManager(api: ObservedApi, transport: ScriptedSessionTranspor
     { timeout: 30_000, message: 'the manager must be idle after its own turn' }).toBe('idle');
 }
 
-/** The prompt API audit row has no FK to its session; remove exactly the rows this case created. */
-function removePromptAudit(sessionId: string, prompt: string) {
-  const db = openFixtureDb(requireDisposableFixture().dbPath);
-  try { db.prepare('DELETE FROM agent_prompt_injections WHERE target_session_id=? AND prompt=?').run(sessionId, prompt); } finally { db.close(); }
-  expect(localRows('SELECT id FROM agent_prompt_injections WHERE target_session_id=?', sessionId)).toEqual([]);
+/**
+ * The prompt API audit is append-only by design (a trigger rejects DELETE), so the row this case created stays in the
+ * disposable fixture DB, which is scrubbed after the run. Only assert the case's own row is there.
+ */
+function assertOwnPromptAudit(sessionId: string, prompt: string) {
+  expect(localRows('SELECT prompt FROM agent_prompt_injections WHERE target_session_id=?', sessionId).map(row => row.prompt),
+    'the prompt API audited this case\'s own manager prompt').toContain(prompt);
 }
 
 test('[AI GAP:async-delegation-worktree-isolation] [AI GAP:session-project-worktree-binding] a delegated child runs in its server-created worktree, keeps the project, and cannot be handed bypass over HTTP @tier:no-model', async ({ page }) => {
@@ -192,7 +194,7 @@ test('[AI GAP:async-delegation-worktree-isolation] [AI GAP:session-project-workt
       }
     }
     try { await sessions.cleanup({ keepDirectory: true }); } catch (error) { errors.push(error); }
-    if (callerId && managerPrompt) { try { removePromptAudit(callerId, managerPrompt); } catch (error) { errors.push(error); } }
+    if (callerId && managerPrompt) { try { assertOwnPromptAudit(callerId, managerPrompt); } catch (error) { errors.push(error); } }
     if (api && projectId && repository) {
       try {
         const owned = (await api.json<Array<{ id: string; name: string; cwd: string }>>('/projects?includeArchived=true'))
@@ -450,8 +452,17 @@ test('[AI GAP:sessions-crud] permanently deleting a delegating parent from the U
     expect(localRows('SELECT id FROM agent_sessions WHERE id=?', parent.id)).toEqual([]);
     await expect.poll(() => localRows('SELECT id FROM agent_sessions WHERE id=?', child!.id), { timeout: 15_000,
       message: 'the delegated child must not survive its parent as an orphan local row' }).toEqual([]);
+    const railList = page.waitForResponse(response => response.request().method() === 'GET' && (() => {
+      const url = new URL(response.url());
+      return url.pathname === '/agent-sessions' && url.searchParams.get('scope') === 'chats' && !url.searchParams.has('archivedOnly');
+    })(), { timeout: 30_000 });
     await page.reload();
-    await expandRailGroup(page);
+    const listed = await railList;
+    expect(listed.status()).toBe(200);
+    expect(((await listed.json()) as { sessions: Array<{ id: string }> }).sessions.map(row => row.id), 'the rail list must not return an orphan child')
+      .not.toContain(child.id);
+    // The deleted parent may have been the only no-project chat, so that group can be gone; an orphan root would recreate it.
+    if (await page.getByTestId('group-project-').count()) await expandRailGroup(page);
     await expect(page.getByTestId(`session-${child.id}`), 'no orphan child may resurface in the rail').toHaveCount(0);
   } catch (error) {
     primary = error;
@@ -471,7 +482,7 @@ test('[AI GAP:sessions-crud] permanently deleting a delegating parent from the U
       } catch (error) { errors.push(error); }
     }
     try { await sessions.cleanup(); } catch (error) { errors.push(error); }
-    if (parent && parentPrompt) { try { removePromptAudit(parent.id, parentPrompt); } catch (error) { errors.push(error); } }
+    if (parent && parentPrompt) { try { assertOwnPromptAudit(parent.id, parentPrompt); } catch (error) { errors.push(error); } }
     if (api) {
       for (const [id, label] of [[managerId, `${sessions.prefix} manager`], [targetId, `${sessions.prefix} target`]]) {
         try { await deleteOwnedProfile(api, id, label, profiles); } catch (error) { errors.push(error); }

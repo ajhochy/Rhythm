@@ -136,7 +136,14 @@ test('[AI GAP:DAYFLOW-03] a sanitized read-only journal is checked, consented, p
     enabled = true;
     await expect(notice).toHaveText('Manual Dayflow integration enabled.');
     await expect(statusValue(page, 'State')).toHaveText('Enabled');
-    // Every config update mints a new qualification generation, so consent is granted after the final one (Enable).
+    // deriveDayflowQualificationBinding has no binding (so a grant is SOURCE_UNVERIFIED → 403) unless automatic
+    // import is on, as in the qualification fixture's own consent setup. The real scheduler waits 15 minutes and
+    // only scans the current-plus-two-prior days, so it cannot import this test's 2026-10-01 cards.
+    await page.getByTestId('dayflow-automatic-import').check();
+    await page.getByTestId('dayflow-save').click();
+    await expect(notice).toHaveText('Dayflow configuration saved and source status refreshed.');
+    await expect(statusValue(page, 'Automatic import')).toHaveText('On');
+    // Every config update mints a new qualification generation, so consent is granted after the final one (Save).
     // Bug: an authenticated grant for the owner's own chat/project refused, or accepted without authorizing the import below.
     expect((await consent('grant')).status, 'authenticated Dayflow source consent').toBe(202);
     consented = true;

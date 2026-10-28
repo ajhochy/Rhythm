@@ -50,13 +50,14 @@ export type PcoServicesReadRequest =
   | { operation: 'list_plan_items'; serviceTypeId: string; planId: string };
 
 export class LiveArtifactsGatewayError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-    readonly code?: string,
-    readonly currentStateRevision?: number,
-    readonly currentBundleRevision?: number,
-  ) { super(message); }
+  readonly status: number;
+  readonly code?: string;
+  readonly currentStateRevision?: number;
+  readonly currentBundleRevision?: number;
+  constructor(status: number, message: string, code?: string, currentStateRevision?: number, currentBundleRevision?: number) {
+    super(message);
+    this.status = status; this.code = code; this.currentStateRevision = currentStateRevision; this.currentBundleRevision = currentBundleRevision;
+  }
 }
 
 export interface LiveArtifactsGateway {

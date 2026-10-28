@@ -104,6 +104,18 @@ export class McpAuthStore {
   set(name: string, entry: McpAuthEntry): void {
     const all = this.readAll();
     all[name] = entry;
+    this.writeAll(all);
+  }
+
+  /** Drop `name`'s entry (client + tokens), preserving every other server. No-op when absent. */
+  delete(name: string): void {
+    const all = this.readAll();
+    if (!Object.hasOwn(all, name)) return;
+    delete all[name];
+    this.writeAll(all);
+  }
+
+  private writeAll(all: McpAuthFile): void {
     const json = JSON.stringify(all, null, 2) + '\n';
     mkdirSync(dirname(this.filePath), { recursive: true });
     const tmp = `${this.filePath}.tmp-${process.pid}-${Date.now()}`;

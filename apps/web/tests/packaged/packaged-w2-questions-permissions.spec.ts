@@ -49,7 +49,18 @@ test('[AI GAP:agent-permissions-questions-approvals] engine-generated question a
       window.WebSocket = new Proxy(Native, {
         construct(target, args: ConstructorParameters<typeof WebSocket>) {
           const agents = new URL(String(args[0]), location.href).pathname === '/ws/agents';
-          if (agents && state.blocked) { state.refused += 1; return Reflect.construct(target, ['ws://127.0.0.1:9/']) as WebSocket; }
+          if (agents && state.blocked) {
+            state.refused += 1;
+            const refused = Reflect.construct(target, ['ws://127.0.0.1:9/']) as WebSocket;
+            // Chromium fails a CSP-blocked connect with `error` only; a real refused connection is `error` then
+            // `close` (1006). Supply that close so the product's close-driven backoff keeps retrying.
+            let nativeClose = false;
+            refused.addEventListener('close', () => { nativeClose = true; });
+            refused.addEventListener('error', () => setTimeout(() => {
+              if (!nativeClose) refused.dispatchEvent(new CloseEvent('close', { code: 1006, wasClean: false }));
+            }, 0));
+            return refused;
+          }
           const socket = Reflect.construct(target, args) as WebSocket;
           if (agents) state.sockets.push(socket);
           return socket;

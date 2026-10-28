@@ -109,7 +109,16 @@ if (!manifestPath) {
           const agents = new URL(String(args[0]), location.href).pathname === '/ws/agents';
           if (agents && state.blocked) {
             state.refused += 1;
-            return Reflect.construct(target, ['ws://127.0.0.1:9/']) as WebSocket;
+            const refused = Reflect.construct(target, ['ws://127.0.0.1:9/']) as WebSocket;
+            // Chromium fails a CSP-blocked connect with `error` only, while a real refused connection is
+            // `error` then `close` (1006). Supply that missing close so the outage looks like a real refused
+            // connection; without it the product's close-driven backoff never fires again.
+            let nativeClose = false;
+            refused.addEventListener('close', () => { nativeClose = true; });
+            refused.addEventListener('error', () => setTimeout(() => {
+              if (!nativeClose) refused.dispatchEvent(new CloseEvent('close', { code: 1006, wasClean: false }));
+            }, 0));
+            return refused;
           }
           const socket = Reflect.construct(target, args) as WebSocket;
           if (agents) state.sockets.push(socket);

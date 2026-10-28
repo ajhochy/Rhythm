@@ -273,7 +273,11 @@ test('[AI GAP:COLONY-02] schema-less OpenCode and Kilo Code stores are reported 
       // The rail (and its Status filter) renders before the headless host attaches; the source alert only
       // appears after the page's own inventory walk, so the preload holds an attachment before hostInventory.
       const alert = page.getByRole('alert').filter({ hasText: 'Some sources could not be read:' });
-      await expect(alert).toContainText('OpenCode', { timeout: 60_000 });
+      // Expected red until the pinned artifact changes: embedded-scanner.mjs only warns when scanThreads throws,
+      // and opencode.mjs/kilocode.mjs return [] on a missing session/message/part table (the
+      // non-SQLite Hermes case above proves the banner path itself works).
+      await expect(alert, 'OPEN DEFECT (pinned Bot Crossing opencode.mjs/kilocode.mjs): a schema-less store scans as [] with no warning')
+        .toContainText('OpenCode', { timeout: 60_000 });
       await expect(alert).toContainText('Kilo Code');
       const inventory = await hostInventory(page);
       expect(inventory.warnings.some(warning => /^opencode:/.test(warning)), 'a schema-less OpenCode store must be a named failed source').toBe(true);

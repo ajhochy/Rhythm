@@ -439,11 +439,13 @@ test(title, async ({ page, sessions, packaged }, testInfo) => {
         .toBe('answer.txt');
       expect(safeRun(worktreePath, ['show', 'HEAD:answer.txt'])).toBe(`Goal ${repo.index}: 19`);
       expect(safeRun(worktreePath, ['status', '--porcelain'])).toBe('');
-      const child = localRows('SELECT id,parent_session_id,agent_kind,profile_id,sdk_session_id,cwd,worktree_path,worktree_branch FROM agent_sessions WHERE id=?', run.childSessionId);
+      const child = localRows('SELECT id,parent_session_id,agent_kind,profile_id,sdk_session_id,cwd,worktree_path,worktree_branch,permission_mode FROM agent_sessions WHERE id=?', run.childSessionId);
       expect(child).toHaveLength(1);
       expect(child[0]).toMatchObject({ id: run.childSessionId, parent_session_id: root!.id,
         agent_kind: 'workflow-orchestrator', profile_id: null, cwd: worktreePath,
-        worktree_path: run.worktreePath, worktree_branch: run.branch });
+        worktree_path: run.worktreePath, worktree_branch: run.branch,
+        // The coding-workflow child runs unattended only inside its server-created worktree.
+        permission_mode: 'bypassPermissions' });
       const delegation = localRows('SELECT id,parent_session_id,child_session_id,target_agent_config_id,status,notified_at FROM agent_async_delegations WHERE id=?', run.delegationId);
       expect(delegation).toHaveLength(1);
       expect(delegation[0]).toMatchObject({ parent_session_id: root!.id, child_session_id: run.childSessionId,
