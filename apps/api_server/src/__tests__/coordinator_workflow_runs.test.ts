@@ -27,6 +27,10 @@ const { engine, sessionMap, streamSession, withdrawPendingRequests } = vi.hoiste
     listProviders: vi.fn(),
     promptAsync: vi.fn(),
     abortSession: vi.fn(),
+    listQuestions: vi.fn(async (): Promise<Array<{ id: string; sessionID: string }>> => []),
+    listPermissions: vi.fn(async (): Promise<Array<{ id: string; sessionID: string }>> => []),
+    rejectQuestion: vi.fn(async (_id: string) => true),
+    replyToPermission: vi.fn(async (_id: string) => true),
   },
   sessionMap: new Map<string, string>(),
   streamSession: vi.fn(),
@@ -282,10 +286,25 @@ describe('coordinator-workflow-runs-c7: Stop cancels a run and every specialist 
     getDb().prepare(`INSERT INTO agent_async_delegations (id, parent_session_id, child_session_id, target_agent_config_id, status, created_at, updated_at)
       VALUES ('dg-run', 'root', 'run', 'workflow-orchestrator', 'dispatched', ?, ?)`).run(NOW, NOW);
     engine.abortSession.mockResolvedValue(true);
+    // The engine keeps a tool's ask pending after abort; a sibling run's ask shares the directory.
+    engine.listQuestions.mockResolvedValue([
+      { id: 'que-specialist', sessionID: 'sdk-specialist' }, { id: 'que-sibling', sessionID: 'sdk-sibling' }]);
+    engine.listPermissions.mockResolvedValue([
+      { id: 'per-run', sessionID: 'sdk-run' }, { id: 'per-sibling', sessionID: 'sdk-sibling' }]);
+    const order: string[] = [];
+    engine.abortSession.mockImplementation(async (id: string) => { order.push(`abort:${id}`); return true; });
+    engine.rejectQuestion.mockImplementation(async (id: string) => { order.push(`reject:${id}`); return true; });
+    engine.replyToPermission.mockImplementation(async (id: string) => { order.push(`reject:${id}`); return true; });
 
     await expect(cancelCoordinatorGoalRun(repository, scope, added.goal.id)).resolves.toBe(true);
 
     expect(engine.abortSession.mock.calls.map((call) => call[0]).sort()).toEqual(['sdk-run', 'sdk-specialist']);
+    // Regression caught: Stop aborted the turns but left the stopped tree's question and permission
+    // pending (and answerable) in the engine. Only this tree's asks are rejected, after every abort.
+    expect(engine.rejectQuestion.mock.calls).toEqual([['que-specialist', '/wt']]);
+    expect(engine.replyToPermission.mock.calls).toEqual([['per-run', 'reject', undefined, '/wt', 'sdk-run']]);
+    expect(order.slice(0, 2).sort()).toEqual(['abort:sdk-run', 'abort:sdk-specialist']);
+    expect(order.slice(2).sort()).toEqual(['reject:per-run', 'reject:que-specialist']);
     // Its "waiting on you" cards/banners are withdrawn for the whole run tree.
     expect(withdrawPendingRequests.mock.calls.map((call) => call[0]).sort()).toEqual(['run', 'specialist']);
     expect(getDb().prepare("SELECT status FROM agent_async_delegations WHERE id='dg-run'").get()).toEqual({ status: 'cancelled' });

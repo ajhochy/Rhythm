@@ -461,4 +461,20 @@ describe('desktop transcript byte bounds over real HTTP + SQLite', () => {
     expect(legacy.body.messages.at(-1)?.rawText.startsWith('legacy-message-201:')).toBe(true);
   });
 
+  it('W8-c6: transcriptLimit=0 returns the session envelope with no transcript rows', async () => {
+    // Regression caught: the native notification host looks sessions up with transcriptLimit=0; the
+    // route rejected 0 as BAD_REQUEST, so every macOS ask/completion banner was silently withdrawn.
+    const empty = createSession('W8 existence lookup empty');
+    const populated = createSession('W8 existence lookup');
+    messages.append(populated, 'output', 'x'.repeat(70_000), 'x'.repeat(70_000));
+
+    const none = await getJson<TranscriptDetail & { session: { id: string; name: string } }>(`/agent-sessions/${empty}?transcriptLimit=0`);
+    expect(none.body).toMatchObject({ session: { id: empty, name: 'W8 existence lookup empty' }, messages: [], transcriptPage: { nextCursor: null, hasMore: false } });
+    const some = await getJson<TranscriptDetail & { session: { id: string } }>(`/agent-sessions/${populated}?transcriptLimit=0`);
+    expect(some.body).toMatchObject({ session: { id: populated }, messages: [], transcriptPage: { nextCursor: null, hasMore: true } });
+    expect(some.bytes).toBeLessThan(65_536);
+    const negative = await fetch(`${baseUrl}/agent-sessions/${empty}?transcriptLimit=-1`, { headers });
+    expect(negative.status).toBe(400);
+  });
+
 });

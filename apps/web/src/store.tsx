@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { FIXED_NOW, seedDiff, seedFiles, seedProfiles, seedSessions, seedTodos } from './fixtures';
 import { useGateway } from './gateway/context';
+import { engineSettled } from './gateway/engine-settle';
 import type { GatewayMode } from './gateway';
 import { SessionGatewayError, toSessionViewModel, createGenerationGuard, type ProfileMutation, type RichTranscriptMessage, type SessionSocket, type SessionWireEvent, type IdentityProfile, type ModelChoice, type AccountChoice, type SessionSettings, type TurnOverride } from './gateway/sessions';
 import { mergeCachedTranscriptPage, reduceCachedTranscriptEvent, type TranscriptPageOptions, type TranscriptState } from './gateway/transcript-reducer';
@@ -545,9 +546,7 @@ export function FixtureProvider({ children }: { children: React.ReactNode }) {
       if (sessionListReady) void openSessionLink();
     };
     window.addEventListener('hashchange', onSessionLink);
-    stableEngineRef.current = new Promise((resolve) => window.setTimeout(resolve, 2_200))
-      .then(() => gateway.health.engine())
-      .then(() => undefined);
+    stableEngineRef.current = engineSettled(gateway.health);
     const onError = () => { if (active) setLiveSessionError('Session service unavailable'); };
     const mergeMetadata = (existing: Session, incoming: Session): Session => ({
       ...existing, ...incoming,

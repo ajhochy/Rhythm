@@ -197,6 +197,36 @@ describe('POST /agent-configs', () => {
     expect(String(config.id)).not.toMatch(uuidRe);
   });
 
+  // Regression caught: a profile created without ocAgent kept oc_agent=NULL until a
+  // manual profile sync, so ws_gateway sent no `agent` and its turns ran as the
+  // engine default agent with none of the profile's own permissions (#858).
+  it('routes a new projectable profile to its own engine agent (oc_agent = id)', async () => {
+    const res = await fetch(`${baseUrl}/agent-configs`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ label: 'Routed Agent', isAgent: true, enabled: true }),
+    });
+    expect(res.status).toBe(201);
+    const config = (await res.json()) as Record<string, unknown>;
+    expect(config).toMatchObject({ id: 'routed-agent', ocAgent: 'routed-agent', revision: 0 });
+    expect(getDb().prepare('SELECT oc_agent FROM agent_configs WHERE id=?').get('routed-agent'))
+      .toEqual({ oc_agent: 'routed-agent' });
+
+    // Explicit engine names, disabled rows and non-agents are left exactly as sent.
+    const explicit = await fetch(`${baseUrl}/agent-configs`, {
+      method: 'POST', headers: authHeaders,
+      body: JSON.stringify({ label: 'Plan Mode Agent', ocAgent: 'plan' }),
+    });
+    expect(((await explicit.json()) as Record<string, unknown>).ocAgent).toBe('plan');
+    for (const body of [{ label: 'Disabled Agent', enabled: false }, { label: 'Not An Agent', isAgent: false }]) {
+      const other = await fetch(`${baseUrl}/agent-configs`, {
+        method: 'POST', headers: authHeaders, body: JSON.stringify(body),
+      });
+      expect(other.status).toBe(201);
+      expect(((await other.json()) as Record<string, unknown>).ocAgent).toBeNull();
+    }
+  });
+
   it('creates a config with canResume and resumeCommand', async () => {
     const body = {
       label: 'Resumable Agent',

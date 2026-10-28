@@ -267,6 +267,8 @@ if (!manifestPath) {
       for (const route of failed) expectOwnedApiErrorLine(`[api_server] [ERROR] Handled NOT_FOUND GET ${route} — AgentDesign artifact not found { authUserId: null }`);
     } finally {
       page.off('response', record);
+      // Leave the gallery first: a mounted gallery re-fetches its designs and would log 404s into the next test.
+      await page.goto('rhythm://app/index.html#/tasks');
       await owned.cleanup();
     }
   });

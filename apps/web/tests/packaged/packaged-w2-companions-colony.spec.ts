@@ -270,13 +270,14 @@ test('[AI GAP:COLONY-02] schema-less OpenCode and Kilo Code stores are reported 
   await withSchemaLessStores(fixture, async (stores) => {
     const before = await storeHashes(stores);
     await withColonySources(page, fixture, ['opencode', 'kilocode'], () => withColonyMode(page, 'list', async () => {
-      await expect(page.getByRole('combobox', { name: 'Status' })).toBeVisible({ timeout: 60_000 });
+      // The rail (and its Status filter) renders before the headless host attaches; the source alert only
+      // appears after the page's own inventory walk, so the preload holds an attachment before hostInventory.
+      const alert = page.getByRole('alert').filter({ hasText: 'Some sources could not be read:' });
+      await expect(alert).toContainText('OpenCode', { timeout: 60_000 });
+      await expect(alert).toContainText('Kilo Code');
       const inventory = await hostInventory(page);
       expect(inventory.warnings.some(warning => /^opencode:/.test(warning)), 'a schema-less OpenCode store must be a named failed source').toBe(true);
       expect(inventory.warnings.some(warning => /^kilocode:/.test(warning)), 'a schema-less Kilo Code store must be a named failed source').toBe(true);
-      const alert = page.getByRole('alert').filter({ hasText: 'Some sources could not be read:' });
-      await expect(alert).toContainText('OpenCode');
-      await expect(alert).toContainText('Kilo Code');
     }));
     expect(await storeHashes(stores), 'schema-less stores must keep their bytes and gain no SQLite sidecars').toEqual(before);
   });

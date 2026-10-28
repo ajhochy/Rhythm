@@ -36,7 +36,7 @@ async function engineProviders(): Promise<NonNullable<EngineProviders['providers
 }
 
 /** Provider presence, or 'restarting' while the engine is down: a bounce must not end the poll early. */
-async function providerState(id: string, model?: string): Promise<boolean | 'restarting'> {
+export async function providerState(id: string, model?: string): Promise<boolean | 'restarting'> {
   try {
     return (await engineProviders()).some(provider => provider.id === id && (model === undefined || model in (provider.models ?? {})));
   } catch { return 'restarting'; }
@@ -45,7 +45,7 @@ async function providerState(id: string, model?: string): Promise<boolean | 'res
 // Writing or removing a provider key changes auth.json; the API's AuthCredentialWatcher then bounces the
 // engine process ("auth.json changed — bouncing engine to reload credentials"). Packaged engine
 // restarts took 16-58s+, so wait for the new process and its bridge before any further engine call.
-async function waitForAuthBounce(previousPid: string, step: string) {
+export async function waitForAuthBounce(previousPid: string, step: string) {
   await expect.poll(() => { const pid = listeningPid(4096); return pid !== '' && pid !== previousPid; },
     { timeout: 120_000, intervals: [250, 500, 1_000], message: `${step}: the auth-watcher engine bounce must finish` }).toBe(true);
   await waitForApiEngineReadiness(API, { timeoutMs: 120_000, requireBridge: true });
@@ -171,8 +171,9 @@ export class ScriptedSessionTransport {
     this.providerRegistered = true;
     expect(savedBody).toMatchObject({ ok: true, providerId: this.providerId, modelCount: 1 });
     await waitForAuthBounce(enginePid, 'provider registration');
+    // A key write can bounce the engine twice (direct reload, then the credential watcher); each cold start can take ~60s.
     await expect.poll(() => providerState(this.providerId, this.modelId),
-      { timeout: 60_000, message: 'the restarted engine must load the loopback provider from the saved global config' }).toBe(true);
+      { timeout: 150_000, intervals: [500, 1_000], message: 'the restarted engine must load the loopback provider from the saved global config' }).toBe(true);
 
     this.profileLabel = `${prefix} scripted transport`;
     const created = await this.api.fetch('/agent-configs', {
@@ -224,7 +225,8 @@ export class ScriptedSessionTransport {
         const unauthed = await fetch(`${ENGINE}/auth/${encodeURIComponent(this.providerId)}`, { method: 'DELETE', signal: AbortSignal.timeout(10_000) });
         expect(unauthed.status, 'the loopback provider key must be removed from the engine').toBe(200);
         await waitForAuthBounce(enginePid, 'provider key removal');
-        await expect.poll(() => providerState(this.providerId), { timeout: 60_000, message: 'the provider stays disabled after the bounce' }).toBe(false);
+        await expect.poll(() => providerState(this.providerId), { timeout: 150_000, intervals: [500, 1_000], message: 'the provider stays disabled after the bounce' }).toBe(false);
+        await waitForApiEngineReadiness(API, { timeoutMs: 120_000, requireBridge: true });
       } catch (error) { errors.push(error); }
     }
     if (this.server) {

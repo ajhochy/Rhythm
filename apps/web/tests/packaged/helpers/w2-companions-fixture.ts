@@ -90,7 +90,10 @@ export async function withColonySources<T>(page: Page, fixture: CompanionManifes
   } finally {
     const errors: unknown[] = [];
     const attempt = async (step: () => Promise<unknown>) => { try { await step(); } catch (error) { errors.push(error); } };
-    if (prior !== undefined) await attempt(() => page.evaluate(() => (window as any).rhythmShell.colonyView.setEnabled(false)));
+    // The host accepts settings IPC only from the #/colony or #/settings document (colony-host.mjs ownsRoute);
+    // run() usually ends elsewhere (withColonyMode leaves on #/tools/agent-tools), so return to Settings first.
+    if (prior !== undefined) await attempt(() => page.goto('rhythm://app/index.html#/settings?settingsSection=bot-crossing'));
+    if (prior !== undefined && errors.length === 0) await attempt(() => page.evaluate(() => (window as any).rhythmShell.colonyView.setEnabled(false)));
     await attempt(() => writeFile(preferencesPath, original, { mode: 0o600 }));
     if (prior !== undefined && errors.length === 0) await attempt(() => page.evaluate(enabled => (window as any).rhythmShell.colonyView.setEnabled(enabled), prior));
     if (errors.length) throw new AggregateError(failure === undefined ? errors : [failure, ...errors], 'Colony source preference restore failed');

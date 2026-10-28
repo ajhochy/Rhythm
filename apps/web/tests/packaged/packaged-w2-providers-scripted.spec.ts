@@ -61,7 +61,7 @@ if (!manifestPath) {
     // Bug caught: streamed reasoning shown as raw markdown or a generic label, a whitespace-only reasoning
     // part rendered as an empty row, an all-zero in-flight usage footer, an unrounded or missing priced
     // cost, or a context gauge that ignores the real token counts and the model's context limit.
-    test.setTimeout(300_000);
+    test.setTimeout(420_000);
     disposable();
     const sessions = new OwnedRecords(page, 'sessions', 'w2-providers-reasoning');
     let transport: ScriptedProviderTransport | undefined;
@@ -156,7 +156,7 @@ if (!manifestPath) {
     // Bug caught: a rejected key retried forever or hidden behind a spinner, a key written after launch that
     // the running engine never adopts (or adopts only after an app restart), or a qualification run whose
     // API/engine config, credentials or databases resolve to the operator's real profile.
-    test.setTimeout(360_000);
+    test.setTimeout(480_000);
     const manifest = disposable();
     const root = manifest.fixtureRoot;
     const sessions = new OwnedRecords(page, 'sessions', 'w2-providers-credential');
@@ -265,7 +265,7 @@ if (!manifestPath) {
     // Bug caught: a catalog failure with no visible recovery, an all/none or per-model toggle that does not
     // persist, a hidden model still offered by the session picker (or the picker needing a restart or
     // profile switch to notice), or re-showing that never returns the model to the picker.
-    test.setTimeout(300_000);
+    test.setTimeout(420_000);
     const manifest = disposable();
     const sessions = new OwnedRecords(page, 'sessions', 'w2-providers-curation');
     let transport: ScriptedProviderTransport | undefined;

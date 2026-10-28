@@ -69,8 +69,12 @@ if (!manifestPath) {
       await expectTabs(page, [...DEFAULTS, 'dayflow'], hosts);
 
       // Open the Dayflow companion through its tab, then unpin it: only its tab goes; its route stays reachable.
-      await page.getByTestId(await page.getByTestId('nav-dayflow').count() ? 'nav-dayflow' : 'nav-more').click();
-      if (await page.getByTestId('nav-dayflow-overflow').count()) await page.getByTestId('nav-dayflow-overflow').click();
+      // Below 1320px the pinned tab stays in the DOM but CSS-hidden (.nav-optional/.nav-compact); it is then reached via More.
+      if (await page.getByTestId('nav-dayflow').isVisible()) await page.getByTestId('nav-dayflow').click();
+      else {
+        await page.getByTestId('nav-more').click();
+        await page.getByTestId('nav-dayflow-overflow').click();
+      }
       await expect(page).toHaveURL(/#\/tools\/dayflow/);
       await catalog(page);
       await page.getByTestId('agent-tool-pin-dayflow').click();

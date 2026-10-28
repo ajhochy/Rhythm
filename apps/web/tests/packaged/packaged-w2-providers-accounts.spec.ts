@@ -2,7 +2,7 @@ import { mkdtemp } from 'node:fs/promises';
 import { test as unverified, type Page } from '@playwright/test';
 import { test, expect, responseFor, assertResponse, reloadJsonFor, localRows, OwnedRecords, API, type Row } from './feature-test';
 import { listeningPid } from './packaged-app';
-import { W2Profiles, w2AssertOwner, w2Fixture } from './helpers/w2-memory-shared';
+import { W2Profiles, w2AssertOwner, w2Fixture, w2SettingsGroup } from './helpers/w2-memory-shared';
 import { SyntheticProviderAccounts, type AccountsFile } from './helpers/w2-providers-accounts';
 import { openSessionInspector } from './helpers/w2-sessions-fixture';
 
@@ -92,6 +92,9 @@ if (!manifestPath) {
       await page.goto('rhythm://app/index.html#/profiles');
       await reloadJsonFor(page, '/agent-configs');
       await page.getByTestId(`profile-${profileId}`).click();
+      // The account pickers live in the profile editor's "Provider, model & account" group, not the default Identity group.
+      await w2SettingsGroup(page, 'Provider, model & account');
+      await expect(page.getByTestId('profile-openai-account').locator(`option[value="${b.id}"]`), 'the non-default synthetic account is offered').toBeEnabled();
       await page.getByTestId('profile-openai-account').selectOption(b.id);
       const savingProfile = responseFor(page, 'PATCH', `/agent-configs/${profileId}`);
       await page.getByTestId('profile-save').click();

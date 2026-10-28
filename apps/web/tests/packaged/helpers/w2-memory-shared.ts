@@ -189,16 +189,21 @@ export function w2MemoryNote(api: ObservedApi, content: (nonce: string) => strin
 export async function w2ProjectedRules(api: ObservedApi, profileId: string, cwd: string, ready: (rules: W2Rule[]) => boolean) {
   const deadline = Date.now() + 20_000;
   let rules: W2Rule[] = [];
+  let listed = false;
   let routed = false;
   while (Date.now() < deadline) {
     const agents = await api.json<{ agents: Array<{ name: string; permission?: W2Rule[] }> }>(
       `/agent-sessions/agents?full=1&cwd=${encodeURIComponent(cwd)}`);
-    rules = agents.agents.find(agent => agent.name === profileId)?.permission ?? [];
+    const agent = agents.agents.find(item => item.name === profileId);
+    listed = agent !== undefined;
+    rules = agent?.permission ?? [];
+    // Regression caught: POST /agent-configs must set oc_agent = id itself (no sync pass runs).
     routed = (await api.json<W2Json>(`/agent-configs/${encodeURIComponent(profileId)}`)).ocAgent === profileId;
     if (routed && ready(rules)) return rules;
     await pause(500);
   }
-  throw new Error(`UNVERIFIED: live fork did not project ${profileId} with the expected rules (oc_agent routed=${routed})`);
+  throw new Error(`UNVERIFIED: live fork did not project ${profileId} with the expected rules `
+    + `(engine listed=${listed}, rules=${JSON.stringify(rules)}, oc_agent routed=${routed})`);
 }
 
 /**

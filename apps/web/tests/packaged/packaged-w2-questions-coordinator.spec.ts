@@ -4,7 +4,7 @@
 // (only the dispatch receipt is seeded); every child turn is a real WebSocket input to the
 // real engine through the tool-calling loopback transport.
 import type { Page } from '@playwright/test';
-import { API, ENGINE, assertResponse, expect, localRows, responseFor, test, type ObservedApi, type OwnedRecords } from './feature-test';
+import { API, ENGINE, assertResponse, expect, expectOwnedApiErrorLine, localRows, responseFor, test, type ObservedApi, type OwnedRecords } from './feature-test';
 import { ensurePrimaryForPrivateActor, openExistingPrimary, openRuns } from './primary-read';
 import { CoordinatorRunFixture, type CoordinatorRun, type SeededRun } from './helpers/coordinator-run-fixture';
 import { openFixtureDb, requireDisposableFixture } from './helpers/w2-sessions-fixture';
@@ -154,6 +154,14 @@ class Harness {
         } finally { db.close(); }
         expect(this.waitingNotices()).toEqual([]);
       });
+      // Stop marks the run child Aborted; that session.updated makes the renderer reread the run sessions
+      // while fixture.cleanup deletes their rows, so a read can lose the race with this test's own delete.
+      const ownerUserId = requireDisposableFixture().ownerUserId;
+      for (const run of this.fixture.runs) for (const id of [run.childSessionId, run.specialistId]) {
+        // ponytail: up to the renderer's four parallel detail reads per deleted owned session.
+        if (id) for (let read = 0; read < 4; read += 1)
+          expectOwnedApiErrorLine(`[api_server] [ERROR] Handled NOT_FOUND GET /agent-sessions/${id}?transcriptLimit=50 — AgentSession not found { authUserId: ${ownerUserId} }`);
+      }
       await attempt(() => this.fixture.cleanup());
     }
     if (this.rootModel) await attempt(async () => {

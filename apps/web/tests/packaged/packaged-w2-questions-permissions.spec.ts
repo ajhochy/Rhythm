@@ -16,7 +16,7 @@ test('[AI GAP:agent-permissions-questions-approvals] engine-generated question a
   // Regression caught: a real `question.asked` / `permission.asked` never reaches a card (#1382 hang), the card's
   // reply goes to a non-canonical route/id or is sent twice, the blocked tool never resumes, a permission raised
   // while the socket is down is lost (no rehydrate) or rendered twice after reconnect, or a resolved card reappears.
-  test.setTimeout(240_000);
+  test.setTimeout(420_000);
   requireDisposableFixture();
   const sessions = new OwnedRecords(page, 'sessions', 'w2-questions');
   const observed: ObservedSocket[] = [];

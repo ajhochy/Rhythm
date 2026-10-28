@@ -1,12 +1,15 @@
 import { Router } from 'express';
-import { requireAuth } from '../middleware/auth_middleware';
+import { authenticateIfPresent, requireAuth } from '../middleware/auth_middleware';
 import { env } from '../config/env';
 import { AgentCookbookController } from '../controllers/agentCookbookController';
 
 const router = Router();
 const controller = new AgentCookbookController();
 
-if (!env.agentLocal) router.use(requireAuth);
+// Tokenless loopback calls stay allowed, but resolve the desktop's bearer or its
+// sole signed-in user (as research/sessions/schedules do) so a created recipe is
+// owned by that actor instead of silently org-global.
+router.use(env.agentLocal ? authenticateIfPresent : requireAuth);
 
 router.get('/', (req, res, next) => controller.list(req, res, next));
 router.get('/:id', (req, res, next) => controller.get(req, res, next));

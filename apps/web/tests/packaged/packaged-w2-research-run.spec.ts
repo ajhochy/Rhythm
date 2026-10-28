@@ -154,6 +154,13 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
   ];
   const owned: { projectId?: string; name: string; question: string; deadline: number } = { name, question, deadline };
   const api = await observedResearchApi(page, token);
+  // The research profile requires the obsidian (vault) and rhythm MCPs; AgentRunner's readiness preflight fails every
+  // stage before any model turn when either is absent, which surfaced only as a zero-token "terminal" run.
+  const mcps = await api.json<Array<{ name: string; status: string }>>('/opencode/mcp');
+  for (const name of ['obsidian', 'rhythm']) {
+    const status = mcps.find(server => server.name === name)?.status ?? 'missing';
+    expect(['connected', 'configured'], `UNVERIFIED: the research profile's required ${name} MCP is ${status} in this fixture engine`).toContain(status);
+  }
   try {
     await page.getByTestId('research-new-project').click();
     const dialog = page.getByTestId('research-project-dialog');
@@ -190,6 +197,7 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
     // Budget ledger: the run's usage is exactly the sum of its stage transcripts, and the run discloses how it ended.
     const stages = run.progress.stages ?? [];
     const ledger = usageFromSqlite(runId);
+    expect(['complete', 'degraded'], `run ended ${run.status} ${JSON.stringify(run.diagnostics)}`).toContain(run.status);
     expect(run.usage.tokens).toBeGreaterThan(0);
     expect(run.usage.tokens).toBe(ledger.tokens);
     expect(run.usage.costUsd).toBeCloseTo(ledger.costUsd, 9);

@@ -4,15 +4,33 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
+import type { Page } from '@playwright/test';
 import { ENGINE, OwnedRecords, assertResponse, expect, localRows, responseFor, test, type ObservedApi, type Row } from './feature-test';
 import {
   completedAssistants, createDisposableGitRepository, createOwnedProfile, deleteOwnedProfile, engineMessages, git,
-  expandRailGroup, openSessionInspector, pinSessionToLuna, preserveRailGroups, refreshEngine, requireDisposableFixture, requirePaidLuna, textOf, waitForProjectedAgents,
+  expandRailGroup, openSessionInspector, preserveRailGroups, refreshEngine, requireDisposableFixture, requirePaidLuna, textOf, waitForProjectedAgents,
 } from './helpers/w2-sessions-fixture';
 
 type SessionRow = Row & { cwd: string; projectId: string | null; sdkSessionId: string | null; parentSessionId: string | null;
   ownerUserId: number | null; worktreePath: string | null; worktreeName: string | null; worktreeBranch: string | null };
 const LUNA = { modelProvider: 'openai', modelId: 'gpt-6-luna', reasoningEffort: 'low' };
+
+/**
+ * Pin a session to Luna through the real chat configuration UI, so Auto never classifies. Choosing a live model
+ * closes Chat configuration and opens the "Apply model selection" dialog; Session default persists and closes it.
+ */
+async function pinSessionToLuna(page: Page, sessionId: string) {
+  await page.getByTestId('session-actions').click();
+  await expect(page.getByTestId('chat-configuration-dialog')).toBeVisible();
+  await page.getByTestId('composer-model').selectOption('openai/gpt-6-luna');
+  await expect(page.getByTestId('chat-configuration-dialog')).toBeHidden();
+  const pending = responseFor(page, 'PATCH', `/agent-sessions/${sessionId}`);
+  await page.getByTestId('model-scope-dialog').getByTestId('model-session-default').click();
+  expect((await pending).status(), 'session model pin').toBe(200);
+  await expect(page.getByTestId('model-scope-dialog')).toBeHidden();
+  expect(localRows('SELECT model_mode,provider_id,model_id FROM agent_sessions WHERE id=?', sessionId))
+    .toEqual([{ model_mode: 'fixed', provider_id: 'openai', model_id: 'gpt-6-luna' }]);
+}
 
 test('[AI GAP:sessions-crud] a real task-tool delegate turn creates, runs and reconciles a child session, and permanent delete removes the engine tree @tier:paid-model', async ({ page }) => {
   // Regression caught: the existing child proofs create children directly in the engine; a real delegate tool call could

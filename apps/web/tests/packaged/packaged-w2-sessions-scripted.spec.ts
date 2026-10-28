@@ -7,7 +7,7 @@ import type { Page } from '@playwright/test';
 import { API, ENGINE, OwnedRecords, assertResponse, expect, localRows, ObservedApi, responseFor, test, type Row } from './feature-test';
 import {
   completedAssistants, createDisposableGitRepository, createOwnedProfile, deleteOwnedProfile, engineMessages,
-  expandRailGroup, git, openSessionInspector, preserveRailGroups, refreshEngine, requireDisposableFixture, scriptedProfileFields, textOf,
+  expandRailGroup, git, openFixtureDb, openSessionInspector, preserveRailGroups, refreshEngine, requireDisposableFixture, scriptedProfileFields, textOf,
 } from './helpers/w2-sessions-fixture';
 import { ScriptedSessionTransport } from './helpers/session-transport-provider';
 
@@ -29,6 +29,28 @@ async function scriptedAnswer(sdkSessionId: string, directory: string, reply: st
   return completedAssistants(await engineMessages(sdkSessionId, directory)).find(message => textOf(message).trim() === reply)!;
 }
 
+/**
+ * Give a delegating manager one real scripted turn through the prompt API. A session that never ran a turn stays
+ * 'starting', and the completion service (correctly) never wakes a parent that may be about to start its first turn,
+ * so a delegated child's completion would stay queued; a real manager delegates from its own turns and is idle after.
+ */
+async function primeManager(api: ObservedApi, transport: ScriptedSessionTransport, manager: SessionRow, prompt: string, reply: string) {
+  transport.turn(prompt, reply, '', { hold: false });
+  const prompted = await api.fetch(`/agent-sessions/${encodeURIComponent(manager.id)}/prompt`, { method: 'POST',
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt }) });
+  expect(prompted.status, 'the manager turn must be accepted').toBe(202);
+  await scriptedAnswer(manager.sdkSessionId!, manager.cwd, reply);
+  await expect.poll(() => localRows('SELECT status FROM agent_sessions WHERE id=?', manager.id)[0]?.status,
+    { timeout: 30_000, message: 'the manager must be idle after its own turn' }).toBe('idle');
+}
+
+/** The prompt API audit row has no FK to its session; remove exactly the rows this case created. */
+function removePromptAudit(sessionId: string, prompt: string) {
+  const db = openFixtureDb(requireDisposableFixture().dbPath);
+  try { db.prepare('DELETE FROM agent_prompt_injections WHERE target_session_id=? AND prompt=?').run(sessionId, prompt); } finally { db.close(); }
+  expect(localRows('SELECT id FROM agent_prompt_injections WHERE target_session_id=?', sessionId)).toEqual([]);
+}
+
 test('[AI GAP:async-delegation-worktree-isolation] [AI GAP:session-project-worktree-binding] a delegated child runs in its server-created worktree, keeps the project, and cannot be handed bypass over HTTP @tier:no-model', async ({ page }) => {
   // Regression caught (#1575/#1556): the engine ran an isolated child in the manager's checkout (path.cwd differs from the
   // persisted worktree), a delegated child lost its project and fell out of the project group, or a caller could ask the
@@ -46,6 +68,7 @@ test('[AI GAP:async-delegation-worktree-isolation] [AI GAP:session-project-workt
   let repository: string | undefined;
   let projectId: string | undefined;
   let callerId: string | undefined;
+  let managerPrompt: string | undefined;
   const children = new Map<'isolated' | 'shared', { id: string; sdkSessionId: string }>();
   try {
     await sessions.open();
@@ -74,10 +97,14 @@ test('[AI GAP:async-delegation-worktree-isolation] [AI GAP:session-project-workt
     callerId = caller.id;
     expect(caller).toMatchObject({ projectId, cwd: repository, ownerUserId: manifest.ownerUserId, permissionMode: 'default' });
     expect(caller.sdkSessionId, 'the manager must be attached to the real engine').toEqual(expect.any(String));
+    managerPrompt = `${sessions.prefix} manager ready`;
+    await primeManager(api, transport, caller, managerPrompt, `W2-READY-${n}`);
     for (const kind of ['isolated', 'shared'] as const) {
       const prompt = `${sessions.prefix} ${kind} child`;
       const reply = `W2-ACK-${kind}-${n}`;
       transport.turn(prompt, reply, '', { hold: false });
+      // The completion wake quotes the child's result to the manager; it gets its own scripted answer.
+      transport.turn(reply, `W2-WAKE-${kind}-${n}`, '', { hold: false });
       const dispatched = await api.fetch('/agent-delegation/delegate-async', { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ callerSessionId: caller.id, targetAgentConfigId: targetId, prompt,
           isolateWorktree: kind === 'isolated', ...(kind === 'isolated' ? { worktreeName: `w2-${n}` } : {}),
@@ -115,6 +142,8 @@ test('[AI GAP:async-delegation-worktree-isolation] [AI GAP:session-project-workt
       expect(transport.turnLog.some(user => user.includes(prompt)), `the child turn must reach the deterministic receiver, never a model: ${transport.diagnostics()}`).toBe(true);
       await expect.poll(() => localRows('SELECT status FROM agent_async_delegations WHERE child_session_id=?', result.sessionId)[0]?.status,
         { timeout: 60_000, message: `${kind}: the completion must be delivered back to the manager` }).toBe('notified');
+      // Delivered means the manager really ran a turn on the child's result, in its own checkout.
+      await scriptedAnswer(caller.sdkSessionId!, repository, `W2-WAKE-${kind}-${n}`);
     }
     expect(git(repository, 'rev-parse', 'HEAD')).toBe(originalHead);
     expect(git(repository, 'status', '--porcelain'), 'the manager checkout must stay clean').toBe('');
@@ -163,6 +192,7 @@ test('[AI GAP:async-delegation-worktree-isolation] [AI GAP:session-project-workt
       }
     }
     try { await sessions.cleanup({ keepDirectory: true }); } catch (error) { errors.push(error); }
+    if (callerId && managerPrompt) { try { removePromptAudit(callerId, managerPrompt); } catch (error) { errors.push(error); } }
     if (api && projectId && repository) {
       try {
         const owned = (await api.json<Array<{ id: string; name: string; cwd: string }>>('/projects?includeArchived=true'))
@@ -370,6 +400,7 @@ test('[AI GAP:sessions-crud] permanently deleting a delegating parent from the U
   let primary: unknown;
   let child: { id: string; sdkSessionId: string } | undefined;
   let parent: SessionRow | undefined;
+  let parentPrompt: string | undefined;
   let restoreRail: (() => Promise<void>) | undefined;
   try {
     await sessions.open();
@@ -388,7 +419,10 @@ test('[AI GAP:sessions-crud] permanently deleting a delegating parent from the U
     expect(created.status).toBe(201);
     parent = await created.json() as SessionRow;
     sessions.remember(parent);
+    parentPrompt = `${sessions.prefix} parent ready`;
+    await primeManager(api, transport, parent, parentPrompt, `W2-READY-${n}`);
     transport.turn(`${sessions.prefix} child to delete`, `W2-ACK-delete-${n}`, '', { hold: false });
+    transport.turn(`W2-ACK-delete-${n}`, `W2-WAKE-delete-${n}`, '', { hold: false });
     const dispatched = await api.fetch('/agent-delegation/delegate-async', { method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ callerSessionId: parent.id, targetAgentConfigId: targetId, prompt: `${sessions.prefix} child to delete` }) });
     expect(dispatched.status).toBe(202);
@@ -397,6 +431,7 @@ test('[AI GAP:sessions-crud] permanently deleting a delegating parent from the U
     await scriptedAnswer(child.sdkSessionId, sessions.directory, `W2-ACK-delete-${n}`);
     await expect.poll(() => localRows('SELECT status FROM agent_async_delegations WHERE child_session_id=?', child!.id)[0]?.status,
       { timeout: 60_000 }).toBe('notified');
+    await scriptedAnswer(parent.sdkSessionId!, sessions.directory, `W2-WAKE-delete-${n}`);
     expect(localRows('SELECT parent_session_id,owner_user_id FROM agent_sessions WHERE id=?', child.id))
       .toEqual([{ parent_session_id: parent.id, owner_user_id: manifest.ownerUserId }]);
 
@@ -436,6 +471,7 @@ test('[AI GAP:sessions-crud] permanently deleting a delegating parent from the U
       } catch (error) { errors.push(error); }
     }
     try { await sessions.cleanup(); } catch (error) { errors.push(error); }
+    if (parent && parentPrompt) { try { removePromptAudit(parent.id, parentPrompt); } catch (error) { errors.push(error); } }
     if (api) {
       for (const [id, label] of [[managerId, `${sessions.prefix} manager`], [targetId, `${sessions.prefix} target`]]) {
         try { await deleteOwnedProfile(api, id, label, profiles); } catch (error) { errors.push(error); }

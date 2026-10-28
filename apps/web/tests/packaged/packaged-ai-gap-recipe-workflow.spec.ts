@@ -425,12 +425,16 @@ workflowTest('[AI recipes] cancel during a running agent stage stays cancelled a
       instruction: 'Do not use tools. Put a 600-word essay about rivers in the outcome field.',
     });
     runIds.push(runId);
-    // Cancel only once the engine turn exists, so the abort reaches a real in-flight prompt.
-    await expect.poll(() => {
+    // Cancel only once the engine turn exists, so the abort reaches a real in-flight prompt. A stage that already
+    // ended (e.g. AgentRunner's MCP readiness preflight refusing the profile) can never become running: fail now with it.
+    for (const deadline = Date.now() + 120_000; ; await page.waitForTimeout(250)) {
       const [stage] = stageRows(runId);
       const [session] = boundSessions(runId);
-      return Boolean(stage?.status === 'running' && session?.sdk_session_id && session.status === 'working');
-    }, { timeout: 120_000, intervals: [250] }).toBe(true);
+      if (stage?.status === 'running' && session?.sdk_session_id && session.status === 'working') break;
+      if (terminalStatuses.has(String(stage?.status)) || Date.now() > deadline) {
+        throw new Error(`the draft stage never reached a running engine turn: ${JSON.stringify({ stage, session, run: runRows(runId) })}`);
+      }
+    }
     const [session] = boundSessions(runId);
 
     expect(await cancelRun(api, runId)).toEqual({ runId, status: 'cancelled' });

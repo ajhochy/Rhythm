@@ -7,6 +7,8 @@ import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { API, ENGINE, expect, expectOwnedEngineRestart, waitForApiEngineReadiness, type ObservedApi } from '../feature-test';
+import { listeningPid } from '../packaged-app';
+import { providerState, waitForAuthBounce } from './session-transport-provider';
 
 type ChatMessage = { role?: unknown; content?: unknown };
 type EngineProviders = { providers?: Array<{ id: string; models?: Record<string, { cost?: unknown; limit?: { context?: number } }> }> };
@@ -163,6 +165,8 @@ export class ScriptedProviderTransport {
       this.server!.listen(0, '127.0.0.1', () => resolve());
     });
     const { port } = this.server.address() as AddressInfo;
+    const enginePid = listeningPid(4096);
+    expect(enginePid, 'the packaged engine must be listening before the provider is registered').not.toBe('');
     const saved = await this.api.fetch('/opencode/providers', {
       method: 'PUT', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ providerId: this.providerId, name: `${prefix} scripted provider`, baseURL: `http://127.0.0.1:${port}/v1`, apiKey: registeredKey }),
@@ -171,6 +175,10 @@ export class ScriptedProviderTransport {
     expect([200, 202], `custom provider save: ${JSON.stringify(savedBody)}`).toContain(saved.status);
     this.providerRegistered = true;
     expect(savedBody).toMatchObject({ ok: true, providerId: this.providerId, modelCount: 1 });
+    // The key write bounces the engine; config written to the old process before it exits can be lost.
+    await waitForAuthBounce(enginePid, 'provider registration');
+    await expect.poll(() => providerState(this.providerId, this.modelId),
+      { timeout: 150_000, intervals: [500, 1_000], message: 'the restarted engine must load the loopback provider' }).toBe(true);
     if (model) {
       // Deep-merge onto the saved provider entry: real pricing and context limit for usage readback.
       const patched = await fetch(`${ENGINE}/global/config`, {
@@ -179,10 +187,10 @@ export class ScriptedProviderTransport {
       });
       expect(patched.status, 'the scripted model price/limit must save').toBe(200);
     }
-    await expect.poll(async () => (await engineProviders()).some(provider => {
+    await expect.poll(async () => (await engineProviders().catch(() => [])).some(provider => {
       const entry = provider.id === this.providerId ? provider.models?.[this.modelId] : undefined;
       return Boolean(entry) && (!model || entry!.limit?.context === model.limit.context);
-    }), { timeout: 30_000, message: 'the engine must load the loopback provider from the saved global config' }).toBe(true);
+    }), { timeout: 60_000, message: 'the engine must load the loopback provider from the saved global config' }).toBe(true);
     await waitForApiEngineReadiness(API, { timeoutMs: 60_000, requireBridge: true });
 
     this.profileLabel = `${prefix} scripted provider`;
@@ -232,8 +240,8 @@ export class ScriptedProviderTransport {
     if (this.providerRegistered) {
       try {
         expect(this.providerId).toMatch(/^smoke-transport-[a-f0-9]{8}$/);
-        const unauthed = await fetch(`${ENGINE}/auth/${encodeURIComponent(this.providerId)}`, { method: 'DELETE', signal: AbortSignal.timeout(10_000) });
-        expect(unauthed.status, 'the loopback provider key must be removed from the engine').toBe(200);
+        // Disable first, while the engine is stable; removing the key then bounces the engine once.
+        await waitForApiEngineReadiness(API, { timeoutMs: 120_000, requireBridge: true });
         const current = await (await fetch(`${ENGINE}/global/config`, { signal: AbortSignal.timeout(10_000) })).json() as { disabled_providers?: unknown };
         const disabled = Array.isArray(current.disabled_providers) ? current.disabled_providers as string[] : [];
         const patched = await fetch(`${ENGINE}/global/config`, {
@@ -241,8 +249,13 @@ export class ScriptedProviderTransport {
           body: JSON.stringify({ disabled_providers: [...new Set([...disabled, this.providerId])] }),
         });
         expect(patched.status, 'the loopback provider must be disabled').toBe(200);
-        await expect.poll(async () => (await engineProviders()).some(provider => provider.id === this.providerId), { timeout: 20_000 }).toBe(false);
-        await waitForApiEngineReadiness(API, { timeoutMs: 90_000, requireBridge: true });
+        await expect.poll(() => providerState(this.providerId), { timeout: 60_000, message: 'the disabled provider must leave the engine catalog' }).toBe(false);
+        const enginePid = listeningPid(4096);
+        const unauthed = await fetch(`${ENGINE}/auth/${encodeURIComponent(this.providerId)}`, { method: 'DELETE', signal: AbortSignal.timeout(10_000) });
+        expect(unauthed.status, 'the loopback provider key must be removed from the engine').toBe(200);
+        await waitForAuthBounce(enginePid, 'provider key removal');
+        await expect.poll(() => providerState(this.providerId), { timeout: 150_000, intervals: [500, 1_000], message: 'the provider stays disabled after the bounce' }).toBe(false);
+        await waitForApiEngineReadiness(API, { timeoutMs: 120_000, requireBridge: true });
       } catch (error) { errors.push(error); }
     }
     if (this.server) {

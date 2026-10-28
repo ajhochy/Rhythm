@@ -235,8 +235,9 @@ if (!manifestPath) {
       await reconnect.click();
       const result = await connect;
       const acknowledgement = result.status() === 200 ? await result.json() as { ok: boolean } : null;
-      // User-visible truth first: the UI re-reads status and reports the failure locally.
-      await expect(page.getByRole('alert').filter({ hasText: `${name} did not connect (failed).` })).toBeVisible();
+      // User-visible truth first: an ok:false reply reports the failure as is; an ok:true reply makes the UI re-read
+      // status and report "(failed)". Either way the alert names the server and never claims success.
+      await expect(page.getByRole('alert').filter({ hasText: `${name} did not connect` })).toBeVisible();
       await expect(page.getByRole('status').filter({ hasText: `${name} connected.` }), 'a failed Reconnect must not announce success').toHaveCount(0);
       expect(await engineStatus(name)).toBe('failed');
       await expect(page.getByTestId(`agent-settings-mcp-status-${name}`)).toHaveText('Failed');

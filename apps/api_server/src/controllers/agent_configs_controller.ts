@@ -3,14 +3,16 @@ import { accessSync, constants as fsConstants } from 'node:fs';
 import { env } from '../config/env';
 import { resolveMemoryVaultPath } from '../config/env';
 import { AppError } from '../errors/app_error';
-import { AgentConfigsRepository } from '../repositories/agent_configs_repository';
+import { AgentConfigsRepository, deriveAgentConfigIdFromLabel } from '../repositories/agent_configs_repository';
 import type {
+  AgentConfig,
   AgentConfigInput,
   RevisionedAgentConfig,
 } from '../repositories/agent_configs_repository';
 import { syncOpencodeAgentProfiles } from '../services/agent_profile_sync';
 import {
   deleteAgentProfileFile,
+  isProjectableAgentConfig,
   isReservedAgentConfigId,
 } from '../services/opencode_agent_writer';
 import { projectAgentProfileAfterWrite } from '../services/agent_profile_projection_service';
@@ -612,6 +614,15 @@ export class AgentConfigsController {
         presetId: null,
       };
 
+      // #858 at the source: the projected file is always `<id>.md`, so `id` IS the
+      // engine agent name. ws_gateway routes a session's turns by oc_agent only;
+      // left null, a freshly created profile ran as the engine default agent with
+      // none of its own permissions until a manual profile sync backfilled it.
+      // Set before the insert so a new row still starts at revision 0.
+      input.id ??= deriveAgentConfigIdFromLabel(input.label, (candidate) => repo.getById(candidate) !== null);
+      if (!input.ocAgent && isProjectableAgentConfig({ ...input, locked: false } as unknown as AgentConfig)) {
+        input.ocAgent = input.id;
+      }
       const config = repo.insert(input);
       // Project the profile out to an opencode agent file (profile = source of
       // truth). No-op for CLI presets / opencode built-ins. Non-fatal.

@@ -4,7 +4,7 @@ import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Page } from '@playwright/test';
-import { expect, test } from './feature-test';
+import { expect, OwnedRecords, test } from './feature-test';
 import { companionFixture, storeHashes } from './helpers/w2-companions-fixture';
 
 /** Pids of any running Dayflow.app main executable (the operator's own copy included, so only a NEW pid counts). */
@@ -86,9 +86,36 @@ test('[AI GAP:DAYFLOW-03] a sanitized read-only journal is checked, consented, p
   const before = await storeHashes([journal, malformed]);
   const section = page.getByTestId('dayflow-settings');
   const notice = section.getByRole('alert');
+  // The canonical write is attributed only through an authenticated owner/project source consent bound to the
+  // final configuration (DayflowPersistedQualificationAuthority.activeScope); a local selection alone cannot
+  // manufacture one, so without it every import is IMPORT_UNCERTAIN. Consent comes from an owned chat in an owned project.
+  const consentRecords = new OwnedRecords(page, 'sessions', 'dayflow-consent');
+  const projectName = consentRecords.prefix;
+  const projectDir = await mkdtemp(path.join(fixture.fixtureRoot, 'dayflow-consent-'));
+  await chmod(projectDir, 0o700);
+  let projectId: string | undefined;
+  let consentScope: { sessionId: string; projectId: string } | undefined;
   let enabled = false;
+  let consented = false;
   let imported: string | undefined;
+  let failure: unknown;
+  const consent = (action: 'grant' | 'revoke') => consentRecords.api!.fetch('/dayflow-agent/source-consent', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ schemaVersion: 1, action, ...consentScope! }),
+  });
   try {
+    await consentRecords.open();
+    const createdProject = await consentRecords.api!.fetch('/projects', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: projectName, cwd: projectDir }),
+    });
+    const project = await createdProject.json() as { id?: string; name?: string; cwd?: string };
+    if (project.id && project.name === projectName && project.cwd === projectDir) projectId = project.id;
+    expect(createdProject.status, 'owned consent project').toBe(201);
+    consentRecords.directory = projectDir;
+    const chat = await consentRecords.create(' chat');
+    expect(chat.projectId, 'the consenting chat must belong to the owned project').toBe(projectId);
+    consentScope = { sessionId: String(chat.id), projectId: projectId! };
+
     await openDayflowSettings(page);
     await expect(statusValue(page, 'State'), 'UNVERIFIED: Dayflow is already enabled in this fixture').toHaveText('Off', { timeout: 30_000 });
     const ownedBefore = await ownedIds(page);
@@ -109,6 +136,10 @@ test('[AI GAP:DAYFLOW-03] a sanitized read-only journal is checked, consented, p
     enabled = true;
     await expect(notice).toHaveText('Manual Dayflow integration enabled.');
     await expect(statusValue(page, 'State')).toHaveText('Enabled');
+    // Every config update mints a new qualification generation, so consent is granted after the final one (Enable).
+    // Bug: an authenticated grant for the owner's own chat/project refused, or accepted without authorizing the import below.
+    expect((await consent('grant')).status, 'authenticated Dayflow source consent').toBe(202);
+    consented = true;
 
     await page.getByTestId('dayflow-date').fill(DATE);
     await page.getByTestId('dayflow-preview').click();
@@ -140,14 +171,33 @@ test('[AI GAP:DAYFLOW-03] a sanitized read-only journal is checked, consented, p
     await forget(page, imported);
     imported = undefined;
     await expect(statusValue(page, 'Stored observations')).toHaveText(String(countBefore));
+    expect((await consent('revoke')).status, 'consent revocation').toBe(202);
+    consented = false;
     await disable(page);
     enabled = false;
     expect(await storeHashes([journal, malformed]), 'forget and disable must not write the journal').toEqual(before);
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
     // Best-effort cleanup only when an assertion above failed first.
     if (imported) await forget(page, imported).catch(() => undefined);
+    if (consented) await consent('revoke').catch(() => undefined);
     if (enabled) await disable(page).catch(() => undefined);
     await rm(root, { recursive: true, force: true });
+    const cleanupErrors: unknown[] = [];
+    try { await consentRecords.cleanup({ keepDirectory: true }); } catch (error) { cleanupErrors.push(error); }
+    if (consentRecords.api) {
+      try {
+        // Adopt only this test's exact name and cwd (a POST may commit with its response lost); sessions go first.
+        type Project = { id: string; name: string; cwd: string };
+        const owned = (await consentRecords.api.json<Project[]>('/projects?includeArchived=true')).filter(row => row.name === projectName && row.cwd === projectDir);
+        if (projectId) expect(owned.map(row => row.id)).toContain(projectId);
+        for (const row of owned) expect((await consentRecords.api.fetch(`/projects/${encodeURIComponent(row.id)}`, { method: 'DELETE' })).status, 'owned project deletion').toBe(204);
+      } catch (error) { cleanupErrors.push(error); }
+    }
+    await rm(projectDir, { recursive: true, force: true });
+    if (cleanupErrors.length && failure === undefined) throw new AggregateError(cleanupErrors, 'Dayflow consent cleanup failed');
   }
 });
 

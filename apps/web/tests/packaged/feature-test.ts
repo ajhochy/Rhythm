@@ -230,6 +230,15 @@ export class OwnedRecords {
     const collection = this.kind === 'tasks' ? '/tasks' : '/agent-sessions';
     const pending = responseFor(this.page, 'GET', collection);
     await this.page.goto(`rhythm://app/index.html#/${this.kind === 'tasks' ? 'tasks' : 'agents'}`);
+    // The rail persists group collapse per user, and an absent entry is collapsed. Start every sessions test
+    // with the No-project group open, as a user would leave it, so a new row is clickable whatever an earlier
+    // test left behind. Tests about collapse itself set and restore their own state.
+    if (this.kind === 'sessions') await this.page.evaluate(() => {
+      const key = 'rhythm-agents-projects-open';
+      let states: Record<string, boolean> = {};
+      try { states = JSON.parse(localStorage.getItem(key) ?? '{}') ?? {}; } catch { /* malformed state is replaced */ }
+      localStorage.setItem(key, JSON.stringify({ ...states, '': true }));
+    });
     // Chromium may treat an unchanged hash route as same-document navigation, with no collection request.
     await this.page.reload();
     await waitForSignedIn(this.page);

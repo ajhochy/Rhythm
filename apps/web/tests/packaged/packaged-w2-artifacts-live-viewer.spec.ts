@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { test as unverified, type Page, type Request } from '@playwright/test';
-import { test, expect, expectOwnedApiErrorLine, API, assertResponse, localRows, responseFor, type Row } from './feature-test';
-import {
-  engineMessages, hardDeleteOwnedLiveArtifact, privateActor, restoreArtifactTabs,
-} from './helpers/w2-research-owned';
+import { test, expect, expectOwnedApiErrorLine, API, OwnedRecords, assertResponse, localRows, responseFor } from './feature-test';
+import { hardDeleteOwnedLiveArtifact, privateActor, restoreArtifactTabs } from './helpers/w2-research-owned';
+import { W2Dir, W2Profiles, w2AssertOwner, w2EnsureLuna, w2EnsureRhythmMcp, w2Fixture, w2Loan, w2PinnedSession, w2ProjectedRules,
+  w2WaitTurn } from './helpers/w2-memory-shared';
 
 // The real artifact store, the packaged sandboxed frame and its closed host bridge; nothing is routed.
 // A second viewer identity is not exercised: the fixture provisions exactly one signed-in synthetic
@@ -173,38 +173,63 @@ if (!manifestPath) {
     } finally { await cleanup(page, ids, [title]); }
   });
 
-  test(titles.mcp, async ({ page, sessions }) => {
+  test(titles.mcp, async ({ page }) => {
     // Bug: the agent-facing live-artifact tool reading a different actor's store, or a stale revision.
+    // The tool reaches the model only through the lazy MCP dispatcher of a profile whose scope grants it;
+    // the fixture's ordinary profiles grant no rhythm tools, so this case owns an exact one-tool profile.
     test.setTimeout(240_000);
-    expect(process.env.RHYTHM_FEATURE_MODEL, 'UNRUN: bounded real model opt-in required').toBe('1');
-    expect(privateActor().manifest.syntheticActor?.modelLoan, 'UNVERIFIED: this turn requires the fixture model loan').toBeDefined();
+    const fixture = w2Fixture(manifestPath!);
+    const hardStop = w2Loan(fixture.manifest, 150_000);
+    await w2AssertOwner(fixture.api, fixture.manifest);
+    await w2EnsureRhythmMcp(page, fixture.token);
+    await w2EnsureLuna(fixture.api);
     const nonce = randomUUID();
+    const short = nonce.replaceAll('-', '').slice(0, 10);
     const title = `[smoke] w2 mcp artifact ${nonce}`;
     const marker = `marker-${nonce}`;
     const ids = new Set<string>();
+    const sessions = new OwnedRecords(page, 'sessions', `w2-live-artifact-${short}`);
+    sessions.api = fixture.api;
+    const profiles = new W2Profiles(fixture.api, `[smoke] w2 live artifact ${short} `);
+    const cwd = new W2Dir(fixture.root, `w2-live-artifact-${short}-cwd`);
+    const tool = 'rhythm_rhythm_get_live_artifact';
     try {
       const { id } = await createOwned(title, marker);
       ids.add(id);
-      await sessions.open();
-      const row: Row = await sessions.create(' live artifact tool');
-      await page.getByTestId(`session-${row.id}`).click();
-      const prompt = `[smoke] ${nonce}: call the rhythm_get_live_artifact tool exactly once with id "${id}", then reply with only its state.seed value. Use no other tool.`;
-      await page.getByTestId('composer-input').fill(prompt);
-      await page.getByTestId('composer-send').click();
-      type ToolPart = { type: string; tool?: string; state?: { status?: string; input?: unknown; output?: unknown } };
-      let call: ToolPart | undefined;
-      await expect.poll(async () => {
-        const messages = await engineMessages(row.sdkSessionId, sessions.directory!);
-        call = messages.flatMap(message => message.parts as ToolPart[]).find(part => part.type === 'tool' && /(^|_)rhythm_get_live_artifact$/.test(String(part.tool)));
-        return call?.state?.status ?? 'absent';
-      }, { timeout: 150_000, message: 'the real engine turn must complete one bundled live-artifact tool call' }).toBe('completed');
-      expect(call!.state!.input).toEqual({ id });
-      const output = String(call!.state!.output);
+      const profile = await profiles.create('reader', {
+        corePermissionsJson: JSON.stringify({ bash: 'deny', edit: 'deny', write: 'deny', webfetch: 'deny', websearch: 'deny', task: 'deny',
+          rhythm_delegate_async: 'deny', image_generation: 'deny', [tool]: 'allow' }),
+        allowedMcpsJson: JSON.stringify({ rhythm: ['rhythm_get_live_artifact'] }), allowedSkillsJson: '[]',
+        modelProvider: 'openai', modelId: 'gpt-6-luna' });
+      await w2ProjectedRules(fixture.api, String(profile.id), cwd.path, rules =>
+        ['bash', 'edit', 'webfetch', 'task'].every(name => rules.some(rule => rule.permission === name && rule.action === 'deny'))
+        && rules.some(rule => rule.permission === tool && rule.action === 'allow'));
+      const session = await w2PinnedSession(fixture.api, { name: `${sessions.prefix} reader`, profileId: String(profile.id), cwd: cwd.path });
+      sessions.remember(session);
+      const input = { action: 'execute', family: 'mcp', name: tool, arguments: { id } };
+      const prompt = `${sessions.prefix} ${nonce}: Make exactly one mcp_dispatch call with this exact input: ${JSON.stringify(input)}. `
+        + 'Do not search or describe first. Then reply with only the state.seed value it returned. No other tools.';
+      const sent = await fixture.api.fetch(`/agent-sessions/${encodeURIComponent(session.id)}/prompt`, { method: 'POST',
+        headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt }) });
+      expect(sent.status, 'authenticated prompt into the owned session').toBe(202);
+      const turn = await w2WaitTurn(session.sdkSessionId, cwd.path, prompt, Math.min(Date.now() + 150_000, hardStop));
+      expect(turn.tools.every(part => part.tool === 'mcp_dispatch'), 'only the MCP dispatcher may run').toBe(true);
+      const calls = turn.tools.filter(part => part.state?.input?.action === 'execute' && part.state.input.name === tool);
+      expect(calls, 'the real engine turn must execute the bundled live-artifact tool exactly once').toHaveLength(1);
+      expect(calls[0].state?.status, JSON.stringify([calls[0].state?.output ?? null, calls[0].state?.error ?? null])).toBe('completed');
+      expect(calls[0].state?.input?.arguments).toEqual({ id });
+      const output = typeof calls[0].state?.output === 'string' ? calls[0].state.output : JSON.stringify(calls[0].state?.output);
       expect(output).toContain(id);
       expect(output).toContain(title);
       expect(output).toContain(marker);
-      await expect.poll(async () => (await engineMessages(row.sdkSessionId, sessions.directory!)).some(message => message.info.role === 'assistant'
-        && Boolean(message.info.time?.completed) && message.parts.some(part => part.type === 'text' && part.text?.includes(marker))), { timeout: 60_000 }).toBe(true);
-    } finally { await cleanup(page, ids, [title]); }
+      expect(turn.text).toContain(marker);
+    } finally {
+      const errors: string[] = [];
+      try { await sessions.cleanup({ keepDirectory: true }); } catch (error) { errors.push(`sessions: ${String(error)}`); }
+      await profiles.cleanup(errors);
+      try { await cleanup(page, ids, [title]); } catch (error) { errors.push(`artifacts: ${String(error)}`); }
+      if (!errors.length) try { cwd.remove(); } catch (error) { errors.push(`cwd: ${String(error)}`); }
+      expect(errors, 'exact nonce-owned live-artifact MCP cleanup must complete').toEqual([]);
+    }
   });
 }

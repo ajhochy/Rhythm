@@ -669,7 +669,16 @@ export class AgentSessionsController {
       // OPC-M1-2: Return structured messages (parts parsed, tokens parsed, cost).
       // Legacy rows (parts_json IS NULL) get a synthetic [{type:'text',text:rawText}] shim.
       const transcriptLimitParam = req.query.transcriptLimit;
-      if (transcriptLimitParam !== undefined) {
+      if (transcriptLimitParam === '0') {
+        // The native notification host's existence lookup: the session envelope with no
+        // transcript rows, so a large final message can never push it past its 64 KiB guard.
+        const page = messagesRepo.listBySessionStructuredPage(session.id, 0);
+        res.json({
+          session,
+          messages: [],
+          transcriptPage: { nextCursor: null, hasMore: page.hasMore },
+        });
+      } else if (transcriptLimitParam !== undefined) {
         const limit = parseBoundedPositiveInt(
           transcriptLimitParam,
           50,

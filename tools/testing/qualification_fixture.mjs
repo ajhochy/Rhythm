@@ -97,7 +97,8 @@ export function createQualificationFixture(sourceRevision, {
     allowedDelegatesJson: '[]', modelProvider: 'openai', modelId: 'gpt-6-luna', ocAgent: id,
     sessionSelectable: true, schedulable: true, reasoningEffort: 'low', autoApproveActions: false,
   }));
-  writeFileSync(profileSeedPath, JSON.stringify({ profiles }, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+  // Keep the captured MCP scopes: the one-time obsidian backfill would add an MCP the fixture engine never has.
+  writeFileSync(profileSeedPath, JSON.stringify({ profiles, preserveCapturedProfileSemantics: true }, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
   const signerRoot = join(fixtureRoot, 'approval-signer'); mkdirSync(signerRoot, { mode: 0o700 });
   const pair = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   const privateKey = pair.privateKey.export({ format: 'der', type: 'pkcs8' });

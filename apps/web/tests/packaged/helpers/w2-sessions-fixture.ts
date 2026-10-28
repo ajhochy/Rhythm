@@ -132,17 +132,6 @@ export async function requirePaidLuna(api: ObservedApi, manifest: Manifest, mini
     .toMatchObject({ visible: true, authorized: true });
 }
 
-/** Pin a session to Luna through the chat configuration dialog, so Auto never classifies. */
-export async function pinSessionToLuna(page: Page, sessionId: string) {
-  await page.getByTestId('session-actions').click();
-  await page.getByTestId('composer-model').selectOption('openai/gpt-6-luna');
-  const pending = page.waitForResponse(response => response.request().method() === 'PATCH'
-    && new URL(response.url()).pathname === `/agent-sessions/${sessionId}`, { timeout: 20_000 });
-  await page.getByTestId('model-session-default').click();
-  expect((await pending).status(), 'session model pin').toBe(200);
-  await page.getByTestId('chat-configuration-dialog-close').click();
-}
-
 export async function openSessionInspector(page: Page, sessionId: string, tab: 'context' | 'changes') {
   await page.getByTestId(`session-${sessionId}`).click();
   await expect(page.getByTestId(`session-${sessionId}`)).toHaveAttribute('aria-current', 'true');

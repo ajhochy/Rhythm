@@ -171,5 +171,37 @@ export async function cancelCoordinatorGoalRun(
     await opencodeClient.abortSession(session.sdkSessionId, session.cwd ?? undefined)
       .catch((error: unknown) => logger.warn(`[coordinator-runs] abort ${id} failed: ${String(error)}`));
   }
+  await rejectEngineAsks([outcome.childSessionId!, ...descendants].map((id) => sessions.findById(id)));
   return true;
+}
+
+/**
+ * Abort does not interrupt a tool already awaiting a person: the engine runs tool
+ * execution on its own fiber, so a stopped run's question/permission stays pending
+ * (and answerable) in the engine. Reject each one explicitly, after the aborts, so
+ * the rejection cannot start another model step.
+ */
+async function rejectEngineAsks(
+  tree: Array<{ sdkSessionId?: string | null; cwd?: string | null } | null>,
+): Promise<void> {
+  const byDirectory = new Map<string | undefined, Set<string>>();
+  for (const session of tree) {
+    if (!session?.sdkSessionId) continue;
+    const directory = session.cwd ?? undefined;
+    byDirectory.set(directory, (byDirectory.get(directory) ?? new Set()).add(session.sdkSessionId));
+  }
+  for (const [directory, sdkIds] of byDirectory) {
+    const [questions, permissions] = await Promise.all([
+      opencodeClient.listQuestions(directory),
+      opencodeClient.listPermissions(directory),
+    ]);
+    for (const question of questions) {
+      if (sdkIds.has(question.sessionID)) await opencodeClient.rejectQuestion(question.id, directory);
+    }
+    for (const permission of permissions) {
+      if (sdkIds.has(permission.sessionID)) {
+        await opencodeClient.replyToPermission(permission.id, 'reject', undefined, directory, permission.sessionID);
+      }
+    }
+  }
 }
