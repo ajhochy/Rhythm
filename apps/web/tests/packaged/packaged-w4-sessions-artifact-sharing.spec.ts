@@ -13,7 +13,9 @@ type Member = { id: number; name: string; email: string; workspaceId: number };
 async function workspaceOf() {
   const { api, manifest } = privateActor();
   const me = await api.json<{ user: { id: number; artifactTabIds: string[] }; workspace: { id: number } }>('/auth/me');
-  expect(me.user).toMatchObject({ id: manifest.ownerUserId, artifactTabIds: [] });
+  // Suite invariant: the actor starts with no artifact tabs. A leftover id here is an earlier spec's cleanup leak
+  // (2026-10-28: packaged-w4-identity-artifact-tabs left its A tab); cleanup below keeps it untouched.
+  expect(me.user, 'the actor must start with an empty artifact tab preference').toMatchObject({ id: manifest.ownerUserId, artifactTabIds: [] });
   return me.workspace.id;
 }
 

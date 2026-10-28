@@ -8,6 +8,24 @@ NS_ASSUME_NONNULL_BEGIN
 /// its own BrowserWindow native-handle Buffer.
 typedef void (^NativeDayflowOwnedHostInvalidationHandler)(void);
 
+/// Read-only snapshot of the owned clip exactly as AppKit holds it at the moment
+/// of the read (live NSView properties, never the last requested layout).
+/// `frame` is in points, top-left origin, relative to the trusted parent's
+/// bounds (the BrowserWindow content view: the same space as Electron's
+/// getContentBounds() size and CSS px x zoom). It is NSZeroRect unless the clip
+/// shares the parent's window. No pointer, content or input is carried.
+typedef struct {
+  BOOL present;     // an owned clip exists (NO after detach)
+  BOOL inParent;    // clip.superview is the exact trusted parent
+  BOOL inWindow;    // clip.window is the trusted parent's window
+  BOOL hidden;      // clip.hidden
+  BOOL hiddenOrHasHiddenAncestor;
+  NSRect frame;
+  NSSize parentSize;
+  CGFloat viewportHeight;  // the clip's visible document height
+  CGFloat documentHeight;  // the hosted document height (scrollable when taller)
+} NativeDayflowAppliedView;
+
 @interface NativeDayflowOwnedHostLifecycle : NSObject
 
 @property(nonatomic, readonly, getter=isAttached) BOOL attached;
@@ -43,6 +61,8 @@ typedef void (^NativeDayflowOwnedHostInvalidationHandler)(void);
                          minimized:(BOOL)minimized
                       hostCrashed:(BOOL)hostCrashed;
 - (BOOL)returnFocusToHostedView;
+/// Main thread only; all-zero when called off the main thread or with no clip.
+- (NativeDayflowAppliedView)appliedView;
 /// YES only while a native text field editor owned by the hosted subtree is
 /// the first responder of the visible, unminimized own window.
 - (BOOL)hostedTextInputFocused;

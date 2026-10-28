@@ -75,7 +75,8 @@ export async function switchIdentity(packaged: PackagedApp, to: IdentityName): P
   await expect(fresh.locator('#main-content')).toHaveCount(0);
   expect(await currentSession(fresh), 'logout must clear the native session').toBeNull();
   await fresh.getByRole('button', { name: 'Continue with Google', exact: true }).click();
-  await waitForSignedIn(fresh);
+  // The sign-in screen stays up while the sign-in is in flight; waitForSignedIn would read that as "not signed in".
+  await expect(fresh.locator('#main-content')).toBeVisible({ timeout: 90_000 });
   expect(await signedInAs(fresh), `the sign-in button must sign in identity ${to}`)
     .toEqual({ id: ids[to].userId, email: ids[to].email, tokenMatches: to });
   expect(packaged.child.pid, 'an account switch must keep the same app process').toBe(pid);

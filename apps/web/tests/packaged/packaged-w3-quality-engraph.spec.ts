@@ -16,7 +16,8 @@ import { alive, writeEngraphStub } from './helpers/w3-quality-engraph-stub';
 type Status = { enabled: boolean; state: string; executablePath: string | null; discoverySource: string | null; version: string | null;
   approvedMemoryRoot: string | null; engraphHomeDir: string; lastHealthyAt: string | null; lastFailureCategory: string | null;
   lastFailureMessage: string | null; backendCount: number; backendOwnership: string;
-  backends: Array<{ pid: number; classification: string; state: string; action: string }> };
+  backends: Array<{ pid: number; classification: string; state: string; action: string }>;
+  freshness: { state: string; requestedRevision: number; appliedRevision: number } };
 type References = { status: string; hitCount: number; returned: number; references: Array<{ id: string; sourceId: string; lane: string;
   nativeRank: number; confidence: null; excerpt: string; referenceSourceId?: string }> };
 
@@ -160,13 +161,28 @@ if (!manifestPathOrNull()) {
     expect(found).toMatchObject({ status: 'used', hitCount: 1, returned: 1, references: [{ id: memoryIndexId, sourceId: memoryPath,
       lane: 'semantic', nativeRank: canonicalRank, confidence: null, excerpt: content, referenceSourceId: `memory:${memoryIndexId}` }] });
 
-    // Rebuild replaces the owned backend through a --rebuild index.
+    // Rebuild replaces the owned backend through a --rebuild index. The note above was written while the manager was
+    // off, so EngraphMemoryRefreshBridge retained its canonical mutation and re-offers it every 5 s; once admitted, the
+    // refresh scheduler runs its own whole-root plain `index <root>` and replaces the backend, by design, and that can
+    // land after the rebuild. So the rebuild's index is found among the indexes since the request (not assumed last),
+    // and the owned backend is read only once the manager is quiescent. Regression caught: Rebuild without --rebuild.
+    const sinceRebuild = stub.calls().length;
     expect(await (await post('/rebuild')).json()).toMatchObject({ accepted: true });
-    await settle(value => value.state === 'ready' && value.backends[0]?.pid !== firstServe, 'Rebuild must return to Ready on a new owned backend');
-    expect(stub.calls().filter(call => call.cmd === 'index').at(-1)?.args).toEqual([memoryRoot, '--rebuild']);
+    const quiescent = (value: Status) => value.state === 'ready' && value.freshness.state === 'idle'
+      && value.freshness.appliedRevision >= value.freshness.requestedRevision;
+    await settle(value => quiescent(value) && value.backends[0]?.pid !== firstServe, 'Rebuild must return to a quiescent Ready on a new owned backend');
+    const rebuildIndexes = stub.calls().slice(sinceRebuild).filter(call => call.cmd === 'index').map(call => call.args);
+    expect(rebuildIndexes, 'the rebuild must run a --rebuild index of the approved root').toContainEqual([memoryRoot, '--rebuild']);
+    for (const args of rebuildIndexes) expect([[memoryRoot], [memoryRoot, '--rebuild']], 'only the approved root is indexed').toContainEqual(args);
     await expect.poll(() => alive(firstServe)).toBe(false);
-    const [rebuiltServe] = servePids().slice(-1);
-    expect((await status()).backends).toEqual([{ pid: rebuiltServe, classification: 'owned', state: 'healthy', action: 'disable' }]);
+    let rebuiltServe = 0;
+    await expect.poll(async () => {
+      const value = await status();
+      [rebuiltServe] = servePids().slice(-1);
+      const [only, ...rest] = value.backends;
+      return quiescent(value) && !rest.length && only?.pid === rebuiltServe && only.classification === 'owned'
+        && only.state === 'healthy' && only.action === 'disable';
+    }, { timeout: 30_000, message: 'exactly the latest owned backend serves after the rebuild' }).toBe(true);
 
     // An app restart stops the owned backend on quit and restarts it under fresh ownership.
     expectOwnedEngineRestart();

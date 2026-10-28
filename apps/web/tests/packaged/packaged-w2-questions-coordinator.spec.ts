@@ -62,6 +62,9 @@ class Harness {
   /** Pin the primary root to the scripted model so its foreground turns never reach a real model. */
   async pinRoot() {
     this.rootModel = localRows('SELECT model_mode,provider_id,model_id FROM agent_sessions WHERE id=?', this.root.id)[0];
+    // An earlier spec's removed smoke transport can be the backfilled baseline; PATCH rightly refuses to re-pin it.
+    if (/^smoke-transport-/.test(String(this.rootModel.provider_id ?? '')))
+      this.rootModel = { ...this.rootModel, provider_id: null, model_id: null };
     const pinned = await this.api.fetch(`/agent-sessions/${encodeURIComponent(this.root.id)}`, { method: 'PATCH',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ modelMode: 'fixed', providerId: this.transport.providerId, modelId: this.transport.modelId }) });

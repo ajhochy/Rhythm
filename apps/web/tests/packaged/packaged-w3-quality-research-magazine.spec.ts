@@ -131,9 +131,21 @@ if (!manifestPath) {
       const c2 = await comment(page, artifactId, 'also bright at dusk', `Revised angle ${nonce}`, `[smoke] ${nonce} v2 comment`);
       artifact = await api.json<Artifact>(`/live-artifacts/${artifactId}`);
       expect(artifact.state.comments).toEqual([expect.objectContaining({ version: 1, ...c1 }), expect.objectContaining({ version: 2, ...c2 })]);
-      await page.getByTestId('research-magazine-comments-toggle').click();
-      await expect(page.getByTestId('research-magazine-comments')).toContainText(c1.text);
-      await expect(page.getByTestId('research-magazine-comments')).toContainText(c2.text);
+      // Saving a comment opens the list itself (ResearchMagazineTools saveComment), so it is already open here;
+      // the toggle then closes and reopens it with both versions' comments.
+      const toggle = page.getByTestId('research-magazine-comments-toggle');
+      const list = page.getByTestId('research-magazine-comments');
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      await expect(toggle).toHaveText('Comments (2)');
+      for (const pass of ['saved', 'reopened']) {
+        if (pass === 'reopened') {
+          await toggle.click();
+          await expect(list).toHaveCount(0);
+          await toggle.click();
+        }
+        await expect(list).toContainText(c1.text);
+        await expect(list).toContainText(c2.text);
+      }
 
       // Starting the next run carries exactly the current version's comments as guidance. The request is held at
       // the network boundary: letting it through would start a real model run.

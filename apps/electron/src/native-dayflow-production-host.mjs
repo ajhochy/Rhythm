@@ -15,6 +15,7 @@ export const DAYFLOW_ROUTE = 'rhythm://app/index.html#/tools/dayflow';
 // Exact, query-free: any query, extra hash segment or trailing slash is NOT the Dayflow tool.
 const ROUTE_PATTERN = /^rhythm:\/\/app\/index\.html#\/tools\/dayflow$/;
 const CHANNELS = ['status', 'attach', 'bounds', 'blocked', 'detach', 'return-focus'].map((name) => `dayflow:view:${name}`);
+export const QUALIFICATION_FRAME_CHANNEL = 'dayflow:view:qualification-applied-frame';
 const PUMP_MS = 1000;
 const MAX_SOCKET_PATH_BYTES = 100;
 const MAX_EVENTS_PER_TICK = 16;
@@ -226,14 +227,15 @@ export function registerNativeDayflowProductionHost(options) {
     return !window.isDestroyed() && !webContents.isDestroyed() && getWindow() === window
       && webContents.mainFrame === mainFrame && ROUTE_PATTERN.test(webContents.getURL());
   };
-  /** @param {Electron.IpcMainInvokeEvent} event */
-  const ownsEvent = (event) => {
+  /** The own window's main frame, accepted by main's own-document check (any route). @param {Electron.IpcMainInvokeEvent} event */
+  const ownsDocumentEvent = (event) => {
     const window = getWindow();
     if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return false;
     const { webContents } = window;
-    return event?.sender === webContents && event.senderFrame === webContents.mainFrame
-      && ROUTE_PATTERN.test(event.senderFrame.url ?? '') && isTrustedSender(event) === true;
+    return event?.sender === webContents && event.senderFrame === webContents.mainFrame && isTrustedSender(event) === true;
   };
+  /** @param {Electron.IpcMainInvokeEvent} event */
+  const ownsEvent = (event) => ownsDocumentEvent(event) && ROUTE_PATTERN.test(event.senderFrame?.url ?? '');
   /** @param {Electron.IpcMainInvokeEvent} event @param {Record<string, unknown>} value @param {string[]} keys */
   const ownsLease = (event, value, keys) => {
     const record = active;
@@ -399,6 +401,23 @@ export function registerNativeDayflowProductionHost(options) {
     if (extra.length || !ownsLease(event, value, [])) return false;
     try { return active?.shown === true && wrapper.returnFocus() === true; } catch { return false; }
   });
+  // Qualification-only, read-only readback of the embedded view exactly as AppKit holds it NOW (the addon reads the
+  // live NSView: frame in top-left content-view points, hidden, parent/window membership), so a packaged test can catch
+  // a host that requests one frame while AppKit shows another; Accessibility cannot see the clip (Electron's
+  // BridgedContentView hides foreign subviews from AX). Channel choice: an invoke handler registered ONLY for a
+  // main-verified qualification actor (an ordinary launch has no handler at all, so the call rejects) and answered only
+  // to the own window's main frame under main's own-document/auth check. A lease is not required because the hidden
+  // checks run after the route and its lease are gone. Preferred over a main-written file: on demand, no disk artifact
+  // to own or scrub, and the same sender checks as every other dayflow channel. It returns geometry/visibility only.
+  if (options.qualificationActor) {
+    handle(QUALIFICATION_FRAME_CHANNEL, (event, ...args) => {
+      if (args.length || !ownsDocumentEvent(event)) return null;
+      try {
+        const state = wrapper?.getState();
+        return { attached: state?.attached === true, view: state?.view ?? null };
+      } catch { return null; }
+    });
+  }
 
   const disposeCurrent = () => revoke();
 
@@ -437,7 +456,7 @@ export function registerNativeDayflowProductionHost(options) {
       disposed = true;
       pumpGeneration += 1;
       if (pump !== undefined) { const handle = pump; pump = undefined; scheduler.clear(handle); }
-      for (const channel of CHANNELS) { try { ipcMain.removeHandler(channel); } catch { /* removal is best effort */ } }
+      for (const channel of options.qualificationActor ? [...CHANNELS, QUALIFICATION_FRAME_CHANNEL] : CHANNELS) { try { ipcMain.removeHandler(channel); } catch { /* removal is best effort */ } }
       try { await revoke(); } catch { /* cleanup below still runs */ }
       // Independent guards: a throwing service stop must not skip the delegate cleanup.
       if (wrapper) {

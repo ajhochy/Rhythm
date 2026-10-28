@@ -15,6 +15,7 @@ import { SessionStatus } from "@/session/status"
 import { SessionSummary } from "@/session/summary"
 import { Todo } from "@/session/todo"
 import { MCP } from "@/mcp"
+import { EffectBridge } from "@/effect/bridge"
 import { readSessionBoundMcpAppResource } from "@/session/mcp-app-resource"
 import { createMcpAppExecutionGate } from "@/session/mcp-app-execution"
 import { filterMcpToolsByAllowlist } from "@/session/mcp_allowlist"
@@ -281,6 +282,9 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID; callID: string }
     }) {
       const current = yield* requireSession(ctx.params.sessionID)
+      // Promise callbacks below re-enter Effect; the HttpApi request carries its instance only as
+      // InstanceRef (no ALS), so a bare Effect.runPromise loses it and every MCP App read fails.
+      const bridge = yield* EffectBridge.make()
       const found = yield* SessionError.mapStorageNotFound(
         session.findMessage(ctx.params.sessionID, (entry) =>
           entry.parts.some((part) => part.type === "tool" && part.callID === ctx.params.callID),
@@ -309,7 +313,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
               persistedOrigin: origin,
             },
             {
-              readResource: () => Effect.runPromise(mcp.readAppResource!(origin, persistedPart)),
+              readResource: () => bridge.promise(mcp.readAppResource!(origin, persistedPart)),
             },
           ),
         catch: () => new HttpApiError.BadRequest({}),
@@ -323,6 +327,9 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         return yield* new HttpApiError.BadRequest({})
       }
       const current = yield* requireSession(ctx.params.sessionID)
+      // Promise callbacks below re-enter Effect; the HttpApi request carries its instance only as
+      // InstanceRef (no ALS), so a bare Effect.runPromise loses it and every MCP App read fails.
+      const bridge = yield* EffectBridge.make()
       const found = yield* SessionError.mapStorageNotFound(
         session.findMessage(ctx.params.sessionID, (entry) =>
           entry.parts.some((part) => part.type === "tool" && part.callID === ctx.params.callID),
@@ -349,7 +356,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
               persistedOrigin: origin,
             },
             {
-              readResource: () => Effect.runPromise(mcp.readAppResource!(origin, persistedPart)),
+              readResource: () => bridge.promise(mcp.readAppResource!(origin, persistedPart)),
             },
           ),
         catch: () => new HttpApiError.BadRequest({}),
@@ -375,6 +382,9 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         return yield* new HttpApiError.BadRequest({})
       }
       const current = yield* requireSession(ctx.params.sessionID)
+      // Promise callbacks below re-enter Effect; the HttpApi request carries its instance only as
+      // InstanceRef (no ALS), so a bare Effect.runPromise loses it and every MCP App read fails.
+      const bridge = yield* EffectBridge.make()
       const found = yield* SessionError.mapStorageNotFound(
         session.findMessage(ctx.params.sessionID, (entry) =>
           entry.parts.some((part) => part.type === "tool" && part.callID === ctx.params.callID),
@@ -417,7 +427,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
             },
             {
               appTools: async () => {
-                const registry = await Effect.runPromise(mcp.appTools())
+                const registry = await bridge.promise(mcp.appTools())
                 return Object.fromEntries(
                   Object.entries(registry).map(([key, tool]) => [
                     key,
@@ -440,7 +450,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
                 }
               },
               before: (toolKey, input) =>
-                Effect.runPromise(
+                bridge.promise(
                   plugin.trigger(
                     "tool.execute.before",
                     { tool: toolKey, sessionID: current.id, callID: ctx.payload.requestID },
@@ -448,7 +458,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
                   ),
                 ).then(() => undefined),
               approve: (toolKey) =>
-                Effect.runPromise(
+                bridge.promise(
                   permissionSvc.ask({
                     permission: toolKey,
                     metadata: {},
@@ -461,7 +471,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
                 ),
               execute: (_tool, input) => {
                 if (!mcp.executeAppToolForOrigin) return Promise.reject(new Error("app execution unavailable"))
-                return Effect.runPromise(
+                return bridge.promise(
                   mcp.executeAppToolForOrigin(
                     origin,
                     persistedPart,
@@ -472,7 +482,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
                 )
               },
               after: (toolKey, input, result) =>
-                Effect.runPromise(
+                bridge.promise(
                   plugin.trigger(
                     "tool.execute.after",
                     { tool: toolKey, sessionID: current.id, callID: ctx.payload.requestID, args: input },

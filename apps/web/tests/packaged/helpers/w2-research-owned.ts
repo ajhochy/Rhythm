@@ -105,15 +105,20 @@ export async function hardDeleteOwnedLiveArtifact(api: ObservedApi, manifest: Ma
   expect(localRows('SELECT id FROM live_artifacts WHERE id=?', id)).toEqual([]);
 }
 
-/** Remove only the given artifact ids from the private actor's tab preference; refuse foreign tabs. */
+/**
+ * Remove only the given artifact ids from the private actor's tab preference. Any other id (a tab this caller
+ * did not open) is kept in place, in order: it is never dropped or rewritten, and a list without owned ids is
+ * never PATCHed at all. The test's own precondition, not its cleanup, is what reports a foreign leftover tab.
+ */
 export async function restoreArtifactTabs(api: ObservedApi, owned: Set<string>) {
   const tabs = (await api.json<{ user: { artifactTabIds: string[] } }>('/auth/me')).user.artifactTabIds;
-  expect(Array.isArray(tabs) && tabs.every(id => owned.has(id)), 'refusing to rewrite a foreign tab preference').toBe(true);
-  if (tabs.length) {
-    const response = await api.fetch('/users/me/preferences', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ artifactTabIds: [] }) });
+  expect(Array.isArray(tabs), 'tab preference must be a list').toBe(true);
+  const kept = tabs.filter(id => !owned.has(id));
+  if (kept.length !== tabs.length) {
+    const response = await api.fetch('/users/me/preferences', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ artifactTabIds: kept }) });
     expect(response.status).toBe(200);
   }
-  expect((await api.json<{ user: { artifactTabIds: string[] } }>('/auth/me')).user.artifactTabIds).toEqual([]);
+  expect((await api.json<{ user: { artifactTabIds: string[] } }>('/auth/me')).user.artifactTabIds).toEqual(kept);
 }
 
 type WsLike = { on(event: string, listener: (...args: unknown[]) => void): void; once(event: string, listener: (...args: unknown[]) => void): void;

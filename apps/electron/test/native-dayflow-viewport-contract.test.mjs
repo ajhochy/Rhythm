@@ -94,5 +94,9 @@ if (!enabled) {
     it('issue-1605-c3: confines scroll, modal visibility, and detach cleanup to the owned native view', () => {
       runCase(binary, 'ownership');
     });
+
+    it('dayflow-frame-readback: reads the live AppKit frame (top-left content points), hidden and detached state', () => {
+      runCase(binary, 'readback');
+    });
   });
 }

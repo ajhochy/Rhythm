@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { join } from 'node:path';
 import test from 'node:test';
-import { DAYFLOW_ROUTE, RHYTHM_BUNDLE_IDENTIFIER, WRAPPER_FILE_NAME, registerNativeDayflowProductionHost } from '../src/native-dayflow-production-host.mjs';
+import { DAYFLOW_ROUTE, QUALIFICATION_FRAME_CHANNEL, RHYTHM_BUNDLE_IDENTIFIER, WRAPPER_FILE_NAME, registerNativeDayflowProductionHost } from '../src/native-dayflow-production-host.mjs';
 
 // Mocks only: no Electron, no addon, no OS access.
-function fixture({ dataRoot = '/ud/df', qualificationActor, configFactory = (c) => Object.freeze({ ...c }), bundleIdentifier = RHYTHM_BUNDLE_IDENTIFIER, installError, startResult = true, supported = true, candidate = 0, downloadGate, stopThrows, loadModuleError } = {}) {
+function fixture({ dataRoot = '/ud/df', qualificationActor, trusted = () => true, configFactory = (c) => Object.freeze({ ...c }), bundleIdentifier = RHYTHM_BUNDLE_IDENTIFIER, installError, startResult = true, supported = true, candidate = 0, downloadGate, stopThrows, loadModuleError } = {}) {
   let candidateState = candidate;
   const calls = [];
   const handlers = new Map();
@@ -34,6 +34,8 @@ function fixture({ dataRoot = '/ud/df', qualificationActor, configFactory = (c) 
     setLifecycle: (bits) => { calls.push(['lifecycle', bits]); return {}; },
     detach: () => { calls.push('detach'); return { attached: false }; },
     returnFocus: () => { calls.push('returnFocus'); return true; },
+    nativeState: { contextInstalled: true, attached: false, hidden: true, invalidated: false, view: null },
+    getState() { calls.push('getState'); return this.nativeState; },
     drainHostEvents: (limit) => { calls.push(['drain', limit]); const out = queue.slice(0, limit); queue = queue.slice(limit); return out; },
     setLaunchAtLoginState: (v) => calls.push(['loginState', v]),
     startNotificationBridge: () => { calls.push('notifStart'); return true; },
@@ -52,7 +54,7 @@ function fixture({ dataRoot = '/ud/df', qualificationActor, configFactory = (c) 
   let login = false;
   const osLoginCalls = [];
   const host = registerNativeDayflowProductionHost({
-    ipcMain, getWindow: () => window, loadModule: (path) => { moduleLoads.push(path); if (loadModuleError) throw new Error('missing'); return mod; }, loadAddon: () => { loads += 1; return {}; },
+    ipcMain, getWindow: () => window, isTrustedSender: (e) => trusted(e), loadModule: (path) => { moduleLoads.push(path); if (loadModuleError) throw new Error('missing'); return mod; }, loadAddon: () => { loads += 1; return {}; },
     nativeRoot: '/App/Contents/Resources/native-dayflow', appBundlePath: '/App', dataRoot, qualificationActor,
     identity: { bundleIdentifier, displayName: 'Rhythm', shortVersion: '1', build: '1' },
     isSupported: () => supported,
@@ -498,17 +500,47 @@ test('dispose stops services and bridge once, removes handlers, cancels the pump
   assert.equal(f.calls.includes('detach'), true);
 });
 
+test('qualification frame readback: absent from an ordinary launch; a qualified launch returns the live native readback to the own document only', async () => {
+  // Bug: the read-only AppKit readback is reachable in an ordinary launch, or a qualified launch answers a foreign or
+  // signed-out sender, or returns main's last requested bounds instead of what the native addon reads from AppKit.
+  const regular = fixture();
+  await attached(regular);
+  assert.equal(regular.handlers.has(QUALIFICATION_FRAME_CHANNEL), false, 'ordinary launch registers no readback handler');
+
+  const actor = { fixtureRoot: '/private/tmp/rhythm-dayflow-actor-frame', ownerUserId: 501, token: 'd'.repeat(64) };
+  let signedIn = true;
+  const f = fixture({ dataRoot: join(actor.fixtureRoot, 'native-dayflow'), qualificationActor: actor, trusted: () => signedIn });
+  assert.deepEqual(await f.call(QUALIFICATION_FRAME_CHANNEL), { attached: false, view: null }, 'nothing loaded yet: no view, no addon load');
+  assert.equal(f.loads(), 0);
+  const lease = await attached(f);
+  assert.equal(await f.call('dayflow:view:bounds', { attachment: lease, bounds: { x: 10, y: 20, width: 300, height: 200 } }), true);
+  // AppKit shows something other than the request: the readback must carry the native value, not main's request.
+  const view = { frame: { x: 99, y: 7, width: 640, height: 480 }, parentSize: { width: 1000, height: 800 }, inParent: true, inWindow: true, hidden: false, hiddenOrHasHiddenAncestor: false, viewportHeight: 480, documentHeight: 558 };
+  f.wrapper.nativeState = { ...f.wrapper.nativeState, attached: true, hidden: false, view };
+  assert.deepEqual(await f.call(QUALIFICATION_FRAME_CHANNEL), { attached: true, view });
+  // Any route of the own document (hidden checks run after the Dayflow route and its lease are gone).
+  f.mainFrame.url = 'rhythm://app/index.html#/tools/agent-tools';
+  assert.deepEqual((await f.call(QUALIFICATION_FRAME_CHANNEL)).view, view);
+  assert.equal(await f.call(QUALIFICATION_FRAME_CHANNEL, 'extra'), null);
+  assert.equal(await f.handlers.get(QUALIFICATION_FRAME_CHANNEL)({ sender: {}, senderFrame: f.mainFrame }), null, 'foreign sender');
+  assert.equal(await f.handlers.get(QUALIFICATION_FRAME_CHANNEL)(f.event({ senderFrame: { url: f.mainFrame.url } })), null, 'subframe');
+  signedIn = false;
+  assert.equal(await f.call(QUALIFICATION_FRAME_CHANNEL), null, 'main own-document/auth check refused');
+  await f.host.dispose();
+  assert.equal(f.handlers.has(QUALIFICATION_FRAME_CHANNEL), false, 'dispose removes the readback handler');
+});
+
 // ---- preload facade (mock electron; lease closure + epoch) ----
 import Module, { createRequire } from 'node:module';
 
-function loadFacade(invoke) {
+function loadFacade(invoke, sendSync = () => undefined) {
   const exposed = {};
   const original = Module._load;
   Module._load = function load(request, ...rest) {
     if (request === 'electron') {
       return {
         contextBridge: { exposeInMainWorld: (name, value) => { exposed[name] = value; } },
-        ipcRenderer: { invoke, on() {}, removeListener() {}, sendSync: () => undefined, send() {} },
+        ipcRenderer: { invoke, on() {}, removeListener() {}, sendSync, send() {} },
       };
     }
     return original.call(this, request, ...rest);
@@ -564,4 +596,14 @@ test('preload facade: attach folds malformed or rejected main results', async ()
   const failing = loadFacade(() => Promise.reject(new Error('x')));
   assert.deepEqual(await failing.attach(), { ok: false, reason: 'unavailable' });
   assert.deepEqual(await failing.getStatus(), { state: 'unavailable', code: 'unavailable' });
+});
+
+test('preload facade: readAppliedFrame exists only when main answered the qualification probe', async () => {
+  const sent = [];
+  const invoke = (channel, ...args) => { sent.push([channel, ...args]); return Promise.resolve({ attached: true, view: null }); };
+  assert.equal('readAppliedFrame' in loadFacade(invoke), false, 'ordinary launch: no readback on the facade');
+  const qualified = loadFacade(invoke, (channel) => (channel === 'rhythm:qualification-local-production-api:get' ? 'http://127.0.0.1:4001' : undefined));
+  assert.ok(Object.isFrozen(qualified));
+  assert.deepEqual(await qualified.readAppliedFrame(), { attached: true, view: null });
+  assert.deepEqual(sent.at(-1), [QUALIFICATION_FRAME_CHANNEL]);
 });

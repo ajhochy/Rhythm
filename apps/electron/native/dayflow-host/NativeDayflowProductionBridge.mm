@@ -14,7 +14,8 @@
 // PRODUCTION Node-API addon for the embedded original Dayflow native UI. It is
 // loaded only by Rhythm's trusted Electron MAIN process. It registers no IPC,
 // discovers no window, exposes no pointer/path/method to a renderer, and carries
-// no snapshot, receipt, synthetic-input or fixture capability. The fixture
+// no snapshot, receipt, synthetic-input or fixture capability. Its one readback
+// (getState().view) is read-only geometry/visibility for trusted main. The fixture
 // addon (native_dayflow_expanded_fixture.node) is a different artifact and must
 // never be shipped as, or substituted for, this one.
 extern "C" {
@@ -394,7 +395,48 @@ static napi_value Detach(napi_env env, napi_callback_info) {
   return MakeState(env);
 }
 
-static napi_value GetState(napi_env env, napi_callback_info) { return MakeState(env); }
+static napi_value MakeDouble(napi_env env, double value) {
+  napi_value result;
+  napi_create_double(env, value, &result);
+  return result;
+}
+
+// getState() additionally carries `view`: the live AppKit readback of the owned
+// clip (NativeDayflowAppliedView; null when no clip exists). Geometry and
+// visibility only. Main reads it solely for a verified qualification launch.
+static napi_value GetState(napi_env env, napi_callback_info) {
+  napi_value result = MakeState(env);
+  NativeDayflowAppliedView view = {};
+  OnMainVoid([&view]() {
+    if (gLifecycle != nil) view = [gLifecycle appliedView];
+  });
+  napi_value value;
+  if (!view.present) {
+    napi_get_null(env, &value);
+  } else {
+    napi_create_object(env, &value);
+    napi_value frame;
+    napi_create_object(env, &frame);
+    napi_set_named_property(env, frame, "x", MakeDouble(env, NSMinX(view.frame)));
+    napi_set_named_property(env, frame, "y", MakeDouble(env, NSMinY(view.frame)));
+    napi_set_named_property(env, frame, "width", MakeDouble(env, NSWidth(view.frame)));
+    napi_set_named_property(env, frame, "height", MakeDouble(env, NSHeight(view.frame)));
+    napi_set_named_property(env, value, "frame", frame);
+    napi_value parent;
+    napi_create_object(env, &parent);
+    napi_set_named_property(env, parent, "width", MakeDouble(env, view.parentSize.width));
+    napi_set_named_property(env, parent, "height", MakeDouble(env, view.parentSize.height));
+    napi_set_named_property(env, value, "parentSize", parent);
+    napi_set_named_property(env, value, "inParent", MakeBool(env, view.inParent));
+    napi_set_named_property(env, value, "inWindow", MakeBool(env, view.inWindow));
+    napi_set_named_property(env, value, "hidden", MakeBool(env, view.hidden));
+    napi_set_named_property(env, value, "hiddenOrHasHiddenAncestor", MakeBool(env, view.hiddenOrHasHiddenAncestor));
+    napi_set_named_property(env, value, "viewportHeight", MakeDouble(env, view.viewportHeight));
+    napi_set_named_property(env, value, "documentHeight", MakeDouble(env, view.documentHeight));
+  }
+  napi_set_named_property(env, result, "view", value);
+  return result;
+}
 
 // startServices() -> boolean. Starts the original services once, after install.
 static napi_value StartServices(napi_env env, napi_callback_info) {

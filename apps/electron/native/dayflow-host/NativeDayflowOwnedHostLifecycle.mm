@@ -376,6 +376,29 @@ static void NativeDayflowInstallOwnedLocalInputMonitor(void) {
   self.clipView.hidden = shouldHide;
 }
 
+- (NativeDayflowAppliedView)appliedView {
+  NativeDayflowAppliedView view = {};
+  NSScrollView *clip = self.clipView;
+  NSView *parent = self.parentView;
+  if (![NSThread isMainThread] || clip == nil || parent == nil) return view;
+  view.present = YES;
+  view.inParent = clip.superview == parent;
+  view.inWindow = clip.window != nil && clip.window == parent.window;
+  view.hidden = clip.hidden;
+  view.hiddenOrHasHiddenAncestor = clip.hiddenOrHasHiddenAncestor;
+  const NSRect bounds = parent.bounds;
+  view.parentSize = bounds.size;
+  if (view.inWindow) {
+    // Converted through AppKit, so a clip moved or resized by anything other than the requested layout shows as such.
+    const NSRect applied = [parent convertRect:clip.bounds fromView:clip];
+    const CGFloat top = parent.isFlipped ? NSMinY(applied) - NSMinY(bounds) : NSMaxY(bounds) - NSMaxY(applied);
+    view.frame = NSMakeRect(NSMinX(applied) - NSMinX(bounds), top, NSWidth(applied), NSHeight(applied));
+  }
+  view.viewportHeight = NSHeight(clip.contentView.bounds);
+  view.documentHeight = self.hostedView != nil ? NSHeight(self.hostedView.frame) : 0;
+  return view;
+}
+
 - (BOOL)returnFocusToHostedView {
   if (![NSThread isMainThread] || !self.attached || self.clipView.hidden) return NO;
   NSWindow *window = self.parentWindow;

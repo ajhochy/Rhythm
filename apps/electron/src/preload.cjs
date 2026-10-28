@@ -80,6 +80,11 @@ const dayflowView = Object.freeze({
     return call;
   },
   returnFocus: () => dayflowViewCall('dayflow:view:return-focus', {}),
+  // Qualification launches only (main answers the local-API probe only for its verified fixture actor, and registers
+  // the readback handler only then): the live AppKit frame/visibility of the native view, for packaged tests.
+  ...(gateway.qualificationLocalProductionApiBase
+    ? { readAppliedFrame: () => ipcRenderer.invoke('dayflow:view:qualification-applied-frame') }
+    : {}),
 });
 const hermes = Object.freeze({
   enabled: process.env.RHYTHM_HERMES_ENABLED !== '0',

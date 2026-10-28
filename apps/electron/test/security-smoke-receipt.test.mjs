@@ -41,14 +41,16 @@ const validReceipt = {
   },
 };
 
-async function receiptFromRealPreload() {
+// Security smoke is always an ordinary launch (main refuses a qualification actor with --smoke), so main answers the
+// qualification probe with null. `qualified` models a fixture launch, whose extra readback the smoke gate must reject.
+async function receiptFromRealPreload({ qualified = false } = {}) {
   let bridge;
   runInNewContext(await readFile(new URL('../src/preload.cjs', import.meta.url), 'utf8'), {
     require(name) {
       assert.equal(name, 'electron');
       return {
         contextBridge: { exposeInMainWorld: (key, value) => { assert.equal(key, 'rhythmShell'); bridge = value; } },
-        ipcRenderer: { invoke: async () => undefined, on() {}, send() {}, sendSync: () => 'https://example.invalid' },
+        ipcRenderer: { invoke: async () => undefined, on() {}, send() {}, sendSync: (channel) => (channel === 'rhythm:qualification-local-production-api:get' && !qualified ? null : 'https://example.invalid') },
       };
     },
     process: { argv: [], env: {}, platform: 'darwin' },
@@ -130,6 +132,11 @@ test('Dayflow desktop receipt requires the exact frozen metadata-only bridge', (
 test('native Dayflow receipt requires the exact frozen six-method bridge', async () => {
   assert.deepEqual(DAYFLOW_VIEW_KEYS, ['getStatus', 'attach', 'setBounds', 'setBlocked', 'detach', 'returnFocus']);
   assert.deepEqual(validateSecuritySmokeReceipt(await receiptFromRealPreload()), { ok: true });
+  // The qualification-only frame readback never belongs to the closed ordinary-launch surface.
+  assert.deepEqual(validateSecuritySmokeReceipt(await receiptFromRealPreload({ qualified: true })), {
+    ok: false,
+    reason: 'bridge.dayflowView.keys does not match the closed capability surface',
+  });
   for (const mutate of [
     (receipt) => { delete receipt.bridge.dayflowView; },
     (receipt) => { receipt.bridge.dayflowView.keys.push('loadAddon'); },

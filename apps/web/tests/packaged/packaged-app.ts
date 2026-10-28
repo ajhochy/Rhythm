@@ -170,9 +170,19 @@ async function attach(
   // document never saw that commit (the worker's own client missed the window; a second client hung in connect).
   const reconnect = async (): Promise<Page> => {
     await browser.close().catch(() => {});
-    await waitForCommittedShell(endpoint);
-    browser = await chromium.connectOverCDP(endpoint, { timeout: 15_000 });
-    return shellWindow(browser, output);
+    // ponytail: bounded retry; a connect that still misses names every target so the blocking one is visible.
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await waitForCommittedShell(endpoint);
+      try {
+        browser = await chromium.connectOverCDP(endpoint, { timeout: 15_000 });
+        return await shellWindow(browser, output);
+      } catch (error) {
+        lastError = error;
+        console.warn(`[packaged-app] reconnect attempt ${attempt} failed; targets: ${JSON.stringify(await devToolsTargets(endpoint))}`);
+      }
+    }
+    throw lastError;
   };
   return { app: { page, child, appPath, pageErrors, output, quit, restart, reconnect }, browser };
 }
@@ -193,11 +203,17 @@ async function shellWindow(browser: Browser, output: () => string): Promise<Page
 }
 
 /** Poll DevTools' HTTP target list (no CDP client, no auto-attach) until a rhythm://app window committed and no page is still on its initial empty document. */
+function devToolsTargets(endpoint: string): Promise<{ type: string; url: string }[]> {
+  return fetch(`http://127.0.0.1:${new URL(endpoint).port}/json/list`, { signal: AbortSignal.timeout(5_000) })
+    .then((r) => r.json() as Promise<{ type: string; url: string }[]>)
+    .then((targets) => targets.map(({ type, url }) => ({ type, url })))
+    .catch(() => []);
+}
+
 async function waitForCommittedShell(endpoint: string, timeoutMs = 60_000) {
-  const list = `http://127.0.0.1:${new URL(endpoint).port}/json/list`;
   let urls: string[] = [];
   for (const deadline = Date.now() + timeoutMs; Date.now() < deadline;) {
-    const targets = await fetch(list, { signal: AbortSignal.timeout(5_000) }).then((r) => r.json() as Promise<{ type: string; url: string }[]>).catch(() => []);
+    const targets = await devToolsTargets(endpoint);
     urls = targets.filter((target) => target.type === 'page').map((target) => target.url);
     if (urls.some((url) => url.startsWith('rhythm://app')) && urls.every(Boolean)) return;
     await delay(100);

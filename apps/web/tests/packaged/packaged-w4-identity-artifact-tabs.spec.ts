@@ -74,17 +74,26 @@ if (!process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST) {
     let live: Page | undefined;
     try { live = await restoreIdentityA(packaged); } catch (error) { errors.push(error); }
     try {
-      // Close only this test's tabs in the live UI before their rows go away, then leave the dashboard.
-      if (live) {
-        for (const id of owned.keys()) if (await tab(live, id).count()) await tab(live, id).locator('button[aria-label^="Close "]').click({ timeout: 5_000 });
-        await live.goto('rhythm://app/index.html#/tools/agent-tools');
-      }
-      // Restore A through its own API; B's session ended with the switch, so reset B's exact preference row.
+      // Restore A's exact pre-test preference through its own API first, so no UI state can strand A's tab.
+      // (The old UI close clicked a tab that the always-mounted, hidden dashboard still held after a relaunch
+      // landed on Agents: count() saw it, click() timed out, and the throw skipped this restore and the row cleanup,
+      // leaking A's tab into every later spec that requires an empty preference.)
       if (tabsA !== undefined) {
         const response = await api(A).fetch('/users/me/preferences', { method: 'PATCH', headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ artifactTabIds: tabsA }) });
         expect(response.status).toBe(200);
       }
+      // The mounted dashboard keeps its seeded tabs in memory and would re-persist them on the next tab change:
+      // leave any #/dashboard?artifactId= deep link first (a reload would reopen it), then reload so it re-reads.
+      if (live) {
+        await live.goto('rhythm://app/index.html#/tools/agent-tools');
+        await live.reload();
+        await expect(live.locator('#main-content')).toBeVisible({ timeout: 30_000 });
+      }
+      if (tabsA !== undefined) expect((await api(A).json<Me>('/auth/me')).user.artifactTabIds, 'A\'s tab preference is restored exactly').toEqual(tabsA);
+    } catch (error) { errors.push(error); }
+    try {
+      // B's session ended with the switch, so reset B's exact preference row.
       const Database = requireApi('better-sqlite3') as new (file: string, options: { fileMustExist: boolean }) => any;
       const db = new Database(manifest.dbPath, { fileMustExist: true });
       try {

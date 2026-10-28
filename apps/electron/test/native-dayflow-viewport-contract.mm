@@ -261,6 +261,42 @@ void RunOwnershipAndLifecycle(std::vector<std::string> &failures) {
         "detach or focus handling changed an unrelated native window", failures);
 }
 
+// The readback reports what AppKit holds now, in top-left content points, not the last requested layout.
+void RunReadback(std::vector<std::string> &failures) {
+  Fixture fixture = MakeFixture(800.0, 445.0, false);
+  Check(fixture.lifecycle.isAttached && fixture.viewport != nil, "readback fixture did not attach", failures);
+  if (fixture.viewport == nil) return;
+  NativeDayflowAppliedView view = [fixture.lifecycle appliedView];
+  Check(view.present && view.inParent && view.inWindow && !view.hidden && !view.hiddenOrHasHiddenAncestor,
+        "an attached, shown clip must read back present, parented, in its window and visible", failures);
+  // Requested CSS (35, 229, 1210x445) at zoom 1 in an unflipped 1280x800 parent: top-left space, not AppKit's bottom-left.
+  Check(Near(view.frame.origin.x, 35.0, 0.01) && Near(view.frame.origin.y, 229.0, 0.01) &&
+            Near(view.frame.size.width, 1210.0, 0.01) && Near(view.frame.size.height, 445.0, 0.01),
+        "the readback frame is not the applied rectangle in top-left content points", failures);
+  Check(Near(view.parentSize.width, 1280.0, 0.01) && Near(view.parentSize.height, 800.0, 0.01),
+        "the readback parent size is not the content view size", failures);
+  Check(Near(view.viewportHeight, 445.0) && view.documentHeight >= 558.0 - 1.0,
+        "the readback must show the short viewport over its taller 558-point document", failures);
+
+  // Something other than the requested layout moves the clip: the readback must follow AppKit, not the request.
+  [fixture.viewport setFrameOrigin:NSMakePoint(100.0, 50.0)];
+  view = [fixture.lifecycle appliedView];
+  Check(Near(view.frame.origin.x, 100.0, 0.01) && Near(view.frame.origin.y, 800.0 - 50.0 - 445.0, 0.01),
+        "the readback returned a cached requested frame instead of the live AppKit frame", failures);
+  Check([fixture.lifecycle resizeWithX:35.0 y:229.0 width:1210.0 height:445.0 zoom:2.0],
+        "a zoom-2 layout was rejected", failures);
+  view = [fixture.lifecycle appliedView];
+  // 1210x445 CSS at zoom 2 is clamped to the 1280x800 parent; x keeps the shape inside the right edge.
+  Check(Near(view.frame.size.width, 1280.0, 0.01) && Near(view.frame.size.height, 800.0, 0.01) &&
+            Near(view.frame.origin.x, 0.0, 0.01) && Near(view.frame.origin.y, 0.0, 0.01),
+        "the zoomed readback is not the clamped AppKit frame", failures);
+
+  [fixture.lifecycle setVisibilityForActiveTool:YES modalVisible:NO windowVisible:YES minimized:YES hostCrashed:NO];
+  Check([fixture.lifecycle appliedView].hidden, "a minimized lifecycle must read back hidden", failures);
+  [fixture.lifecycle detach];
+  Check(![fixture.lifecycle appliedView].present, "a detached clip must read back absent", failures);
+}
+
 }  // namespace
 
 int main(int argc, const char *argv[]) {
@@ -275,8 +311,9 @@ int main(int argc, const char *argv[]) {
     }
     else if (criterion == "resize") RunResize(failures);
     else if (criterion == "ownership") RunOwnershipAndLifecycle(failures);
+    else if (criterion == "readback") RunReadback(failures);
     else {
-      std::fprintf(stderr, "HARNESS_SETUP_ERROR|expected one of short, resize, ownership\n");
+      std::fprintf(stderr, "HARNESS_SETUP_ERROR|expected one of short, resize, ownership, readback\n");
       return 2;
     }
     if (failures.empty()) {
