@@ -15,6 +15,8 @@ import { w2EngineJson, w2EnsureRhythmMcp, w2Fixture } from './helpers/w2-memory-
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
 const tamperTitle = '[AI GAP:approval-expiry] a tampered signature and a signature over an altered payload digest are refused, and a foreign owner\'s card is invisible and undecidable @tier:no-model';
 const executeTitle = '[AI GAP:approval-expiry] a fresh signed Approve executes the bound task.create exactly once through the real continuation, consumes the token and refuses a replay @tier:no-model';
+/** One scripted MCP call as the engine accepts it: through its lazy mcp_dispatch control tool. */
+const dispatch = (name: string, args: Record<string, unknown>) => ({ name: 'mcp_dispatch', args: { action: 'execute', family: 'mcp', name, arguments: args } });
 const NOT_PENDING = 'agent approval (or it is no longer pending) not found';
 const BAD_SIGNATURE = 'Human approval signature is invalid';
 // The renderer surfaces the server's own 403 reason only for an expired card; every other 403 (a bad signature
@@ -256,9 +258,11 @@ if (!manifestPath) {
       await sessions.open();
       transport = new ToolScriptedTransport(sessions.api!);
       await transport.start(sessions.prefix);
-      // Engine permission keys for MCP tools are the engine tool ids (`<server>_<tool>`); last match wins.
-      await transport.permit({ '*': 'deny', rhythm_rhythm_list_message_threads: 'allow', rhythm_rhythm_request_approval: 'allow',
-        rhythm_rhythm_create_task: 'allow' });
+      // Engine permission keys for MCP tools are the engine tool ids (`<server>_<tool>`); last match wins. MCP tools are
+      // lazy: the model reaches them only through the engine's mcp_dispatch control tool, which a bare `*: deny` also
+      // denies (the engine then offers only `task`). Each dispatched call is still asked under its own key.
+      await transport.permit({ '*': 'deny', mcp_dispatch: 'allow', rhythm_rhythm_list_message_threads: 'allow',
+        rhythm_rhythm_request_approval: 'allow', rhythm_rhythm_create_task: 'allow' });
       await w2EnsureRhythmMcp(page, token);
       await expect.poll(async () => {
         const tools = await w2EngineJson<string[]>('/mcp/tools').catch(() => [] as string[]);
@@ -291,7 +295,7 @@ if (!manifestPath) {
       // Turn 1: a real external-content read through the rhythm MCP server arms the engine-signed taint gate.
       // Shared message threads are genuine third-party ingress; the user's own task list is first-party and
       // deliberately does not arm the gate (#1302, SOURCES_EXEMPT_FROM_APPROVAL_GATE in mcp_server).
-      const read = transport.script(`${sessions.prefix} READ`, { tool: { name: 'rhythm_rhythm_list_message_threads', args: {} }, reply: `READ-DONE ${transport.nonce}` });
+      const read = transport.script(`${sessions.prefix} READ`, { tool: dispatch('rhythm_rhythm_list_message_threads', {}), reply: `READ-DONE ${transport.nonce}` });
       await send(read.prompt);
       const readResult = await within(read.answered, transport, 'the list_message_threads tool result');
       expect(readResult, 'the read must succeed, fenced as untrusted data').toContain('Source: shared message threads.');
@@ -302,8 +306,8 @@ if (!manifestPath) {
       expect(sdk).toMatch(/^ses_/);
 
       // Turn 2: the agent asks for the exact protected mutation it will perform.
-      const ask = transport.script(`${sessions.prefix} ASK`, { tool: { name: 'rhythm_rhythm_request_approval',
-        args: { action: `${sessions.prefix} create one task`, security_action: 'task.create', security_payload: { title } } }, reply: `ASKED ${transport.nonce}` });
+      const ask = transport.script(`${sessions.prefix} ASK`, { tool: dispatch('rhythm_rhythm_request_approval',
+        { action: `${sessions.prefix} create one task`, security_action: 'task.create', security_payload: { title } }), reply: `ASKED ${transport.nonce}` });
       await send(ask.prompt);
       await within(ask.answered, transport, 'the request_approval tool result');
       await expect(transcript.getByText(`ASKED ${transport.nonce}`, { exact: true })).toHaveCount(1, { timeout: 30_000 });
@@ -317,8 +321,8 @@ if (!manifestPath) {
       expect(localRows('SELECT id FROM tasks WHERE title=?', title), 'nothing executes before a human decides').toEqual([]);
 
       // The continuation the server writes after the decision names this approval_id; the scripted agent retries once.
-      const retry = transport.script(`approval_id: ${approvalId}`, { tool: { name: 'rhythm_rhythm_create_task',
-        args: { title, approval_id: approvalId } }, reply: `CREATED ${transport.nonce}` });
+      const retry = transport.script(`approval_id: ${approvalId}`, { tool: dispatch('rhythm_rhythm_create_task',
+        { title, approval_id: approvalId }), reply: `CREATED ${transport.nonce}` });
 
       const listed = responseFor(page, 'GET', '/agent-approvals');
       await page.getByTestId('notifications-button').click();

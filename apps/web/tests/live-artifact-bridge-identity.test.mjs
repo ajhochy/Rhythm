@@ -34,3 +34,14 @@ test('live-artifact bridge: the host effect is keyed on the identity, not the de
   assert.ok(!deps.split(/,\s*/).includes('tab.detail'), `bridge effect must not re-run on tab.detail: [${deps}]`);
   assert.ok(deps.includes('bridgeIdentity'), `bridge effect must revoke on identity changes: [${deps}]`);
 });
+
+test('live-artifact tabs: re-selecting an open tab remounts it when its bundle was replaced', () => {
+  // Regression: the research Magazine button selected an already-open magazine tab without re-reading it,
+  // so a version published while the tab sat open (seeded from the saved tab list) kept showing the old bytes.
+  const source = readFileSync(new URL('../src/pages/dashboard/LiveArtifactsShell.tsx', import.meta.url), 'utf8');
+  const body = source.match(/\n  function selectTab\(id: string\) \{\n([\s\S]*?)\n  \}\n/)?.[1];
+  assert.ok(body, 'selectTab not found');
+  assert.match(body, /tab\?\.status === 'ready' && tab\.detail/, 'a ready open tab must be checked for staleness');
+  assert.match(body, /liveArtifacts\.get\(id\)/, 'selecting must re-read the artifact');
+  assert.match(body, /artifactBridgeIdentity\(latest\) !== loaded\) void loadTab\(id\)/, 'a changed bundle identity must remount the tab');
+});

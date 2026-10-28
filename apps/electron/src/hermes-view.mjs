@@ -176,7 +176,15 @@ export function registerHermesView(options) {
       let fallbackReason;
       const candidates = await updateStore.getLaunchCandidates({ devOverride: getDevArtifactRoot(), includePending: true });
       for (const candidate of candidates) {
-        if (!await updateStore.beginLaunch(candidate)) continue;
+        let admitted;
+        try { admitted = await updateStore.beginLaunch(candidate); }
+        catch (error) {
+          // An unwritable update store must never take the bundled Desktop down with it.
+          if (candidate.kind !== 'installed') throw error;
+          fallbackReason = 'The Hermes update store is unavailable; running the bundled copy.';
+          continue;
+        }
+        if (!admitted) continue;
         try {
           artifact = await resolveArtifact({
             artifactRoot: candidate.root,
@@ -193,7 +201,7 @@ export function registerHermesView(options) {
           break;
         } catch (error) {
           if (candidate.kind === 'installed') {
-            await updateStore.markBad(candidate, 'validation-or-import-failed');
+            await updateStore.markBad(candidate, 'validation-or-import-failed').catch(() => undefined);
             fallbackReason = `Hermes ${candidate.version} failed to start; running the bundled copy.`;
             continue;
           }
@@ -399,7 +407,8 @@ export function registerHermesView(options) {
       try {
         await contents.loadURL(artifact.rendererUrl);
         if (active !== record) return { ok: false, reason: 'Hermes Desktop attachment was revoked.' };
-        await updateStore.markGood(selectedCandidate);
+        // ponytail: a failed ledger write leaves the record pending; the next launch retires it.
+        await updateStore.markGood(selectedCandidate).catch(() => undefined);
         return {
           ok: true,
           attachment: record.attachment,
@@ -411,7 +420,7 @@ export function registerHermesView(options) {
           ...(fallbackReason ? { fallbackReason } : {}),
         };
       } catch {
-        await updateStore.markBad(selectedCandidate, 'renderer-load-failed');
+        await updateStore.markBad(selectedCandidate, 'renderer-load-failed').catch(() => undefined);
         if (active === record) await detach();
         return { ok: false, reason: 'Hermes Desktop renderer failed to load. Rebuild the pinned artifact and retry.' };
       }

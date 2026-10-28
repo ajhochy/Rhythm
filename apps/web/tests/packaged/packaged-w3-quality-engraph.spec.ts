@@ -148,12 +148,16 @@ if (!manifestPathOrNull()) {
     // Native-ranked, owner-safe reference to exactly the canonical note. nativeRank is the backend's own ordinal:
     // the vault's navigation notes (index.md) also mention the note and may rank above it; they are dropped as
     // noise without renumbering. Regression caught: ranks renumbered after filtering, or a navigation note released.
+    // hitCount is NOT the native hit count here: /agent-memory/search?view=references passes the generic release
+    // fence (isGenericMemoryAdmissionAllowed), and searchMemoryReferencesWithReceipts then reports only the released
+    // references so withheld native hits cannot leak as a side channel. Regression caught: the raw native count
+    // (navigation noise, withheld notes) exposed to a generic caller.
     const found = await references();
     const native = stub.calls().filter(call => call.cmd === 'search' && call.auth && call.query === token).at(-1)?.files ?? [];
     const canonicalRank = native.findIndex(file => file === memoryPath || file.endsWith(`/${memoryPath}`)) + 1;
     expect(canonicalRank, `the backend must return the canonical note: ${JSON.stringify(native)}`).toBeGreaterThan(0);
     for (const file of native.slice(0, canonicalRank - 1)) expect(['index.md', 'log.md'], `only navigation noise may outrank it: ${file}`).toContain(path.basename(file));
-    expect(found).toMatchObject({ status: 'used', hitCount: native.length, returned: 1, references: [{ id: memoryIndexId, sourceId: memoryPath,
+    expect(found).toMatchObject({ status: 'used', hitCount: 1, returned: 1, references: [{ id: memoryIndexId, sourceId: memoryPath,
       lane: 'semantic', nativeRank: canonicalRank, confidence: null, excerpt: content, referenceSourceId: `memory:${memoryIndexId}` }] });
 
     // Rebuild replaces the owned backend through a --rebuild index.

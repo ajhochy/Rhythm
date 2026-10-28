@@ -70,6 +70,11 @@ export type PackagedApp = {
   quit(): Promise<{ code: number | null; signal: string | null }>;
   /** Quit and relaunch against the same fixture; this object then holds the new process and page. */
   restart(): Promise<Page>;
+  /**
+   * Same process, new CDP client: drop this connection, wait until DevTools lists a committed rhythm://app window,
+   * attach again and return that window. For an in-process window replacement (logout). Leaves `page`/`pageErrors` to the caller.
+   */
+  reconnect(): Promise<Page>;
 };
 
 export function packagedLaunchEnvironment(
@@ -154,7 +159,25 @@ async function attach(
   }
   if (!endpoint) throw new Error(`Packaged Chromium never exposed CDP\n${output()}`);
 
-  const browser = await chromium.connectOverCDP(endpoint, { timeout: 15_000 });
+  let browser = await chromium.connectOverCDP(endpoint, { timeout: 15_000 });
+  const page = await shellWindow(browser, output);
+  const pageErrors: string[] = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  const quit = async () => { await browser.close().catch(() => {}); return stop(); };
+  const restart = async (): Promise<Page> => { throw new Error('restart is provided by the packaged worker fixture'); };
+  // One client at a time, attached only after the replacement window committed: connectOverCDP waits for every page's
+  // first non-initial commit, and a client attached while logout's replacement window was still on its initial empty
+  // document never saw that commit (the worker's own client missed the window; a second client hung in connect).
+  const reconnect = async (): Promise<Page> => {
+    await browser.close().catch(() => {});
+    await waitForCommittedShell(endpoint);
+    browser = await chromium.connectOverCDP(endpoint, { timeout: 15_000 });
+    return shellWindow(browser, output);
+  };
+  return { app: { page, child, appPath, pageErrors, output, quit, restart, reconnect }, browser };
+}
+
+async function shellWindow(browser: Browser, output: () => string): Promise<Page> {
   const context = browser.contexts()[0];
   let page = context.pages().find((candidate) => candidate.url().startsWith('rhythm://app'));
   // The window opens after the runtime is ready (45s budget, longer on a quarantined first launch).
@@ -166,11 +189,20 @@ async function attach(
     await browser.close().catch(() => {});
     throw new Error(`No rhythm://app window after 90s. Pages: ${context.pages().map((p) => p.url()).join(', ')}\n${output().slice(-3000)}`);
   }
-  const pageErrors: string[] = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  const quit = async () => { await browser.close().catch(() => {}); return stop(); };
-  const restart = async (): Promise<Page> => { throw new Error('restart is provided by the packaged worker fixture'); };
-  return { app: { page, child, appPath, pageErrors, output, quit, restart }, browser };
+  return page;
+}
+
+/** Poll DevTools' HTTP target list (no CDP client, no auto-attach) until a rhythm://app window committed and no page is still on its initial empty document. */
+async function waitForCommittedShell(endpoint: string, timeoutMs = 60_000) {
+  const list = `http://127.0.0.1:${new URL(endpoint).port}/json/list`;
+  let urls: string[] = [];
+  for (const deadline = Date.now() + timeoutMs; Date.now() < deadline;) {
+    const targets = await fetch(list, { signal: AbortSignal.timeout(5_000) }).then((r) => r.json() as Promise<{ type: string; url: string }[]>).catch(() => []);
+    urls = targets.filter((target) => target.type === 'page').map((target) => target.url);
+    if (urls.some((url) => url.startsWith('rhythm://app')) && urls.every(Boolean)) return;
+    await delay(100);
+  }
+  throw new Error(`DevTools lists no committed rhythm://app window after ${timeoutMs / 1000}s. Pages: ${JSON.stringify(urls)}`);
 }
 
 /** Wait for the main UI; in login mode, give the human time to finish Google sign-in once. */
@@ -196,7 +228,7 @@ export const test = base.extend<{ page: Page }, { packaged: PackagedApp }>({
       const { app: next } = await launch();
       // Keep one error ledger and one object so the worker teardown quits the live process.
       next.page.on('pageerror', (error) => app.pageErrors.push(error.message));
-      Object.assign(app, { page: next.page, child: next.child, output: next.output, quit: next.quit });
+      Object.assign(app, { page: next.page, child: next.child, output: next.output, quit: next.quit, reconnect: next.reconnect });
       return app.page;
     };
     try { await use(app); } finally { await app.quit(); }

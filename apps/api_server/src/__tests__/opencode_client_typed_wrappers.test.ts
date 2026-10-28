@@ -18,14 +18,21 @@ import { setDb } from '../database/db';
 import { runMigrations } from '../database/migrations';
 import { OpencodeClientService } from '../services/opencode_client_service';
 import { logger } from '../utils/logger';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 // History-bearing SDK wrappers must receive a real empty local ledger.  The
 // production boundary intentionally treats an unavailable ledger as unsafe,
 // so these ordinary-wrapper fixtures cannot rely on a missing test database.
 let boundaryDb: Database.Database | null = null;
 let previousDb: Database.Database | null = null;
+// connectMcp reads the MCP OAuth store: point it at a private empty file, never the real one.
+const previousMcpAuthFile = process.env.MCP_AUTH_FILE;
+const mcpAuthFile = join(mkdtempSync(join(tmpdir(), 'opc-wrappers-mcp-auth-')), 'mcp-auth.json');
 
 beforeAll(() => {
+  process.env.MCP_AUTH_FILE = mcpAuthFile;
   boundaryDb = new Database(':memory:');
   boundaryDb.pragma('foreign_keys = ON');
   runMigrations(boundaryDb);
@@ -33,6 +40,8 @@ beforeAll(() => {
 });
 
 afterAll(() => {
+  if (previousMcpAuthFile === undefined) delete process.env.MCP_AUTH_FILE;
+  else process.env.MCP_AUTH_FILE = previousMcpAuthFile;
   setDb(previousDb);
   if (boundaryDb?.open) boundaryDb.close();
   boundaryDb = null;
@@ -680,6 +689,25 @@ describe('wrapper method shapes (M3/M4 readiness)', () => {
     const result = await svc.connectMcp('w2fail');
     expect(result).toEqual({ connected: false, status: 'failed', error: 'MCP error -32000: Connection closed' });
     expect(sdkClient.mcp.status).toHaveBeenCalledTimes(1);
+  });
+
+  it('connectMcp connects a server that already holds a stored OAuth grant without starting a new engine flow', async () => {
+    // Bug caught (packaged w3 restart): after a runtime restart the OAuth server is `configured` with its grant in
+    // mcp-auth.json. auth.start-first made the engine connect a throwaway client on that grant and park its pending
+    // OAuth transport, so the real connect answered "Authorization already pending" and the server stayed failed.
+    writeFileSync(mcpAuthFile, JSON.stringify({ granted: { serverUrl: 'http://127.0.0.1:1/mcp', clientInfo: { clientId: 'c' },
+      tokens: { accessToken: 'a', refreshToken: 'r', expiresAt: 0, scope: '' } } }));
+    let parked = false;
+    sdkClient.mcp.auth.start.mockImplementation(async () => { parked = true; return { data: { authorizationUrl: '' } }; });
+    sdkClient.mcp.connect.mockResolvedValue({ data: true });
+    sdkClient.mcp.status.mockImplementation(async () => ({ data: {
+      granted: parked ? { status: 'failed', error: 'Authorization already pending' } : { status: 'connected' } } }));
+    try {
+      expect(await svc.connectMcp('granted')).toEqual({ connected: true });
+      expect(sdkClient.mcp.auth.start).not.toHaveBeenCalled();
+    } finally {
+      writeFileSync(mcpAuthFile, '{}');
+    }
   });
 
   it('connectMcp reports connected:false when the acknowledged server is absent from the status map', async () => {

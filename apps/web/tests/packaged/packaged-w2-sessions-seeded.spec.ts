@@ -288,7 +288,7 @@ test('[AI GAP:served-model-provenance] Session Details projects historical unsta
 test('[AI GAP:sessions-crud] a second synthetic owner\'s sessions never appear in the signed-in owner\'s history or rail @tier:no-model', async ({ page }) => {
   // Regression caught: owner scoping on the paged history/rail could regress to the legacy unscoped list, so another
   // account's chats and scheduled runs on the same desktop would render for the signed-in owner.
-  // Account switching itself (signing out, then in as the second owner) stays UNVERIFIED: the fixture issues one actor token.
+  // Account switching itself (signing out, then in as the second owner) is packaged-w4-identity-sessions.spec.ts.
   test.setTimeout(120_000);
   const manifest = requireDisposableFixture();
   const nonce = randomUUID().replaceAll('-', '').slice(0, 12);

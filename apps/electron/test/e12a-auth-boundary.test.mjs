@@ -6,10 +6,12 @@ import { join } from 'node:path';
 import { createContext, SourceTextModule, SyntheticModule, runInContext } from 'node:vm';
 import test from 'node:test';
 import { exchangeDesktopAuthorizationCode } from '../src/google-oauth-core.mjs';
+import { signInQualificationActor } from '../src/agent-server.mjs';
 import { AGENT_SERVER_KEYS, AUTH_KEYS, GATEWAY_KEYS, UPDATE_KEYS } from '../src/security-smoke-receipt.mjs';
 
 const A = 'https://a.example', B = 'https://b.example';
 const FIXTURE_TOKEN = 'f'.repeat(64);
+const SECOND_TOKEN = 'b'.repeat(64);
 const decision = { approvalId: 'approval-1', status: 'approved', decisionNonce: 'nonce-1', payloadDigest: null };
 const tick = () => new Promise((r) => setImmediate(r));
 
@@ -91,7 +93,10 @@ async function host(t, immediateLogin = false, Notification = { isSupported: () 
       ...(syntheticActor ? { RHYTHM_QUALIFICATION_FIXTURE_MANIFEST: join(directory, 'manifest.json') } : {}) },
     resourcesPath: join(directory, 'Resources'), cwd: () => directory, stderr: { write(message) { throw new Error(message); } },
   }), URL, Response, Headers, console,
-    fetch: async (url, init) => { requests.push({ url, bearer: new Headers(init?.headers).get('authorization') });
+    fetch: async (url, init) => { requests.push({ url, bearer: new Headers(init?.headers).get('authorization'), ...(init?.body ? { body: init.body } : {}) });
+      if (syntheticActor && String(url) === 'http://127.0.0.1:4001/qualification-fixtures/actor-session') return Response.json({ userId: JSON.parse(init.body).actor === 'B' ? 2 : 1 });
+      if (syntheticActor && String(url) === 'http://127.0.0.1:4001/auth/me' && new Headers(init?.headers).get('authorization') === `Bearer ${SECOND_TOKEN}`)
+        return Response.json({ user: { id: 2, email: 'second@example.invalid', name: 'Invented second' } });
       if (syntheticActor && String(url) === 'http://127.0.0.1:4001/auth/me') return Response.json({ user: { id: 1, email: 'invented@example.invalid', name: 'Invented owner' } });
       return new Response('<html></html>'); },
   });
@@ -101,9 +106,10 @@ async function host(t, immediateLogin = false, Notification = { isSupported: () 
     let values;
     if (name === 'electron') values = { app, BrowserWindow: Window, ipcMain: { on: (key, fn) => listeners.set(key, fn), handle: (key, fn) => handlers.set(key, fn), removeHandler: (key) => handlers.delete(key) }, net: {}, Notification, protocol: { registerSchemesAsPrivileged() {}, handle: (key, fn) => protocols.set(key, fn) }, safeStorage, session: { defaultSession: Object.assign(new EventEmitter(), { setPermissionRequestHandler() {} }) }, shell: { openExternal(url) { opened.push(url); } }, dialog: { showErrorBox() {} } };
     else if (name === './agent-server.mjs') values = { AgentServerService: Server, AGENT_SERVER_BASE_URL: 'http://127.0.0.1:4001', AGENT_SERVER_ENGINE_PORT: 4096,
-      electronDbPath: () => join(directory, 'electron.db'), legacyFlutterDbPath: () => join(directory, 'legacy.db'),
+      electronDbPath: () => join(directory, 'electron.db'), legacyFlutterDbPath: () => join(directory, 'legacy.db'), signInQualificationActor,
       loadQualificationSyntheticActor: () => syntheticActor ? { token: FIXTURE_TOKEN, ownerUserId: 1, fixtureRoot: directory,
-        ...(options.syntheticSigner ? { approvalSigner: options.syntheticSigner } : {}) } : null };
+        ...(options.syntheticSigner ? { approvalSigner: options.syntheticSigner } : {}),
+        ...(options.syntheticSecondary ? { secondary: { token: SECOND_TOKEN, userId: 2 } } : {}) } : null };
     else if (name === './hermes-server.mjs') values = { createHermesSupervisor: () => ({ getStatus: () => ({ state: 'disabled', port: 9121, url: 'http://127.0.0.1:9121' }), onStatus() {}, async start() {}, async stop() { runtimeStops += 1; } }) };
     else if (name === './qualification-model-loan.mjs' && options.syntheticLoanDeadline) values = {
       armQualificationModelLoanDeadline: ({ app }) => { loanDeadline = () => app.quit(); },
@@ -286,6 +292,33 @@ test('qualification actor signs only an owned UI decision through its private si
   const guest = { sender: {}, senderFrame: h.current().webContents.mainFrame };
   await assert.rejects(h.handlers.get('rhythm:human-approval:sign-decision')(guest, decision), /Privileged IPC denied/);
   assert.equal(fixtureCalls, 2);
+});
+
+test('qualification account switch: logout then the sign-in button signs in the chosen synthetic identity B, and back to A', async (t) => {
+  // Bug caught: logout cannot sign a different identity back in, the button signs in the wrong identity, or the
+  // device-scoped approval capability is refused for the second identity.
+  const h = await host(t, false, undefined, undefined, undefined, { syntheticActor: true, syntheticSecondary: true,
+    syntheticSigner: { async capability() { return 'fixture-capability'; }, async signDecision() { return { signature: 's' }; } } });
+  assert.equal((await h.current().bridge.auth.currentSession()).user.id, 1);
+  await assert.rejects(async () => h.current().bridge.auth.signInWithGoogle(), /replacement denied/i);
+  const choose = (actor) => writeFile(join(h.fixtureRoot, 'sign-in-actor'), actor, { mode: 0o600 });
+  await h.current().bridge.auth.logout();
+  assert.equal(await h.current().bridge.auth.currentSession(), null);
+  await choose('B');
+  const second = await h.current().bridge.auth.signInWithGoogle();
+  assert.deepEqual({ token: second.sessionToken, id: second.user.id }, { token: SECOND_TOKEN, id: 2 });
+  assert.equal((await h.current().bridge.auth.currentSession()).sessionToken, SECOND_TOKEN);
+  assert.deepEqual(h.requests.filter((request) => String(request.url).endsWith('/actor-session')).map(({ bearer, body }) => ({ bearer, body })),
+    [{ bearer: `Bearer ${FIXTURE_TOKEN}`, body: JSON.stringify({ actor: 'B' }) }]);
+  assert.equal(await h.current().bridge.humanApproval.capability(), 'fixture-capability');
+  await h.current().bridge.auth.logout();
+  await choose('A');
+  assert.equal((await h.current().bridge.auth.signInWithGoogle()).user.id, 1);
+  assert.equal((await h.current().bridge.auth.currentSession()).sessionToken, FIXTURE_TOKEN);
+  await h.current().bridge.auth.logout();
+  await writeFile(join(h.fixtureRoot, 'sign-in-actor'), 'C');
+  await assert.rejects(async () => h.current().bridge.auth.signInWithGoogle(), /account choice invalid/);
+  assert.equal(h.logins.length, 0, 'never Google OAuth');
 });
 
 test('qualification actor refuses Hermes without an attested private backend', async (t) => {

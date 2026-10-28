@@ -8,6 +8,7 @@ import { promisify } from 'util';
 import type { OpencodeClient, RhythmEvent as Event } from '@opencode-ai/sdk';
 import { logger } from '../utils/logger';
 import { OpencodeAuthStore } from './opencode_auth_store';
+import { McpAuthStore } from './mcp_auth_store';
 import { prepareSandboxEngineLaunch, sandboxEngineAttachment } from './sandbox_engine_attachment';
 import { AppError } from '../errors/app_error';
 import {
@@ -5606,7 +5607,11 @@ function validFiniteExecutionPermissionRules(
     // boolean — is the source of truth. Ask auth.start FIRST and surface its
     // authorizationUrl when present. Only fall back to a plain connect when
     // there's no auth URL (server doesn't support/need OAuth).
-    try {
+    // A server that already holds a stored grant (mcp-auth.json tokens, e.g. after a runtime restart)
+    // skips auth.start: the engine's start connects a throwaway client on that grant and parks its
+    // pending OAuth transport for 5 minutes, so the plain connect below answered "Authorization
+    // already pending" and the server stayed failed until the user consented again.
+    if (!new McpAuthStore().get(name)?.tokens?.accessToken) try {
       const authRaw = await client.mcp.auth.start({ path: { name } });
       const authorizationUrl = authRaw.error
         ? undefined

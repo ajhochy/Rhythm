@@ -14,6 +14,8 @@ test('fixture readback stays bound to private exact-build bytes on every read', 
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const read = () => readQualificationFixture(manifestPath, revision);
   assert.equal(read().manifest.dbPath, join(root, 'rhythm.db'));
+  // Regression caught: the keyless hosted `opencode` provider left enabled, so no-model chats sent title calls off-machine.
+  assert.deepEqual(JSON.parse(readFileSync(join(root, 'xdg-config', 'opencode', 'opencode.json'), 'utf8')).disabled_providers, ['opencode']);
   const colony = JSON.parse(readFileSync(join(root, 'electron-user-data', 'colony', 'profiles', profileKeyFor('http://127.0.0.1:4001', '1'), 'preferences.json'), 'utf8'));
   assert.deepEqual(colony, { v: 1, enabled: true, sources: { rhythm: { enabled: true, paths: { database: join(root, 'rhythm.db') } } } });
   assert.throws(() => readQualificationFixture(manifestPath, 'b'.repeat(40)), /binding/);
@@ -30,6 +32,27 @@ test('fixture readback stays bound to private exact-build bytes on every read', 
   delete intents.syntheticActor.hermesIntentSessions; writeFileSync(manifestPath, JSON.stringify(intents));
   const m = read().manifest; m.syntheticActor.expiresAt = new Date(Date.now() - 1).toISOString();
   writeFileSync(manifestPath, JSON.stringify(m)); assert.throws(read, /expired/);
+});
+
+test('fixture mints a distinct second synthetic identity B bound to its own private bearer', (t) => {
+  const revision = 'a'.repeat(40), manifestPath = createQualificationFixture(revision, {
+    hermesRuntimeRoot: null, hermesBackendArtifactRoot: null,
+  }), root = dirname(manifestPath);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const read = () => readQualificationFixture(manifestPath, revision);
+  const { manifest } = read(), b = manifest.secondaryActor;
+  // Bug caught: B shares A's id, bearer or Google subject, so an "account switch" never changes identity.
+  assert.equal(b.tokenPath, join(root, 'actor-b-token'));
+  assert.notEqual(b.ownerId, manifest.ownerId);
+  assert.notEqual(b.publicUserSeed.id, manifest.ownerUserId);
+  assert.equal(b.publicUserSeed.googleSub, `qualification-fixture:${b.ownerId}`);
+  assert.match(b.publicUserSeed.email, /\.invalid$/);
+  assert.notEqual(readFileSync(b.tokenPath, 'utf8'), readFileSync(join(root, 'actor-token'), 'utf8'));
+  chmodSync(b.tokenPath, 0o644); assert.throws(read, /private owned/); chmodSync(b.tokenPath, 0o600);
+  const forged = { ...manifest, secondaryActor: { ...b, tokenSha256: manifest.tokenSha256 } };
+  writeFileSync(manifestPath, JSON.stringify(forged)); assert.throws(read, /secondary actor bearer/);
+  writeFileSync(manifestPath, JSON.stringify({ ...manifest, secondaryActor: { ...b, publicUserSeed: { ...b.publicUserSeed, id: manifest.ownerUserId } } }));
+  assert.throws(read, /secondary actor binding/);
 });
 
 function assertIntentSessions(manifest, root) {

@@ -8,6 +8,9 @@ export interface QualificationFixtureAuthority {
   publicUserSeed: {id:number;name:string;email:string;googleSub:string;timezone:string};
   profileSeedPath?: string;
   syntheticActor?: { tokenPath: string; expiresAt: string; modelLoan?: QualificationModelLoan };
+  /** Test-only second synthetic identity B; signed in only by the in-app qualification account chooser. */
+  secondaryActor?: { ownerId: string; tokenPath: string; tokenSha256: string;
+    publicUserSeed: {id:number;name:string;email:string;googleSub:string;timezone:string} };
 }
 type QualificationModelLoan = {
   accountPath: string; accountProjectionSha256: string; selectorSha256: string;
@@ -111,17 +114,30 @@ let actorTokenBytes:string|undefined;
 /** A private disposable bearer is accepted only with the exact-build fixture authority. */
 export function qualificationSyntheticActorToken(m:QualificationFixtureAuthority):string {
   if(!m.syntheticActor)throw new Error('qualification synthetic actor absent');
-  const {tokenPath,expiresAt}=m.syntheticActor;
-  const expiry=Date.parse(expiresAt);
+  return privateActorToken(m,m.syntheticActor.tokenPath,'actor-token',m.tokenSha256);
+}
+/** Identity B's bearer: same private-file and expiry rules as A, distinct user, subject and bytes. */
+export function qualificationSecondaryActorToken(m:QualificationFixtureAuthority):string {
+  const b=m.secondaryActor,seed=b?.publicUserSeed;
+  if(!m.syntheticActor || !b || typeof b.ownerId!=='string' || !/^[A-Za-z0-9_-]{1,128}$/.test(b.ownerId) || b.ownerId===m.ownerId ||
+    !seed || !Number.isSafeInteger(seed.id) || seed.id<=0 || seed.id===m.ownerUserId ||
+    seed.googleSub!==`qualification-fixture:${b.ownerId}` || !/^[^@\s]+@[^@\s]+\.invalid$/.test(seed.email) || !/^[a-f0-9]{64}$/.test(b.tokenSha256))
+    throw new Error('qualification secondary actor scope invalid');
+  const token=privateActorToken(m,b.tokenPath,'actor-b-token',b.tokenSha256);
+  if(token===qualificationSyntheticActorToken(m))throw new Error('qualification secondary actor token invalid');
+  return token;
+}
+function privateActorToken(m:QualificationFixtureAuthority,tokenPath:string,name:string,sha256:string):string {
+  const expiry=Date.parse(m.syntheticActor!.expiresAt);
   if(!Number.isFinite(expiry) || expiry<=Date.now() ||
-    tokenPath!==join(m.fixtureRoot,'actor-token') || !tokenPath.startsWith('/private/tmp/') || resolve(tokenPath)!==tokenPath)
+    tokenPath!==join(m.fixtureRoot,name) || !tokenPath.startsWith('/private/tmp/') || resolve(tokenPath)!==tokenPath)
     throw new Error('qualification synthetic actor scope invalid');
   const st=lstatSync(tokenPath);
   if(realpathSync(tokenPath)!==tokenPath || !st.isFile() || st.isSymbolicLink() || st.nlink!==1 ||
     st.uid!==process.getuid?.() || (st.mode&0o777)!==0o600)
     throw new Error('qualification synthetic actor token ownership invalid');
   const token=readFileSync(tokenPath,'utf8');
-  if(!/^[a-f0-9]{64}$/.test(token) || createHash('sha256').update(token).digest('hex')!==m.tokenSha256)
+  if(!/^[a-f0-9]{64}$/.test(token) || createHash('sha256').update(token).digest('hex')!==sha256)
     throw new Error('qualification synthetic actor token invalid');
   return token;
 }
@@ -156,7 +172,8 @@ export function loadQualificationFixtureAuthority(): QualificationFixtureAuthori
     owned(actor.tokenPath,0o600);
     actorTokenBytes=qualificationSyntheticActorToken(m);
     Object.freeze(actor);
-  }
+    if(m.secondaryActor){qualificationSecondaryActorToken(m);Object.freeze(m.secondaryActor.publicUserSeed);Object.freeze(m.secondaryActor);}
+  }else if(m.secondaryActor)throw new Error('qualification secondary actor requires the synthetic actor');
   assertQualificationModelLoan(m);
   Object.freeze(m.publicUserSeed);cached=Object.freeze(m);return cached;
 }

@@ -938,6 +938,12 @@ export const layer = Layer.effect(
       })
     }
 
+    // Rhythm: every open directory's MCP state. Servers are configured globally, so an explicit
+    // disconnect (and a Settings removal, which disconnects first) must close the server in every
+    // open directory, not only in the one the request was routed to; otherwise a session running
+    // in another directory keeps executing the removed server's tools.
+    const liveStates = new Set<State>()
+
     const state = yield* InstanceState.make<State>(
       Effect.fn("MCP.state")(function* () {
         const cfg = yield* cfgSvc.get()
@@ -1044,8 +1050,10 @@ export const layer = Layer.effect(
           }
         })
 
+        liveStates.add(s)
         yield* Effect.addFinalizer(() =>
           Effect.gen(function* () {
+            liveStates.delete(s)
             unsubscribe()
             for (const [name, pending] of pendingOAuthTransports) {
               if (pending.owner !== s.oauthOwner) continue
@@ -1366,6 +1374,8 @@ export const layer = Layer.effect(
       if (!mcp || !isMcpConfigured(mcp) || mcp.enabled === false) {
         return undefined
       }
+      // A tool wrapper built before an explicit disconnect must not silently reconnect it.
+      if (s.status[name]?.status === "disabled") return undefined
       yield* createAndStoreInState(s, name, mcp)
       const client = s.clients[name]
       return client && s.status[name]?.status === "connected" ? client : undefined
@@ -1374,8 +1384,17 @@ export const layer = Layer.effect(
     const add = Effect.fn("MCP.add")(function* (name: string, mcp: ConfigMCP.Info) {
       yield* createAndStore(name, mcp, true)
       const s = yield* InstanceState.get(state)
+      enableElsewhere(s, name)
       return { status: s.status }
     })
+
+    // An explicit add/connect is the user's opt-in again: directories disabled only by a disconnect
+    // fan-out fall back to their own config status and reacquire the server lazily on use.
+    function enableElsewhere(current: State, name: string) {
+      for (const other of liveStates) {
+        if (other !== current && other.status[name]?.status === "disabled") delete other.status[name]
+      }
+    }
 
     const connect = Effect.fn("MCP.connect")(function* (name: string) {
       const mcp = yield* getMcpConfig(name)
@@ -1384,13 +1403,16 @@ export const layer = Layer.effect(
         return
       }
       yield* createAndStore(name, { ...mcp, enabled: true })
+      enableElsewhere(yield* InstanceState.get(state), name)
     })
 
     const disconnect = Effect.fn("MCP.disconnect")(function* (name: string) {
-      const s = yield* InstanceState.get(state)
-      yield* closeClient(s, name)
-      delete s.clients[name]
-      s.status[name] = { status: "disabled" }
+      const current = yield* InstanceState.get(state)
+      for (const s of new Set([current, ...liveStates])) {
+        yield* closeClient(s, name)
+        delete s.clients[name]
+        s.status[name] = { status: "disabled" }
+      }
     })
 
     const tools = Effect.fn("MCP.tools")(function* (selection?: ToolSelection) {

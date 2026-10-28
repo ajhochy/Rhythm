@@ -139,6 +139,9 @@ if (!manifestPath) {
       expect(deniedList.detail).not.toContain(probe!.title);
 
       // Remove the second server: its granted tool is no longer reachable; the other server's grant is unaffected.
+      // Regression caught (41f36c9d1c): Remove disconnected the server only in the engine's default directory, so this
+      // session's own directory kept its live client and the removed server's tool still completed (engine
+      // MCP.disconnect now closes the server in every open directory).
       expect(name).toMatch(/^w3scope[a-f0-9]{8}$/);
       expect((await api.fetch(`/opencode/mcp/${name}`, { method: 'DELETE' })).status).toBe(204);
       added = false;

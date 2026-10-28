@@ -232,6 +232,17 @@ test(titles.send, async ({ page }) => {
     const prompt = (clientId: string, text: string, extra: Array<Record<string, unknown>> = [], headers: Record<string, string> = {}) =>
       device!.fetch(`/mobile-gateway/opencode/session/${sdk}/prompt_async`, { method: 'POST', projectId: project!.id, body: body(clientId, text, extra), headers });
 
+    // No-model guard for the title phase: the engine's title call uses the title agent's model, else small_model, else
+    // a small model of the session's provider, else the keyless hosted `opencode` provider. The fixture disables that
+    // provider (qualification_fixture.mjs), so no managed small_model can name it either and the title call must reach
+    // the scripted transport. Regression caught: a no-model chat's title sent to OpenCode's hosted free model (the
+    // 41f36c9d1c run: small_model "opencode/flint-40b-free", auxiliary=0, placeholder title).
+    const route = JSON.parse(await titleRoute(dir)) as { smallModel: string | null; titleAgentModel: unknown; providers: string[] };
+    expect(route.providers, 'the hosted keyless provider must be disabled in a no-model fixture').not.toContain('opencode');
+    expect(route.providers).toContain(transport.providerId);
+    expect([null, `${transport.providerId}/${transport.modelId}`], 'small_model must not route the title to a real model').toContain(route.smallModel);
+    expect(route.titleAgentModel).toBeNull();
+
     // Turn 1: accepted, then the link drops before the phone sees the acknowledgement.
     const first = `${sessions.prefix} relay first ${nonce}`;
     const firstReply = `W3-RELAY-ONE-${nonce}`;
@@ -378,15 +389,16 @@ test(titles.send, async ({ page }) => {
   }
 });
 
-/** Failure-only diagnostic: which model the engine's title call would use (title agent model, else small_model, else the session model). */
+/** Which model the engine's title call would use (title agent model, else small_model, else a provider default), as JSON. */
 async function titleRoute(dir: string): Promise<string> {
   try {
     const query = `?directory=${encodeURIComponent(dir)}`;
-    const [config, agents] = await Promise.all([`${ENGINE}/config${query}`, `${ENGINE}/agent${query}`]
+    const [config, agents, providers] = await Promise.all([`${ENGINE}/config${query}`, `${ENGINE}/agent${query}`, `${ENGINE}/config/providers${query}`]
       .map(url => fetch(url, { signal: AbortSignal.timeout(10_000) }).then(response => response.ok ? response.json() : null)));
     const titleAgent = Array.isArray(agents) ? (agents as Array<{ name?: string; model?: unknown }>).find(agent => agent.name === 'title') : undefined;
-    return JSON.stringify({ smallModel: (config as { small_model?: unknown } | null)?.small_model ?? null, titleAgent: Boolean(titleAgent), titleAgentModel: titleAgent?.model ?? null });
-  } catch (error) { return `unreadable (${error instanceof Error ? error.name : typeof error})`; }
+    return JSON.stringify({ smallModel: (config as { small_model?: unknown } | null)?.small_model ?? null, titleAgent: Boolean(titleAgent),
+      titleAgentModel: titleAgent?.model ?? null, providers: ((providers as { providers?: Array<{ id: string }> } | null)?.providers ?? []).map(provider => provider.id) });
+  } catch (error) { return JSON.stringify({ unreadable: error instanceof Error ? error.name : typeof error }); }
 }
 
 /** Exact removal of the GIF artifact this case's session hosted (project-scoped, nonce bytes). */

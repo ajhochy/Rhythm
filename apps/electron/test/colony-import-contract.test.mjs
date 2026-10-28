@@ -139,3 +139,35 @@ test('1532:settings-import-account-switch:7 pinned worker imports 7000 entries i
   const restored = await service.control({ type: 'backupRestore', backup: 'state-0.json' })
   assert.equal(restored.counts.archived, 0)
 })
+
+test('1532:settings-import-cancel cancelling a reselection retires the earlier preview so it cannot be committed', async (t) => {
+  // Regression caught: preview A, choose again and cancel — the UI hides A's preview, yet main kept A armed
+  // and a later commit merged the file the user had backed out of.
+  const root = await mkdtemp(path.join(tmpdir(), 'rhythm-colony-import-cancel-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const handlers = new Map(), controls = []
+  const selected = path.join(root, 'standalone-state.json')
+  const answers = [{ canceled: false, filePaths: [selected] }, { canceled: true, filePaths: [] }]
+  const service = {
+    start: async () => ({ state: 'ready' }), dispose: async () => {},
+    control: async (value) => { controls.push(value); return { archived: 1, viewed: 0, groups: 0, version: 3 } },
+  }
+  const host = registerColonyHost({
+    ipcMain: { handle: (name, handler) => handlers.set(name, handler), removeHandler: (name) => handlers.delete(name) },
+    getWindow: () => ({ isDestroyed: () => false }), ownsHost: () => true,
+    userDataPath: path.join(root, 'user-data'), resourcesPath: path.join(root, 'Resources'), home: path.join(root, 'home'),
+    isPackaged: false, environment: { RHYTHM_COLONY_ARTIFACT_DIR: '/fixtures/artifact', RHYTHM_COLONY_NODE: process.execPath },
+    fs: { lstat: async () => { throw new Error('missing') } },
+    dialog: { showOpenDialog: async () => answers.shift() },
+    createImportService: () => service,
+    registerView: () => ({ disposeCurrent: async () => {}, dispose: async () => {} }),
+  })
+  t.after(() => host.dispose())
+  await host.activateProfile({ productionApiBase: 'https://api.example.test', userId: 'person' })
+  await handlers.get('colony:host:set-enabled')({}, true)
+
+  assert.equal((await handlers.get('colony:import:preview')({})).ok, true)
+  assert.deepEqual(await handlers.get('colony:import:preview')({}), { ok: false, cancelled: true })
+  assert.deepEqual(await handlers.get('colony:import:commit')({}), { ok: false, reason: 'Choose and preview a Bot Crossing state file first.' })
+  assert.deepEqual(controls.map(({ type }) => type), ['importPreview'])
+})

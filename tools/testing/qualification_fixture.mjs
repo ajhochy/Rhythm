@@ -39,6 +39,17 @@ export function readQualificationFixture(manifestPath, expectedRevision) {
   if (!/^[a-f0-9]{64}$/.test(token) || createHash('sha256').update(token).digest('hex') !== m.tokenSha256
     || !Number.isFinite(expiresAt) || expiresAt <= Date.now() || expiresAt > Date.now() + 86_400_000)
     throw new Error('Qualification fixture bearer invalid or expired');
+  if (m.secondaryActor !== undefined) {
+    const b = m.secondaryActor, seed = b?.publicUserSeed;
+    if (b?.tokenPath !== join(m.fixtureRoot, 'actor-b-token') || typeof b.ownerId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(b.ownerId)
+      || b.ownerId === m.ownerId || !Number.isSafeInteger(seed?.id) || seed.id <= 0 || seed.id === m.ownerUserId
+      || !seed.email?.endsWith('.invalid') || seed.googleSub !== `qualification-fixture:${b.ownerId}` || !/^[a-f0-9]{64}$/.test(b.tokenSha256))
+      throw new Error('Qualification secondary actor binding invalid');
+    owned(b.tokenPath, 0o600);
+    const second = readFileSync(b.tokenPath, 'utf8');
+    if (!/^[a-f0-9]{64}$/.test(second) || second === token || createHash('sha256').update(second).digest('hex') !== b.tokenSha256)
+      throw new Error('Qualification secondary actor bearer invalid');
+  }
   if (existsSync(m.dbPath)) owned(m.dbPath, 0o600);
   if (m.profileSeedPath) {
     if (m.profileSeedPath !== join(m.fixtureRoot, 'profiles.json')) throw new Error('Qualification profile seed escaped fixture');
@@ -87,8 +98,18 @@ export function createQualificationFixture(sourceRevision, {
   const ownerUserId = 1;
   const token = randomBytes(32).toString('hex');
   for (const directory of ['electron-user-data', 'home', 'opencode-config', 'logs']) mkdirSync(join(fixtureRoot, directory), { mode: 0o700 });
+  // No hosted model may be reachable without a loan: the engine's keyless built-in `opencode` provider (free hosted
+  // models) became Rhythm's managed small_model (keyless = cheap) and is also the engine's own title fallback, so every
+  // new chat's title call left the machine. Global config, so engine PATCHes that append disabled_providers keep it.
+  mkdirSync(join(fixtureRoot, 'xdg-config', 'opencode'), { recursive: true, mode: 0o700 });
+  writeFileSync(join(fixtureRoot, 'xdg-config', 'opencode', 'opencode.json'),
+    JSON.stringify({ $schema: 'https://opencode.ai/config.json', disabled_providers: ['opencode'] }, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
   const tokenPath = join(fixtureRoot, 'actor-token');
   writeFileSync(tokenPath, token, { mode: 0o600, flag: 'wx' });
+  // A second synthetic identity B, signed in only through the in-app account chooser (never at launch).
+  const secondOwnerId = randomUUID(), secondToken = randomBytes(32).toString('hex');
+  const secondTokenPath = join(fixtureRoot, 'actor-b-token');
+  writeFileSync(secondTokenPath, secondToken, { mode: 0o600, flag: 'wx' });
   const profileSeedPath = join(fixtureRoot, 'profiles.json');
   const profiles = ['secretary', 'workflow-orchestrator', 'coding-agent', 'verification-gate'].map(id => ({
     id, revision: 3, label: `[smoke] ${id}`, icon: 'hub', enabled: true, isAgent: true,
@@ -114,7 +135,10 @@ export function createQualificationFixture(sourceRevision, {
   const manifest = { schemaVersion: 1, sourceRevision, fixtureRoot, dbPath: join(fixtureRoot, 'rhythm.db'), ownerId, ownerUserId,
     tokenSha256: createHash('sha256').update(token).digest('hex'), profileSeedPath,
     publicUserSeed: { id: ownerUserId, name: `[smoke] ${ownerId}`, email: `${ownerId}@qualification.invalid`, googleSub: `qualification-fixture:${ownerId}`, timezone: 'UTC' },
-    syntheticActor: { tokenPath, expiresAt: new Date(Date.now() + 23 * 3_600_000).toISOString(), approvalSigner } };
+    syntheticActor: { tokenPath, expiresAt: new Date(Date.now() + 23 * 3_600_000).toISOString(), approvalSigner },
+    secondaryActor: { ownerId: secondOwnerId, tokenPath: secondTokenPath, tokenSha256: createHash('sha256').update(secondToken).digest('hex'),
+      publicUserSeed: { id: ownerUserId + 1, name: `[smoke] ${secondOwnerId}`, email: `${secondOwnerId}@qualification.invalid`,
+        googleSub: `qualification-fixture:${secondOwnerId}`, timezone: 'UTC' } } };
   if (hermesRuntimeRoot) {
     const runtime = snapshotQualificationHermesRuntime(hermesRuntimeRoot);
     manifest.syntheticActor.hermesIntentSessions = seedQualificationHermesHistory(fixtureRoot, runtime);

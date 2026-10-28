@@ -922,18 +922,22 @@ if (hasSingleInstanceLock) {
   ipcMain.handle('rhythm:auth:google-sign-in', (event, ...args) => {
     requireOwnedDocument(event);
     requireNoPayload(args);
-    if (qualificationSyntheticActor) throw new Error('qualification synthetic actor cannot start external OAuth');
+    // A fixture without identity B keeps refusing; with B, the button runs the test-only synthetic account chooser.
+    if (qualificationSyntheticActor && !qualificationSyntheticActor.secondary) throw new Error('qualification synthetic actor cannot start external OAuth');
     // No account-replacement API yet: never silently replace an authenticated renderer's identity.
     if (accountsBlocked) throw new Error('Previous Hermes backend disposal has not completed');
     if (productionSessionToken) throw new Error('Account replacement denied; restart to sign in again');
     if (!googleSignInInFlight) {
       const generation = authGeneration;
-      googleSignInInFlight = runDesktopGoogleOAuth({
-        clientId: resolveGoogleDesktopClientId(GOOGLE_DESKTOP_CLIENT_ID),
-        apiBase: productionApiBase,
-        openExternal: (url) => shell.openExternal(url),
-        fetcher: (url, init) => globalThis.fetch(String(url), init),
-      }).then(async (login) => {
+      googleSignInInFlight = (qualificationSyntheticActor
+        ? agentServerFixture.signInQualificationActor({ actor: qualificationSyntheticActor, apiBase: AGENT_SERVER_BASE_URL,
+          fetcher: (url, init) => globalThis.fetch(String(url), init) })
+        : runDesktopGoogleOAuth({
+          clientId: resolveGoogleDesktopClientId(GOOGLE_DESKTOP_CLIENT_ID),
+          apiBase: productionApiBase,
+          openExternal: (url) => shell.openExternal(url),
+          fetcher: (url, init) => globalThis.fetch(String(url), init),
+        })).then(async (login) => {
         if (generation !== authGeneration || !ownsDocument(event)) throw new Error('Sign-in context changed; stale login discarded');
         // Main owns the token and persists it only through Electron safeStorage; it never enters a
         // URL, renderer DOM attribute, log, or plaintext file.
@@ -1179,13 +1183,16 @@ if (hasSingleInstanceLock) {
       intentionalAgentServerRestart = false;
     }
   });
+  // The approval capability is device-scoped (one Keychain identity per desktop), so either synthetic identity holds it.
+  const qualificationActorSignedIn = () => Boolean(qualificationSyntheticActor && productionSessionUser
+    && [qualificationSyntheticActor.ownerUserId, qualificationSyntheticActor.secondary?.userId].includes(productionSessionUser.id));
   ipcMain.handle('rhythm:human-approval:capability', async (event, ...args) => {
     requireOwnedDocument(event);
     requireNoPayload(args);
     requireOwnedApprovalRuntime();
     if (qualificationSyntheticActor) {
       const signer = qualificationSyntheticActor.approvalSigner;
-      if (!signer || !productionSessionToken || productionSessionUser?.id !== qualificationSyntheticActor.ownerUserId
+      if (!signer || !productionSessionToken || !qualificationActorSignedIn()
         || agentServer?.status?.status !== 'ready' || agentServer?.status?.owned !== true) {
         throw new Error('qualification fixture approval signer unavailable');
       }
@@ -1209,7 +1216,7 @@ if (hasSingleInstanceLock) {
     }
     requireOwnedApprovalRuntime();
     if (qualificationSyntheticActor && (!qualificationSyntheticActor.approvalSigner
-      || !productionSessionToken || productionSessionUser?.id !== qualificationSyntheticActor.ownerUserId
+      || !productionSessionToken || !qualificationActorSignedIn()
       || agentServer?.status?.status !== 'ready' || agentServer?.status?.owned !== true)) {
       throw new Error('qualification fixture approval signer unavailable');
     }

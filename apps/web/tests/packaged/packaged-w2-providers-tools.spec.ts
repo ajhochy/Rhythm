@@ -7,7 +7,6 @@ import { readQualificationFixture } from '../../../../tools/testing/qualificatio
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
 const tabsTitle = '[AI GAP:agent-tools-catalog-and-pins] pinning and unpinning companions only adds or removes their own tabs, an unpinned companion stays reachable, unknown or foreign-scope saved pins never leak in, and reload keeps the choice @tier:no-model';
 const hostTitle = '[AI GAP:agent-tools-catalog-and-pins] a companion host missing at launch is unpinnable and tab-less without losing its saved pin, and returns with its tab on the next normal launch @tier:no-model';
-const switchTitle = '[AI GAP:agent-tools-catalog-and-pins] pins follow the signed-in identity across an in-app account switch @tier:no-model';
 
 // Tool id → nav key (Shell.tsx: bot-crossing renders as `colony`).
 const NAV: Record<string, string> = { hermes: 'hermes', 'bot-crossing': 'colony', 'open-design': 'open-design', dayflow: 'dayflow' };
@@ -174,6 +173,4 @@ if (!manifestPath) {
   });
 }
 
-unverified(switchTitle, () => {
-  throw new Error('UNVERIFIED: the fixture issues one synthetic actor and logout cannot sign a different identity back in (Google OAuth is refused for the actor), so an in-app account switch cannot be driven; storage scoping per identity key is covered by the foreign-key case above');
-});
+// Pins across an in-app account switch: packaged-w4-identity-pins.spec.ts (second synthetic identity B).

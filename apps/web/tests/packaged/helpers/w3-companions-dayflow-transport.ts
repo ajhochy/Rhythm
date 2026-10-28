@@ -54,7 +54,8 @@ export function removeDayflowCards(journal: string, ids: number[]) {
 
 type ChatMessage = { role?: unknown; content?: unknown; tool_call_id?: unknown; tool_calls?: unknown };
 
-/** The engine composes MCP keys as <server>_<tool>; the profile policy uses the uncomposed tool name. */
+/** The engine composes MCP keys as <server>_<tool>; the profile policy uses the uncomposed tool name. The model reaches
+ * the composed key only through mcp_dispatch (MCP definitions are lazy by default). */
 export const DAYFLOW_SEARCH_TOOL = 'rhythm_search_dayflow_activity';
 export const DAYFLOW_SEARCH_ENGINE_TOOL = `rhythm_${DAYFLOW_SEARCH_TOOL}`;
 
@@ -65,10 +66,12 @@ export type DayflowToolStep = {
   readonly continued: Promise<string>;
   /** Tool names the engine offered on the request that claimed this step. */
   readonly offeredTools: readonly string[];
+  /** The mcp_dispatch description (its deferred MCP catalog) offered on that request; '' when not offered. */
+  readonly dispatcherCatalog: string;
 };
 
 type StepState = { prompt: string; callId: string; args: Record<string, unknown>; reply: string; called: boolean; done: boolean;
-  offeredTools: string[]; continued: Promise<string>; markContinued(text: string): void };
+  offeredTools: string[]; dispatcherCatalog: string; continued: Promise<string>; markContinued(text: string): void };
 
 function textContent(content: unknown): string {
   if (typeof content === 'string') return content;
@@ -91,14 +94,20 @@ export class DayflowToolTransport extends ScriptedSessionTransport {
     let markContinued!: (text: string) => void;
     const continued = new Promise<string>(resolve => { markContinued = resolve; });
     const state: StepState = { prompt, callId: `call_${this.nonce}_${++this.counter}`, args: { q, limit: 5 }, reply,
-      called: false, done: false, offeredTools: [], continued, markContinued };
+      called: false, done: false, offeredTools: [], dispatcherCatalog: '', continued, markContinued };
     this.steps.push(state);
     return state;
   }
 
-  /** Allow exactly the Dayflow search tool (profile MCP policy and engine permission), everything else denied. */
+  /**
+   * Allow exactly the Dayflow search tool (profile MCP policy and engine permission), everything else denied.
+   * The engine defers every MCP tool behind its one eager control tool, mcp_dispatch (fork session/prompt.ts,
+   * lazy_loading_default.test.ts), and a bare `*: deny` profile also denies the dispatcher, leaving only `task`
+   * (product contract: opencode_agent_writer_projection.test.ts never adds mcp_dispatch to a profile). The dispatched
+   * call is still asked under its own key, so the per-key allow below remains the real grant.
+   */
   async allowDayflowSearch() {
-    const permissions = { '*': 'deny', [DAYFLOW_SEARCH_TOOL]: 'allow', [DAYFLOW_SEARCH_ENGINE_TOOL]: 'allow' };
+    const permissions = { '*': 'deny', mcp_dispatch: 'allow', [DAYFLOW_SEARCH_TOOL]: 'allow', [DAYFLOW_SEARCH_ENGINE_TOOL]: 'allow' };
     const patched = await this.observed.fetch(`/agent-configs/${encodeURIComponent(this.profileId)}`, {
       method: 'PATCH', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ corePermissionsJson: JSON.stringify(permissions), allowedMcpsJson: JSON.stringify({ rhythm: [DAYFLOW_SEARCH_TOOL] }) }),
@@ -123,7 +132,7 @@ export class DayflowToolTransport extends ScriptedSessionTransport {
       return;
     }
     if (request.method !== 'POST' || request.url !== '/v1/chat/completions') { response.writeHead(404).end(); return; }
-    let body: { messages?: ChatMessage[]; tools?: Array<{ function?: { name?: unknown } }> };
+    let body: { messages?: ChatMessage[]; tools?: Array<{ function?: { name?: unknown; description?: unknown } }> };
     try {
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk as Buffer);
@@ -157,8 +166,10 @@ export class DayflowToolTransport extends ScriptedSessionTransport {
     if (!step) { this.unexpected.push(lastUser.slice(0, 240)); send({ content: 'UNEXPECTED_SCENARIO' }); finish(); return; }
     step.called = true;
     step.offeredTools = (body.tools ?? []).map(tool => String(tool?.function?.name ?? ''));
+    step.dispatcherCatalog = String((body.tools ?? []).find(tool => tool?.function?.name === 'mcp_dispatch')?.function?.description ?? '');
     this.turnLog.push(lastUser);
-    send({ tool_calls: [{ index: 0, id: step.callId, type: 'function', function: { name: DAYFLOW_SEARCH_ENGINE_TOOL, arguments: JSON.stringify(step.args) } }] });
+    const dispatch = { action: 'execute', family: 'mcp', name: DAYFLOW_SEARCH_ENGINE_TOOL, arguments: step.args };
+    send({ tool_calls: [{ index: 0, id: step.callId, type: 'function', function: { name: 'mcp_dispatch', arguments: JSON.stringify(dispatch) } }] });
     finish('tool_calls');
   }
 }

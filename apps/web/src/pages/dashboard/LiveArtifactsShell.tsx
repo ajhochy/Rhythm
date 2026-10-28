@@ -627,6 +627,14 @@ function LiveArtifactsWorkspace({
     setSelected(id);
     const tab = tabs.find((candidate) => candidate.id === id);
     if (tab && tab.html === null && tab.frameUrl === null) void loadTab(id);
+    // An open tab keeps the document it mounted. When the bundle was replaced since (a new research
+    // magazine version published while this tab sat open), remount it so the newest bytes are shown.
+    else if (tab?.status === 'ready' && tab.detail) {
+      const loaded = artifactBridgeIdentity(tab.detail);
+      liveArtifacts.get(id)
+        .then((latest) => { if (artifactBridgeIdentity(latest) !== loaded) void loadTab(id); })
+        .catch(() => undefined);
+    }
   }
 
   async function openArtifact(id: string, title: string) {

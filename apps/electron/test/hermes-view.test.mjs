@@ -147,6 +147,34 @@ for (const failure of ['corrupted', 'wrong-signature', 'unsupported-hostApiVersi
   });
 }
 
+for (const failing of ['beginLaunch', 'markBad']) {
+  test(`issue-1570 update-store-unavailable: a ledger ${failing} write failure falls back to the bundled copy with a visible notice`, async (t) => {
+    // Regression caught: an unwritable update ledger (EPERM/EROFS) threw out of attach, so Hermes could not open at all.
+    const resolved = [];
+    const unwritable = async () => { throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' }); };
+    const updateStore = {
+      getLaunchCandidates: async () => [{ kind: 'installed', root: '/updates/0.20.7', sequence: 7, version: '0.20.7' }, { kind: 'factory', root: ARTIFACT.root }],
+      // Like the real store, only an installed candidate writes the ledger at launch.
+      beginLaunch: async (candidate) => (failing === 'beginLaunch' && candidate.kind === 'installed' ? unwritable() : true),
+      markBad: unwritable,
+      markGood: unwritable,
+    };
+    const f = fixture(t, { updateStore, resolver: async ({ artifactRoot }) => {
+      resolved.push(artifactRoot);
+      if (artifactRoot !== ARTIFACT.root) throw new Error('installed artifact missing');
+      return ARTIFACT;
+    } });
+    const result = await f.call('hermes:view:attach');
+    assert.equal(result.ok, true);
+    assert.equal(result.source, 'factory');
+    assert.equal(result.fallbackReason, failing === 'beginLaunch'
+      ? 'The Hermes update store is unavailable; running the bundled copy.'
+      : 'Hermes 0.20.7 failed to start; running the bundled copy.');
+    assert.deepEqual(resolved, failing === 'beginLaunch' ? [ARTIFACT.root] : ['/updates/0.20.7', ARTIFACT.root]);
+    assert.equal(f.children.size, 1);
+  });
+}
+
 test('issue-1570-c-c2: installed version becomes good only after host import and renderer readiness', async (t) => {
   const candidate = { kind: 'installed', root: '/updates/0.20.7', sequence: 7, version: '0.20.7' };
   const good = [];

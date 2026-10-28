@@ -5,10 +5,12 @@ import { tmpdir } from 'node:os';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const state = vi.hoisted(() => ({ authority: null as any, sdk: 0 }));
+const state = vi.hoisted(() => ({ authority: null as any, sdk: 0, fixtureBearer: '' }));
 vi.mock('../services/qualification_fixture_authority', () => ({
   loadQualificationFixtureAuthority: () => state.authority, qualificationApiBootId: 'setup-unit-boot',
   qualificationSyntheticActorToken: (m: any) => readFileSync(m.syntheticActor.tokenPath, 'utf8'),
+  qualificationSecondaryActorToken: (m: any) => readFileSync(m.secondaryActor.tokenPath, 'utf8'),
+  qualificationFixtureTokenValid: (header: unknown) => header === `Bearer ${state.fixtureBearer}`,
 }));
 vi.mock('../services/opencode_engine', () => ({
   opencodeClient: { reloadConfig: vi.fn(), createSession: async () => ({ id: 'ses_setup_' + ++state.sdk }),
@@ -36,6 +38,7 @@ import { opencodeClient } from '../services/opencode_engine';
 import { SessionsRepository } from '../repositories/sessions_repository';
 import { WorkspaceRepository } from '../repositories/workspace_repository';
 import { authenticateIfPresent, requireAuth } from '../middleware/auth_middleware';
+import { createQualificationFixtureRouter } from '../routes/qualification_fixture_routes';
 
 let db: Database.Database, previous: Database.Database | null, root: string;
 let savedVitest: string | undefined, savedNodeEnv: string | undefined;
@@ -181,6 +184,49 @@ it('seeds a synthetic actor through ordinary auth middleware and keeps other bea
   db.prepare('INSERT INTO users(id,name,email,google_sub,timezone) VALUES (?,?,?,?,?)')
     .run(2, 'Foreign user', 'foreign@example.invalid', 'qualification-fixture:foreign', 'UTC');
   expect(() => bootstrapQualificationFixture()).toThrow('qualification synthetic actor found foreign user');
+});
+it('switches the in-app account to synthetic identity B and back, and a relaunch signs in A alone', async () => {
+  // Bug caught: B cannot authenticate after an in-app sign-in, B's session lingers so a relaunch has two signed-in
+  // owners, or B's identity row trips the launch's foreign-user guard and bricks every later restart.
+  const sha = (value: string) => createHash('sha256').update(value).digest('hex');
+  const token = randomBytes(32).toString('hex'), second = randomBytes(32).toString('hex');
+  const tokenPath = join(root, 'actor-token'), secondPath = join(root, 'actor-b-token');
+  writeFileSync(tokenPath, token); chmodSync(tokenPath, 0o600);
+  writeFileSync(secondPath, second); chmodSync(secondPath, 0o600);
+  state.fixtureBearer = token;
+  state.authority.tokenSha256 = sha(token);
+  state.authority.syntheticActor = { tokenPath, expiresAt: new Date(Date.now() + 3_600_000).toISOString() };
+  state.authority.secondaryActor = { ownerId: 'invented-second', tokenPath: secondPath, tokenSha256: sha(second),
+    publicUserSeed: { id: 2, name: 'Invented second', email: 'second@example.invalid', googleSub: 'qualification-fixture:invented-second', timezone: 'UTC' } };
+  bootstrapQualificationFixture();
+  const sessions = new SessionsRepository();
+  expect(sessions.findUserByToken(second)).toBeNull();
+  const router = createQualificationFixtureRouter({} as never);
+  const post = (body: unknown, bearer = token) => new Promise<{ status: number; body: unknown }>((resolve, reject) => {
+    const res = { statusCode: 200, status(code: number) { this.statusCode = code; return this; }, json(value: unknown) { resolve({ status: this.statusCode, body: value }); return this; } };
+    router({ method: 'POST', url: '/actor-session', headers: { authorization: `Bearer ${bearer}` }, body } as never, res as never, reject as never);
+  });
+  expect(await post({ actor: 'B' }, second)).toEqual({ status: 403, body: { error: 'qualification_authority_required' } });
+  expect(await post({ actor: 'C' })).toMatchObject({ status: 400 });
+  expect(await post({ actor: 'B', userId: 1 })).toMatchObject({ status: 400 });
+  expect(await post({ actor: 'B' })).toEqual({ status: 200, body: { userId: 2 } });
+  expect(sessions.findUserByToken(second)).toMatchObject({ id: 2, email: 'second@example.invalid' });
+  expect(sessions.findUserByToken(token)).toMatchObject({ id: 1 });
+  const workspace = new WorkspaceRepository().findForUser(1)!;
+  expect(new WorkspaceRepository().findForUser(2)).toMatchObject({ id: workspace.id, role: 'staff' });
+  expect(await post({ actor: 'B' })).toEqual({ status: 200, body: { userId: 2 } });
+  expect(db.prepare('SELECT count(*) AS n FROM sessions WHERE user_id=2').get()).toEqual({ n: 1 });
+  expect(await post({ actor: 'A' })).toEqual({ status: 200, body: { userId: 1 } });
+  expect(sessions.findUserByToken(second)).toBeNull();
+  expect(sessions.findUserByToken(token)).toMatchObject({ id: 1 });
+  expect(await post({ actor: 'B' })).toEqual({ status: 200, body: { userId: 2 } });
+  // A relaunch tolerates B's exact identity and membership but drops B's session.
+  bootstrapQualificationFixture();
+  expect(db.prepare('SELECT user_id FROM sessions').all()).toEqual([{ user_id: 1 }]);
+  db.prepare('UPDATE users SET email=? WHERE id=2').run('forged@example.invalid');
+  expect(() => bootstrapQualificationFixture()).toThrow('qualification synthetic actor found foreign user');
+  expect(await post({ actor: 'B' })).toEqual({ status: 409, body: { error: 'actor_session_unavailable' } });
+  expect(sessions.findUserByToken(second)).toBeNull();
 });
 it('establishes real selected-journal consent and canonical import without a later consent-revoking config update', async () => {
   const sessionId = randomUUID(), project = new ProjectsRepository().createCoordinatorOwned({ ownerUserId: 1,

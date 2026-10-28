@@ -127,7 +127,22 @@ function readQualificationFixtureManifest({ manifestPath = process.env.RHYTHM_QU
       if(!/^[a-f0-9]{64}$/.test(token) || createHash('sha256').update(token).digest('hex')!==m.tokenSha256)
         throw new Error('qualification synthetic actor token invalid');
       assertQualificationModelLoan(m);
-      return {manifest:m,token};
+      /** @type {{token:string,userId:number}|undefined} */
+      let secondary;
+      if(m.secondaryActor!==undefined){
+        // Test-only identity B: same private-file rules, distinct user, subject and bearer bytes.
+        const b=m.secondaryActor,seed=b?.publicUserSeed;
+        if(b?.tokenPath!==join(m.fixtureRoot,'actor-b-token') || typeof b.ownerId!=='string' || !/^[A-Za-z0-9_-]{1,128}$/.test(b.ownerId) || b.ownerId===m.ownerId ||
+          !Number.isSafeInteger(seed?.id) || seed.id<=0 || seed.id===m.ownerUserId || seed.googleSub!==`qualification-fixture:${b.ownerId}` ||
+          !/^[^@\s]+@[^@\s]+\.invalid$/.test(seed.email) || !/^[a-f0-9]{64}$/.test(b.tokenSha256))
+          throw new Error('qualification secondary actor scope invalid');
+        owned(b.tokenPath,0o600);
+        const second=readFileSync(b.tokenPath,'utf8');
+        if(!/^[a-f0-9]{64}$/.test(second) || second===token || createHash('sha256').update(second).digest('hex')!==b.tokenSha256)
+          throw new Error('qualification secondary actor token invalid');
+        secondary={token:second,userId:seed.id};
+      }
+      return {manifest:m,token,secondary};
     }
     return {manifest:m,token:null};
   }
@@ -151,7 +166,50 @@ export function loadQualificationSyntheticActor(options = {}) {
       readAuthority:()=>readQualificationFixtureManifest(options),
     }) : undefined;
   return Object.freeze({token:fixture.token,ownerUserId:fixture.manifest.ownerUserId,fixtureRoot:fixture.manifest.fixtureRoot,
-    ...(approvalSigner?{approvalSigner}:{})});
+    ...(approvalSigner?{approvalSigner}:{}),...(fixture.secondary?{secondary:Object.freeze(fixture.secondary)}:{})});
+}
+
+// TEST-ONLY sign-in for the disposable qualification fixture. Reachable only when main verified a private,
+// exact-build synthetic actor (RHYTHM_QUALIFICATION_FIXTURE_MANIFEST); never Google, never a real account.
+// The fixture's "account chooser" file picks which synthetic identity the Google button signs in, the same
+// choice a human makes in Google's own account picker outside the app.
+/** @param {string} fixtureRoot @returns {'A' | 'B'} */
+export function qualificationSignInChoice(fixtureRoot) {
+  const path = join(fixtureRoot, 'sign-in-actor');
+  let stat;
+  try { stat = lstatSync(path); } catch (error) {
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return 'A';
+    throw error;
+  }
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.uid !== process.getuid?.()
+    || (stat.mode & 0o777) !== 0o600 || realpathSync(path) !== path) throw new Error('qualification account choice ownership invalid');
+  const choice = readFileSync(path, 'utf8');
+  if (choice !== 'A' && choice !== 'B') throw new Error('qualification account choice invalid');
+  return choice;
+}
+
+/**
+ * @param {{ actor: { token: string, ownerUserId: number, fixtureRoot: string, secondary?: { token: string, userId: number } },
+ *   apiBase: string, fetcher: (url: string, init?: RequestInit) => Promise<Response> }} options
+ * @returns {Promise<import('./google-oauth-core.mjs').DesktopAuthLoginResponse>}
+ */
+export async function signInQualificationActor({ actor, apiBase, fetcher }) {
+  const choice = qualificationSignInChoice(actor.fixtureRoot);
+  const chosen = choice === 'A' ? { token: actor.token, userId: actor.ownerUserId } : actor.secondary;
+  if (!chosen) throw new Error('qualification secondary actor unavailable');
+  // A's fixture bearer is the authority that makes the chosen synthetic bearer a valid local session.
+  const selected = await fetcher(`${apiBase}/qualification-fixtures/actor-session`, {
+    method: 'POST', headers: { Authorization: `Bearer ${actor.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ actor: choice }),
+  });
+  if (!selected.ok) throw new Error('qualification account session unavailable');
+  const me = await fetcher(`${apiBase}/auth/me`, { headers: { Authorization: `Bearer ${chosen.token}` } });
+  if (!me.ok) throw new Error('qualification synthetic actor session unavailable');
+  /** @type {{ user?: import('./google-oauth-core.mjs').DesktopAuthLoginResponse['user'] }} */
+  const { user } = await me.json();
+  if (user?.id !== chosen.userId || typeof user.email !== 'string' || !user.email.endsWith('.invalid'))
+    throw new Error('qualification synthetic actor identity mismatch');
+  return { sessionToken: chosen.token, user: /** @type {import('./google-oauth-core.mjs').DesktopAuthLoginResponse['user']} */ (user) };
 }
 
 export function electronDbPath() {

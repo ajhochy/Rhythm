@@ -254,7 +254,8 @@ export function registerColonyHost(/** @type {any} */ options) {
         const result = await importDialog.showOpenDialog(win && !win.isDestroyed?.() ? win : undefined, {
           title: 'Import Bot Crossing state', properties: ['openFile'], filters: [{ name: 'Bot Crossing state', extensions: ['json'] }],
         })
-        if (result.canceled || result.filePaths?.length !== 1) return { ok: false, cancelled: true }
+        // A cancelled reselection retires the earlier preview; the UI hid it, so it must not stay committable.
+        if (result.canceled || result.filePaths?.length !== 1) { pendingImportPath = ''; return { ok: false, cancelled: true } }
         try {
           const current = await ensureImport()
           const selectedPath = result.filePaths[0]

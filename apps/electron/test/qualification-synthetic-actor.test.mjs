@@ -74,6 +74,26 @@ test('synthetic approval identity loads only from exact private fixture files', 
   await assert.rejects(actor.approvalSigner.signDecision({ ...decision, decisionNonce: '../other' }), /Invalid approval decision/);
 });
 
+test('second synthetic identity B loads only from its own private, distinct bearer file', (t) => {
+  // Bug caught: identity B reuses A's bearer or user id, or a world-readable B token is accepted.
+  const f = fixture(t);
+  const read = () => loadQualificationSyntheticActor({ manifestPath: f.manifestPath,
+    buildIdentityPath: f.buildIdentityPath, userDataPath: f.userDataPath });
+  assert.equal(read().secondary, undefined);
+  const second = randomBytes(32).toString('hex'), secondPath = join(f.root, 'actor-b-token');
+  writeFileSync(secondPath, second, { mode: 0o600 });
+  f.manifest.secondaryActor = { ownerId: 'invented-second', tokenPath: secondPath,
+    tokenSha256: createHash('sha256').update(second).digest('hex'),
+    publicUserSeed: { id: 124, name: 'Invented second', email: 'second@example.invalid', googleSub: 'qualification-fixture:invented-second', timezone: 'UTC' } };
+  f.save();
+  assert.deepEqual(read().secondary, { token: second, userId: 124 });
+  chmodSync(secondPath, 0o644); assert.throws(read, /ownership invalid/); chmodSync(secondPath, 0o600);
+  f.manifest.secondaryActor.publicUserSeed.id = 123; f.save();
+  assert.throws(read, /secondary actor scope invalid/);
+  f.manifest.secondaryActor.publicUserSeed.id = 124; f.manifest.secondaryActor.tokenSha256 = f.manifest.tokenSha256; f.save();
+  assert.throws(read, /secondary actor token invalid/);
+});
+
 test('fixture creator signer is accepted by the exact-build Electron actor and ordinary signature verifier', async (t) => {
   const revision = 'a'.repeat(40);
   const manifestPath = createQualificationFixture(revision);

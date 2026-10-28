@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { getDb } from '../database/db';
 import { AgentConfigsRepository, type AgentConfigInput } from '../repositories/agent_configs_repository';
 import { WorkspaceRepository } from '../repositories/workspace_repository';
-import { loadQualificationFixtureAuthority, qualificationSyntheticActorToken } from './qualification_fixture_authority';
+import { loadQualificationFixtureAuthority, qualificationSecondaryActorToken, qualificationSyntheticActorToken } from './qualification_fixture_authority';
 import { projectAgentProfileAfterWrite } from './agent_profile_projection_service';
 import { BACKFILL_MARKER } from './obsidian_scope_backfill';
 /** Public identity/profile configuration, plus an opt-in disposable ordinary auth session. */
@@ -28,7 +28,10 @@ export function bootstrapQualificationFixture(phase:'seed'|'project'='seed'):voi
   }
   const prior=db.prepare('SELECT id,email,google_sub FROM users WHERE id=?').get(m.ownerUserId) as {id:number;email:string;google_sub:string}|undefined;
   if(prior && (prior.email!==user.email || prior.google_sub!==user.googleSub))throw new Error('qualification public identity differs');
-  if(m.syntheticActor && db.prepare('SELECT 1 FROM users WHERE id<>? LIMIT 1').get(m.ownerUserId))
+  // Identity B's exact row (created by an earlier in-app account switch) is the only other permitted user.
+  const second=m.secondaryActor?.publicUserSeed;
+  if(m.syntheticActor && db.prepare('SELECT 1 FROM users WHERE id<>? AND NOT (id IS ? AND email IS ? AND google_sub IS ?) LIMIT 1')
+    .get(m.ownerUserId,second?.id??null,second?.email??null,second?.googleSub??null))
     throw new Error('qualification synthetic actor found foreign user');
   db.prepare('INSERT OR IGNORE INTO users(id,name,email,google_sub,timezone) VALUES (?,?,?,?,?)').run(user.id,user.name,user.email,user.googleSub,user.timezone);
   chmodSync(m.dbPath,0o600);
@@ -55,7 +58,8 @@ export function bootstrapQualificationFixture(phase:'seed'|'project'='seed'):voi
   if(m.syntheticActor){
     const workspaceName=`[smoke] Qualification ${m.ownerId}`;
     const workspaces=db.prepare('SELECT id,name,created_by FROM workspaces').all() as Array<{id:number;name:string;created_by:number}>;
-    const members=db.prepare('SELECT workspace_id,user_id,role FROM workspace_members').all() as Array<{workspace_id:number;user_id:number;role:string}>;
+    const members=(db.prepare('SELECT workspace_id,user_id,role FROM workspace_members').all() as Array<{workspace_id:number;user_id:number;role:string}>)
+      .filter(row=>!(second && row.user_id===second.id && row.role==='staff' && row.workspace_id===workspaces[0]?.id));
     if(workspaces.length===0 && members.length===0){
       // Use the ordinary constructor, including its admin membership, inside this private SQLite DB.
       db.transaction(()=>new WorkspaceRepository().create({name:workspaceName,createdBy:m.ownerUserId}))();
@@ -65,10 +69,42 @@ export function bootstrapQualificationFixture(phase:'seed'|'project'='seed'):voi
       throw new Error('qualification synthetic actor workspace membership invalid');
     }
     const token=qualificationSyntheticActorToken(m);
+    // A launch always signs in A alone; identity B's session never survives a relaunch.
+    if(second)db.prepare('DELETE FROM sessions WHERE token=? AND user_id=?').run(qualificationSecondaryActorToken(m),second.id);
     const rows=db.prepare('SELECT token,user_id,expires_at FROM sessions').all() as Array<{token:string;user_id:number;expires_at:string|null}>;
     if(rows.some(row=>row.token!==token || row.user_id!==m.ownerUserId || row.expires_at!==m.syntheticActor!.expiresAt))
       throw new Error('qualification synthetic actor found foreign auth session');
     if(rows.length===0)db.prepare('INSERT INTO sessions(token,user_id,created_at,expires_at) VALUES (?,?,?,?)')
       .run(token,m.ownerUserId,new Date().toISOString(),m.syntheticActor.expiresAt);
   }
+}
+/**
+ * Test-only account chooser behind the qualification fixture router: make A's or B's synthetic bearer a valid
+ * session. Choosing B ensures B's exact user row, staff membership and session; choosing A drops B's session.
+ * A's own session is never removed here, mirroring desktop logout, which leaves the server session intact.
+ */
+export function selectQualificationActorSession(actor:'A'|'B'):{userId:number} {
+  const m=loadQualificationFixtureAuthority();
+  if(!m?.syntheticActor)throw new Error('qualification synthetic actor absent');
+  if(actor==='B' && !m.secondaryActor)throw new Error('qualification secondary actor absent');
+  const db=getDb(),expiresAt=m.syntheticActor.expiresAt,now=new Date().toISOString();
+  const tokenA=qualificationSyntheticActorToken(m),tokenB=m.secondaryActor?qualificationSecondaryActorToken(m):null;
+  const second=m.secondaryActor?.publicUserSeed;
+  const insertSession=db.prepare('INSERT OR IGNORE INTO sessions(token,user_id,created_at,expires_at) VALUES (?,?,?,?)');
+  return db.transaction(()=>{
+    if(actor==='A'){
+      if(tokenB && second)db.prepare('DELETE FROM sessions WHERE token=? AND user_id=?').run(tokenB,second.id);
+      insertSession.run(tokenA,m.ownerUserId,now,expiresAt);
+      return {userId:m.ownerUserId};
+    }
+    const prior=db.prepare('SELECT email,google_sub FROM users WHERE id=?').get(second!.id) as {email:string;google_sub:string}|undefined;
+    if(prior && (prior.email!==second!.email || prior.google_sub!==second!.googleSub))throw new Error('qualification secondary identity differs');
+    db.prepare('INSERT OR IGNORE INTO users(id,name,email,google_sub,timezone) VALUES (?,?,?,?,?)')
+      .run(second!.id,second!.name,second!.email,second!.googleSub,second!.timezone);
+    const workspaces=new WorkspaceRepository(),workspace=workspaces.findForUser(m.ownerUserId);
+    if(!workspace)throw new Error('qualification synthetic actor workspace membership invalid');
+    workspaces.addMemberDirect(workspace.id,second!.id);
+    insertSession.run(tokenB,second!.id,now,expiresAt);
+    return {userId:second!.id};
+  })();
 }

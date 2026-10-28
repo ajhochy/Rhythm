@@ -1,6 +1,4 @@
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { chromium, test as unverified, type Browser, type Page } from '@playwright/test';
+import { test as unverified, type Page } from '@playwright/test';
 import { test, expect, API, responseFor, assertResponse, localRows, expectedRevision, expectOwnedEngineRestart, waitForApiEngineReadiness } from './feature-test';
 import { waitForSignedIn } from './packaged-app';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
@@ -8,7 +6,6 @@ import { OwnedPendingApprovalFixture } from './owned-approval-fixture';
 
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
 const title = '[AI GAP:logout-pending-approval-recovery] Electron logout keeps the app running in a fresh signed-out window with no approvals, the pending owned approval survives server-side, and it reloads for the same identity on the next sign-in @tier:no-model';
-const leakTitle = '[AI GAP:logout-pending-approval-recovery] a different identity signing in after logout never sees the prior user\'s pending approvals @tier:no-model';
 
 async function openApprovals(page: Page, approvals: OwnedPendingApprovalFixture, id: string, action: string) {
   const menu = page.getByTestId('notifications-button');
@@ -29,12 +26,11 @@ if (!manifestPath) {
   // Bug caught: logout quits the app (the pre-#1597 behavior) or leaves the old signed-in window and its
   // approval cards alive, logout drops the pending approval, or the next sign-in's gateway never reloads it.
   test.setTimeout(420_000);
-  const { manifest, userDataPath } = readQualificationFixture(manifestPath, expectedRevision);
+  const { manifest } = readQualificationFixture(manifestPath, expectedRevision);
   expect(manifest.syntheticActor?.approvalSigner, 'UNVERIFIED: the native approval signer is required to read approvals').toBeDefined();
   const approvals = new OwnedPendingApprovalFixture(manifestPath, expectedRevision);
   let live = page;
   let signedOut = false;
-  let observer: Browser | undefined;
   expectOwnedEngineRestart(); // re-sign-in is a deliberate packaged.restart()
   try {
     const pending = responseFor(page, 'GET', '/agent-approvals');
@@ -52,18 +48,14 @@ if (!manifestPath) {
     signedOut = true;
     expect(confirmation).toBe('Sign out of Rhythm on this device?');
     await expect.poll(() => page.isClosed(), { timeout: 20_000, message: 'logout must destroy the signed-in window' }).toBe(true);
-    // Read the replacement shell through a second CDP connection. The worker's connection never reported it in the
-    // 7736318860 ('page' event) and 9b8b116177 (context.pages() poll) windows, although its trace records the new
-    // page requesting rhythm://app/index.html 2 ms after the old one closed: that connection attached to the window
-    // racing its first commit, so its Playwright page waits forever for a commit it already missed. A connection
-    // made after logout attaches to the committed window. Closing it only disconnects.
-    const endpoint = packaged.output().match(/DevTools listening on (ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/\S+)/)?.[1]
-      ?? (([port, wsPath]) => `ws://127.0.0.1:${port}${wsPath}`)(readFileSync(path.join(userDataPath, 'DevToolsActivePort'), 'utf8').trim().split('\n'));
-    observer = await chromium.connectOverCDP(endpoint, { timeout: 15_000 });
-    const shells = () => observer!.contexts().flatMap(context => context.pages())
+    // The worker's client never reported the replacement window (7736318860 'page' event, 9b8b116177 pages() poll),
+    // and a second concurrent client opened 1 ms after the old window closed hung in connectOverCDP (41f36c9d1c): both
+    // attached while the replacement was still on its initial empty document. reconnect() drops the worker's client,
+    // waits for DevTools to list the committed rhythm://app window, then attaches once (packaged-app.ts).
+    const fresh = await packaged.reconnect();
+    const shells = () => fresh.context().browser()!.contexts().flatMap(context => context.pages())
       .filter(candidate => !candidate.isClosed() && candidate.url().startsWith('rhythm://app'));
     await expect.poll(() => shells().length, { timeout: 60_000, message: 'logout must open exactly one fresh shell window' }).toBe(1);
-    const [fresh] = shells();
     await fresh.waitForURL(/^rhythm:\/\/app\//, { timeout: 30_000 });
     await expect(fresh.getByRole('heading', { name: 'Sign in to Rhythm' })).toBeVisible({ timeout: 30_000 });
     await expect(fresh.locator('#main-content')).toHaveCount(0);
@@ -77,9 +69,6 @@ if (!manifestPath) {
     expect(localRows('SELECT id,status FROM agent_approvals WHERE id=?', approval.id), 'logout must not drop the pending approval')
       .toEqual([{ id: approval.id, status: 'pending' }]);
 
-    await observer.close();
-    observer = undefined;
-
     // The synthetic actor cannot use Google sign-in; the next launch is its sign-in path.
     live = await packaged.restart();
     signedOut = false;
@@ -89,7 +78,6 @@ if (!manifestPath) {
     await openApprovals(live, approvals, approval.id, approval.action);
   } finally {
     const errors: unknown[] = [];
-    await observer?.close().catch(error => errors.push(error));
     if (signedOut) {
       try { live = await packaged.restart(); await waitForSignedIn(live); } catch (error) { errors.push(error); }
     }
@@ -98,6 +86,4 @@ if (!manifestPath) {
   }
 });
 
-unverified(leakTitle, () => {
-  throw new Error('UNVERIFIED: the fixture issues exactly one synthetic actor token and the actor refuses external OAuth, so a second identity cannot sign in to the same window. Server-side owner scoping of GET /agent-approvals is covered by API unit tests, not by this packaged window');
-});
+// The different-identity case lives in packaged-w4-identity-approvals.spec.ts (second synthetic identity B).

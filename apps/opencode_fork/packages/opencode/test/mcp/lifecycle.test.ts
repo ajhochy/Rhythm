@@ -2,6 +2,7 @@ import { expect, mock, beforeEach } from "bun:test"
 import { Effect, Exit, Fiber } from "effect"
 import type { MCP as MCPNS } from "../../src/mcp/index"
 import { testEffect } from "../lib/effect"
+import { provideInstance, tmpdir } from "../fixture/fixture"
 
 // --- Mock infrastructure ---
 
@@ -1395,4 +1396,49 @@ it.instance(
       }),
     ),
   { config: { mcp: {} } },
+)
+
+// ========================================================================
+// Test: disconnect reaches every open directory (Rhythm packaged mcp-profile-scope)
+// ========================================================================
+
+// Regression caught: Settings removal disconnected the server only in the engine's default directory;
+// a session running in its own directory kept the connected client (and its cached config), so the
+// removed server's granted tool still executed through mcp_dispatch.
+it.live("a disconnect closes the server in every open directory and connect lets them reacquire it", () =>
+  Effect.gen(function* () {
+    const config = { mcp: { shared: { type: "local" as const, command: ["echo", "shared"] } } }
+    const open = () =>
+      Effect.acquireRelease(
+        Effect.promise(() => tmpdir({ config })),
+        (dir) => Effect.promise(() => dir[Symbol.asyncDispose]()),
+      )
+    const first = (yield* open()).path
+    const second = (yield* open()).path
+    const inDir = <A, E>(dir: string, body: (mcp: MCPNS.Interface) => Effect.Effect<A, E>) =>
+      MCP.Service.use(body).pipe(provideInstance(dir))
+    const select = { servers: ["shared"], tools: [] }
+    lastCreatedClientName = "shared"
+    const server = getOrCreateClientState("shared")
+
+    expect(Object.keys(yield* inDir(first, (mcp) => mcp.tools(select)))).toEqual(["shared_test_tool"])
+    const stale = yield* inDir(second, (mcp) => mcp.tools(select))
+    expect(Object.keys(stale)).toEqual(["shared_test_tool"])
+    expect(clientCreateCount).toBe(2)
+
+    yield* inDir(first, (mcp) => mcp.disconnect("shared"))
+    expect(Object.keys(yield* inDir(second, (mcp) => mcp.tools(select)))).toEqual([])
+    expect((yield* inDir(second, (mcp) => mcp.status())).shared?.status).toBe("disabled")
+    // A wrapper the other directory built before the disconnect fails closed instead of reconnecting.
+    const calls = server.toolCalls
+    const exit = yield* inDir(second, () =>
+      Effect.tryPromise(() => stale.shared_test_tool!.execute!({}, { toolCallId: "stale", messages: [] })),
+    ).pipe(Effect.exit)
+    expect(Exit.isFailure(exit)).toBe(true)
+    expect(server.toolCalls).toBe(calls)
+    expect(clientCreateCount).toBe(2)
+
+    yield* inDir(first, (mcp) => mcp.connect("shared"))
+    expect(Object.keys(yield* inDir(second, (mcp) => mcp.tools(select)))).toEqual(["shared_test_tool"])
+  }),
 )

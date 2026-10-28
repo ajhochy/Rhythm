@@ -2,6 +2,7 @@ import { logger } from '../utils/logger';
 import { Router } from 'express';
 import { loadQualificationFixtureAuthority, qualificationFixtureTokenValid, qualificationApiBootId } from '../services/qualification_fixture_authority';
 import { fixtureModes, type QualificationFixtureService } from '../services/qualification_fixture_service';
+import { selectQualificationActorSession } from '../services/qualification_fixture_bootstrap';
 const knownCases=new Set(['dayflow-receiver','dayflow-revoked','dayflow-foreign','dayflow-history','dayflow-unenrolled','router-exhausted-auto','router-exhausted-pinned','router-exhausted-null','router-corrupt']);
 const stages=new Map([
   ['fixture stale or foreign','fixture_binding'],['fixture engine boot changed','engine_boot'],
@@ -30,6 +31,12 @@ export function createQualificationFixtureRouter(service:QualificationFixtureSer
   router.post('/:id/cases/:caseName',async(req,res)=>{
     if(req.body?.expectedBootId && req.body.expectedBootId!==qualificationApiBootId){res.status(409).json({error:'stale_fixture_boot'});return;}
     try{res.json(await service.runCase(String(req.params.id),String(req.params.caseName)));}catch(error){res.status(409).json({error:'fixture_case_held',refusal:reportFailure(error,String(req.params.id),String(req.params.caseName))});}
+  });
+  // Test-only account chooser for Electron's qualification sign-in; the bearer above is A's fixture authority.
+  router.post('/actor-session',(req,res)=>{
+    const actor=req.body?.actor;
+    if((actor!=='A' && actor!=='B') || Object.keys(req.body??{}).length!==1){res.status(400).json({error:'invalid_request'});return;}
+    try{res.json(selectQualificationActorSession(actor));}catch{res.status(409).json({error:'actor_session_unavailable'});}
   });
   router.post('/coordinator-intake',(_req,res)=>{try{service.clearDayflowDesignationForCoordinator();res.json({ready:true});}catch{res.status(409).json({error:'fixture_intake_held'});}});
   return router;

@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test as unverified, type Page, type Request } from '@playwright/test';
 import { test, expect, API, ObservedApi, assertResponse, localRows, reloadJsonFor, responseFor } from './feature-test';
 import { engineMessages, hardDeleteOwnedLiveArtifact, privateActor, restoreArtifactTabs, writableDb, type Manifest } from './helpers/w2-research-owned';
+import { FixtureObsidianMcp } from './helpers/w4-providers-obsidian-mcp';
 
 // ONE bounded paid Deep Research run (Quick budget, one researcher) on a disposable project covers three
 // inventory rows. The only evidence is a fixture statement inside the question; its source URL is on the
@@ -132,7 +134,7 @@ async function cleanupResearch(page: Page, api: ObservedApi, manifest: Manifest,
 
 if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
   unverified(title, () => { throw new Error('UNVERIFIED: exact disposable synthetic actor manifest and explicit bounded model loan required'); });
-} else test(title, async ({ page }) => {
+} else test(title, async ({ page, packaged }) => {
   // Bug: stages silently running on the profile's default model instead of the chosen lead/researcher,
   // a usage ledger that disagrees with the transcripts it sums, a synthesis or source that never reaches
   // the run record, a magazine republished as a new revision for identical bytes, or "Ask" opening a
@@ -154,14 +156,18 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
   ];
   const owned: { projectId?: string; name: string; question: string; deadline: number } = { name, question, deadline };
   const api = await observedResearchApi(page, token);
-  // The research profile requires the obsidian (vault) and rhythm MCPs; AgentRunner's readiness preflight fails every
-  // stage before any model turn when either is absent, which surfaced only as a zero-token "terminal" run.
-  const mcps = await api.json<Array<{ name: string; status: string }>>('/opencode/mcp');
-  for (const name of ['obsidian', 'rhythm']) {
-    const status = mcps.find(server => server.name === name)?.status ?? 'missing';
-    expect(['connected', 'configured'], `UNVERIFIED: the research profile's required ${name} MCP is ${status} in this fixture engine`).toContain(status);
-  }
+  // The disposable engine has no obsidian MCP (the real one needs the operator's Obsidian app); serve the research
+  // profile's required one from a fixture-local stdio server over a fixture vault, registered for this run only.
+  const obsidian = new FixtureObsidianMcp(api, manifest.fixtureRoot, path.join(packaged.appPath, 'Contents/Resources/node/bin/node'));
   try {
+    await obsidian.start();
+    // The research profile requires the obsidian (vault) and rhythm MCPs; AgentRunner's readiness preflight fails every
+    // stage before any model turn when either is absent, which surfaced only as a zero-token "terminal" run.
+    const mcps = await api.json<Array<{ name: string; status: string }>>('/opencode/mcp');
+    for (const name of ['obsidian', 'rhythm']) {
+      const status = mcps.find(server => server.name === name)?.status ?? 'missing';
+      expect(['connected', 'configured'], `UNVERIFIED: the research profile's required ${name} MCP is ${status} in this fixture engine`).toContain(status);
+    }
     await page.getByTestId('research-new-project').click();
     const dialog = page.getByTestId('research-project-dialog');
     await dialog.getByLabel('Project name').fill(name);
@@ -314,6 +320,6 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
     expect(String(localRows("SELECT raw_text FROM agent_session_messages WHERE session_id=? AND role='input' ORDER BY id LIMIT 1", sessionId)[0]!.raw_text))
       .toContain(`CANONICAL SYNTHESIS:\n${synthesis.report}`);
   } finally {
-    await cleanupResearch(page, api, manifest, owned);
+    try { await cleanupResearch(page, api, manifest, owned); } finally { await obsidian.cleanup(); }
   }
 });

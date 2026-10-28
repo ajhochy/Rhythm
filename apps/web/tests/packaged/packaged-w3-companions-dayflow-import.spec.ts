@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { Page } from '@playwright/test';
 import { expect, OwnedRecords, test, type Row } from './feature-test';
 import { companionFixture, storeHashes } from './helpers/w2-companions-fixture';
+import { w2EngineJson, w2EnsureRhythmMcp, w2Fixture } from './helpers/w2-memory-shared';
 import {
   addDayflowCards, DAYFLOW_SEARCH_ENGINE_TOOL, DayflowToolTransport, fixtureDayflowJournal, removeDayflowCards, type DayflowToolStep,
 } from './helpers/w3-companions-dayflow-transport';
@@ -53,6 +54,7 @@ test('[AI GAP:DAYFLOW-03] a UI-committed Dayflow import reaches the provider inp
   // end), or the same tool in a chat outside the consented owner/project returns the observation (scope leak).
   test.setTimeout(600_000);
   const fixture = companionFixture('Dayflow receiving context');
+  const { token: actorToken } = w2Fixture(process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST!);
   const nonce = randomUUID().slice(0, 8);
   const token = `Dayflow receiving card ${nonce}`;
   const { journal, day, cards } = await addCard(fixture.fixtureRoot, token);
@@ -102,6 +104,10 @@ test('[AI GAP:DAYFLOW-03] a UI-committed Dayflow import reaches the provider inp
     transport = new DayflowToolTransport(records.api!);
     await transport.start(records.prefix);
     await transport.allowDayflowSearch();
+    // The provider registration bounced the engine; reconnect the rhythm MCP before any turn needs its tools.
+    await w2EnsureRhythmMcp(page, actorToken);
+    await expect.poll(async () => (await w2EngineJson<string[]>('/mcp/tools').catch(() => [] as string[])).includes(DAYFLOW_SEARCH_ENGINE_TOOL),
+      { timeout: 60_000, message: `the restarted engine must serve ${DAYFLOW_SEARCH_ENGINE_TOOL}` }).toBe(true);
     const receiver = await createChat('receiver', projectDir, projectId);
     expect(receiver.projectId, 'the receiving chat must belong to the owned project').toBe(projectId);
     const control = await createChat('unconsented control', controlDir);
@@ -147,7 +153,9 @@ test('[AI GAP:DAYFLOW-03] a UI-committed Dayflow import reaches the provider inp
     const positive: DayflowToolStep = transport.searchStep(`${records.prefix} RECEIVE`, token, `RECEIVED ${nonce}`);
     await sendInSession(page, String(receiver.id), positive.prompt);
     const received = await within(positive.continued, transport, 'the receiving chat continuation');
-    expect(positive.offeredTools, `the engine must offer ${DAYFLOW_SEARCH_ENGINE_TOOL} to the receiving chat`).toContain(DAYFLOW_SEARCH_ENGINE_TOOL);
+    // MCP tools are lazy: the engine offers only its mcp_dispatch control tool, whose catalog lists the granted tool.
+    expect(positive.offeredTools, 'the engine must offer its MCP dispatcher to the receiving chat').toContain('mcp_dispatch');
+    expect(positive.dispatcherCatalog, `the dispatcher must list ${DAYFLOW_SEARCH_ENGINE_TOOL}`).toContain(`<name>${DAYFLOW_SEARCH_ENGINE_TOOL}</name>`);
     expect(received, `the committed observation must reach the receiving turn's provider input (${transport.diagnostics()})`).toContain(token);
     await expect(page.getByTestId('transcript').getByText(`RECEIVED ${nonce}`, { exact: true })).toHaveCount(1, { timeout: 30_000 });
 
@@ -155,7 +163,8 @@ test('[AI GAP:DAYFLOW-03] a UI-committed Dayflow import reaches the provider inp
     const negative = transport.searchStep(`${records.prefix} CONTROL`, token, `CONTROL ${nonce}`);
     await sendInSession(page, String(control.id), negative.prompt);
     const withheld = await within(negative.continued, transport, 'the control chat continuation');
-    expect(negative.offeredTools).toContain(DAYFLOW_SEARCH_ENGINE_TOOL);
+    expect(negative.offeredTools).toContain('mcp_dispatch');
+    expect(negative.dispatcherCatalog).toContain(`<name>${DAYFLOW_SEARCH_ENGINE_TOOL}</name>`);
     expect(withheld, 'an unconsented chat must never receive the observation').not.toContain(token);
     expect(transport.unexpected, 'no unscripted turn may reach the receiver').toEqual([]);
     expect(await storeHashes([journal]), 'import and receiving must not write the journal').toEqual(before);

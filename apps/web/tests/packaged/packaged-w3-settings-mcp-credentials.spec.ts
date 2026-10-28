@@ -19,7 +19,7 @@ const restartTitle = '[AI GAP:agent-settings-runtime-mcp-controls] an authentica
 type Server = { name: string; status: string; tools: string[]; needsCredentials?: boolean; requiredEnv?: string[];
   transport?: unknown; environment?: Record<string, string> };
 type AuthEntry = { serverUrl?: string; tokens?: { accessToken?: string; refreshToken?: string; expiresAt?: number } };
-const labels: Record<string, string> = { connected: 'Connected', needs_auth: 'Needs authorization', failed: 'Failed', disabled: 'Disabled',
+const labels: Record<string, string> = { connected: 'Connected', configured: 'Configured', needs_auth: 'Needs authorization', failed: 'Failed', disabled: 'Disabled',
   disconnected: 'Disconnected', needs_client_registration: 'Needs client registration' };
 
 /** The engine's credential store the API writes (XDG_DATA_HOME = <fixture>/xdg-data in agent-server.mjs). */
@@ -263,7 +263,28 @@ if (!manifestPath) {
       // Restored from durable state, not from the previous process's memory.
       expect(configEntry(root, name)).toEqual({ type: 'remote', url: stub.url });
       expect(authEntries(root)[name]?.serverUrl).toBe(stub.url);
-      await expect.poll(() => engineStatus(name), { timeout: 90_000, message: stub.diagnostics() }).toBe('connected');
+      // Contract: the engine acquires configured MCP transports lazily (building a directory's state never spawns
+      // them; only a use or an explicit connect does), so the restored entry is `configured` — holding its grant,
+      // not `needs_auth` — until first use. (The 41f36c9d1c run waited 90s for `connected`; the stub saw no request.)
+      expect(await engineStatus(name)).toBe('configured');
+
+      // The renderer re-registers the bundled server after the API restart.
+      await w2EnsureRhythmMcp(page, token);
+      let servers = await openMcpSettings(page, api, token, name);
+      let entry = servers.find(item => item.name === name)!;
+      expect(entry).toMatchObject({ status: 'configured', needsCredentials: false, tools: [] });
+      await expectInspector(page, entry);
+      // A restored grant offers Connect, not Authenticate; Connect reconnects on the stored grant.
+      // Regression caught: connect asked the engine to START an OAuth flow first; with a stored grant that connected a
+      // throwaway client and parked the engine's pending OAuth transport, so the real connect answered "Authorization
+      // already pending" and the server stayed failed until the user consented again (connectMcp now skips it).
+      await expect(page.getByTestId(`agent-settings-mcp-oauth-${name}`)).toHaveCount(0);
+      const connect = responseFor(page, 'POST', `/opencode/mcp/${name}/connect`);
+      await page.getByTestId(`agent-settings-mcp-connect-${name}`).click();
+      const connected = await connect;
+      await assertResponse(connected, 'POST', `/opencode/mcp/${name}/connect`, 200);
+      expect(await connected.json(), stub.diagnostics()).toEqual({ ok: true, authorizationUrl: null });
+      await expect.poll(() => engineStatus(name), { timeout: 30_000, message: stub.diagnostics() }).toBe('connected');
       await expect.poll(() => engineTools(name), { timeout: 30_000 }).toEqual([`${name}_w3_echo`, `${name}_w3_probe`]);
       const after = stub.authorized.slice(seen);
       expect(after.some(item => item.method === 'initialize'), 'the new engine must open its own MCP session').toBe(true);
@@ -271,12 +292,11 @@ if (!manifestPath) {
       expect(stub.authorizeRequests.length, 'a restart must not require new consent').toBe(consents);
       expect(stub.tokenRequests.length, 'a restart must not need a new code exchange').toBe(exchanges);
 
-      // The renderer re-registers the bundled server after the API restart; then the inspector must agree with the API.
-      await w2EnsureRhythmMcp(page, token);
+      // The inspector must agree with the API.
       await expect.poll(async () => (await api.json<Server[]>('/opencode/mcp')).find(item => item.name === name)?.tools ?? [],
         { timeout: 30_000 }).toEqual(['w3_echo', 'w3_probe']);
-      const servers = await openMcpSettings(page, api, token, name);
-      const entry = servers.find(item => item.name === name)!;
+      servers = await openMcpSettings(page, api, token, name);
+      entry = servers.find(item => item.name === name)!;
       expect(entry).toMatchObject({ status: 'connected', needsCredentials: false, tools: ['w3_echo', 'w3_probe'] });
       await expectInspector(page, entry);
       const rhythm = servers.find(item => item.name === 'rhythm');

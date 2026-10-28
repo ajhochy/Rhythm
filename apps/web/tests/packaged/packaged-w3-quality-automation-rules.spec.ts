@@ -108,7 +108,7 @@ if (!manifestPathOrNull()) {
 
     // A paused rule edited inline stays paused, with its config intact, after a fresh document.
     const pausing = responseFor(page, 'PATCH', `/automation-rules/${id}`);
-    await page.getByTestId(`automation-enabled-${id}`).uncheck();
+    await page.getByTestId(`automation-enabled-${id}`).click(); // controlled by the saved rule: it flips only after the PATCH lands
     await assertResponse(await pausing, 'PATCH', `/automation-rules/${id}`, 200);
     expect((await pausing).request().postDataJSON()).toEqual({ enabled: false });
     // The inline editor re-reads the updated rule; edit only after that render.
@@ -160,8 +160,9 @@ if (!manifestPathOrNull()) {
     await inline.getByTestId('automation-builder-submit').click();
     await assertResponse(await restoring, 'PATCH', `/automation-rules/${id}`, 200);
     const enabling = responseFor(page, 'PATCH', `/automation-rules/${id}`);
-    await page.getByTestId(`automation-enabled-${id}`).check();
+    await page.getByTestId(`automation-enabled-${id}`).click();
     await assertResponse(await enabling, 'PATCH', `/automation-rules/${id}`, 200);
+    await expect(page.getByTestId(`automation-enabled-${id}`)).toBeChecked();
     const armed = await readRule(id);
     expect(armed).toMatchObject({ enabled: true, actionConfig: { ...baseline.actionConfig, titleTemplate } });
 
