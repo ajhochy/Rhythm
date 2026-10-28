@@ -3,6 +3,14 @@
 // CGEvents to the Rhythm process only (CGEventPostToPid: never the operator's other apps, the cursor never moves),
 // addressed to Rhythm's one on-screen window at a point inside the native view. Posting input needs the same
 // Accessibility grant the AX helper requires; an untrusted runner gets an UNVERIFIED failure.
+// Addressing: AppKit routes a pid-posted scroll event only if its NSEvent has a window, and builds that from the raw
+// window-number field 51 plus the event's window-local location, NOT from the documented
+// kCGMouseEventWindowUnderMousePointer(ThatCanHandleThisEvent) fields (91/92). With only 91/92 (the 120ff97d53 helper)
+// every event reached the app with window=nil/windowNumber=0 and was dropped, so nothing scrolled. Measured on a plain
+// inactive AppKit NSScrollView: 91/92 only -> window nil, no scroll; 51 alone -> window set but locationInWindow (-1,233),
+// hit-test nil; 51 + CGEventSetWindowLocation -> hit the document view and scrolled 800 pt, window inactive, cursor
+// untouched. CGEventSetWindowLocation is a private CoreGraphics symbol resolved at run time; if a macOS release removes
+// it the helper fails loudly rather than posting unroutable input.
 import { execFile } from 'node:child_process';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -33,6 +41,16 @@ guard windows.count == 1, let number = windows[0][kCGWindowNumber as String] as?
 }
 let frame = ["x": bounds["X"] ?? 0, "y": bounds["Y"] ?? 0, "width": bounds["Width"] ?? 0, "height": bounds["Height"] ?? 0]
 if args[4] == "0" { out(["trusted": true, "ok": true, "window": frame]) }
+typealias SetWindowLocation = @convention(c) (CGEvent, CGPoint) -> Void
+guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGEventSetWindowLocation") else {
+  out(["trusted": true, "error": "CGEventSetWindowLocation is unavailable: a pid-posted scroll event cannot be addressed to a window"])
+}
+let setWindowLocation = unsafeBitCast(symbol, to: SetWindowLocation.self)
+// Window-local point, top-left origin of the window frame (title bar included), in points.
+let local = CGPoint(x: x - frame["x"]!, y: y - frame["y"]!)
+guard local.x >= 0, local.y >= 0, local.x < frame["width"]!, local.y < frame["height"]! else {
+  out(["trusted": true, "error": "scroll point is outside the Rhythm window"])
+}
 for _ in 0..<count {
   guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0) else {
     out(["trusted": true, "error": "could not create a scroll event"])
@@ -40,6 +58,9 @@ for _ in 0..<count {
   event.location = CGPoint(x: x, y: y)
   event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(number))
   event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(number))
+  // The fields AppKit actually reads for NSEvent.window / locationInWindow (see the header).
+  event.setIntegerValueField(CGEventField(rawValue: 51)!, value: Int64(number))
+  setWindowLocation(event, local)
   event.postToPid(pid)
   usleep(16_000)
 }

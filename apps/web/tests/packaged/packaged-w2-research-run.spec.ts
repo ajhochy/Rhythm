@@ -177,6 +177,8 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
     await dialog.getByLabel('Goals (one per line)').fill(goals.join('\n'));
     const values = await dialog.getByTestId('research-researcher-model').locator('option').evaluateAll(options => options.map(option => (option as HTMLOptionElement).value));
     const models = chooseModels(values, loan!.provider === 'anthropic' ? 'anthropic' : 'openai');
+    // With distinct choices, the per-stage actual-model check below proves each stage ran its own policy model.
+    expect(models.lead.modelId, 'UNVERIFIED: the loaned catalog must offer two affordable models for distinct lead/researcher stages').not.toBe(models.researcher.modelId);
     await dialog.getByTestId('research-lead-model').selectOption(label(models.lead));
     await dialog.getByTestId('research-researcher-model').selectOption(label(models.researcher));
     await dialog.getByTestId('research-budget-preset-quick').click();
@@ -304,8 +306,10 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
     await assertResponse(discussion, 'POST', `/agent-research/projects/${project.id}/runs/${runId}/discussions`, 202);
     const { sessionId } = await discussion.json() as { sessionId: string };
     await expect(page).toHaveURL(new RegExp(`#/agents\\?sessionId=${sessionId}$`));
+    // The per-source "Ask" sends anchor:null (magazineArtifact.ts), so magazinePrompt cites the whole magazine:
+    // label `magazine` (no `#`, which marks an in-page section) and a link with no `&anchor=`.
     await expect(page.getByTestId('composer-input')).toHaveValue(
-      `> ${sourceUrl}\n\nSource: ${sourceUrl}\n\nMagazine section: [#magazine](#/dashboard?artifactId=${artifactId})\n\n`);
+      `> ${sourceUrl}\n\nSource: ${sourceUrl}\n\nMagazine section: [magazine](#/dashboard?artifactId=${artifactId})\n\n`);
     await page.getByTestId('composer-input').fill('');
     await expect.poll(async () => (artifact = await api.json<Artifact>(`/live-artifacts/${artifactId}`)).state.discussionSessionId).toBe(sessionId);
     expect(artifact.currentStateRevision).toBe(2);

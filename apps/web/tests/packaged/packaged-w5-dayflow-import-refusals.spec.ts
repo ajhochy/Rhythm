@@ -207,11 +207,13 @@ test('[AI GAP:DAYFLOW-03] mounting Dayflow never reads the journal; an import is
     // per-candidate receipt: nothing is written, so Y must still be the same held pending create afterwards.
     await expect(notice(page), 'an import whose journal changed since preview must be refused')
       .toHaveText('The selected Dayflow source changed.', { timeout: 30_000 });
-    // The refusal leaves the status pane as it was; a fresh mount reads the server's readiness and ledger.
+    // The refusal leaves the status pane as it was; a fresh mount reads the server's readiness and ledger. The failed
+    // revalidation drops the applied journal, so the server reports "changed" (service.ts readiness, readerSourceInvalidated).
+    // Regression caught (120ff97d53): the still-bound reader's hasVerifiedBinding() kept reporting "ready".
     await page.reload();
     await openDayflowSettings(page);
     await count().toHaveText(String(countBefore + 1));
-    await expect(statusValue(page, 'Readiness'), 'a changed journal must drop out of ready, visibly').not.toHaveText('ready');
+    await expect(statusValue(page, 'Readiness'), 'a changed journal must drop out of ready, visibly').toHaveText('changed');
     expect((await ownedIds(page)).filter(id => !ownedBefore.includes(id)).sort(), 'the refused import must not add a row').toEqual([...heldX, ...heldY].sort());
     await expect(page.getByTestId(`dayflow-forget-${heldY[0]}`), 'Y must still be held, not stored').toBeDisabled();
     await expect(page.locator('.settings-row', { has: page.getByTestId(`dayflow-forget-${heldY[0]}`) })).toContainText('pending_create');

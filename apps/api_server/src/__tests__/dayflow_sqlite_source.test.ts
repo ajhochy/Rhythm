@@ -169,6 +169,44 @@ describe('Dayflow first-party SQLite reader', () => {
     expect(await restarted.preview({ date: '2026-10-02' })).toMatchObject({ candidates: [expect.objectContaining({ summary: 'replacement' })] });
   });
 
+  it('drops out of ready in-process once a commit finds the applied journal schema changed since preview', async () => {
+    // Regression (packaged w5 DAYFLOW-03 at 120ff97d53): the refused commit cleared the applied journal, but the
+    // still-bound reader's hasVerifiedBinding() kept status().readiness at "ready" until a restart.
+    const { root, journalPath, db } = fixtureJournal();
+    insert(db, { id: 1, start: '2026-10-02T04:00:00Z', summary: 'schema-change' });
+    db.close();
+    const service = new DayflowIntegrationService({
+      source: new DayflowSqliteSource(),
+      memoryClient: { create: async (input) => ({ id: input.id }), remove: async () => {} },
+      configStore: new DayflowConfigStore(join(root, 'state', 'config.json')),
+      ledger: new MemoryLedger(join(root, 'state', 'ledger.json')),
+      journalVerifier: { verify: verifyDayflowJournal },
+      sourceForJournal: (journal) => new DayflowSqliteSource(journal),
+    });
+    const adapter = createDayflowManagementAdapter(service, { token: () => 'c'.repeat(32) });
+    const selected = await adapter.checkReadiness({ bundlePath: journalPath });
+    await adapter.updateConfig({ sourceSelectionToken: selected.selectionToken!, timezone: 'UTC' });
+    await adapter.updateConfig({ enabled: true });
+    const preview = await adapter.preview({ date: '2026-10-02' });
+    const alter = new Database(journalPath);
+    alter.exec('ALTER TABLE timeline_cards ADD COLUMN probe TEXT');
+    alter.close();
+    await expect(adapter.commit({ token: preview.token, candidateIds: preview.candidates.map((c) => c.candidateId) })).rejects.toThrow('SOURCE_CHANGED');
+    expect((await adapter.status()).readiness).toEqual({ state: 'changed', source: null, code: 'SOURCE_CHANGED' });
+    expect((await adapter.status()).canPreview).toBe(false);
+    await expect(adapter.preview({ date: '2026-10-02' })).rejects.toThrow('SOURCE_UNVERIFIED');
+
+    // Restoring the schema does not silently re-qualify the old reader; an explicit re-selection does.
+    const restore = new Database(journalPath);
+    restore.exec('ALTER TABLE timeline_cards DROP COLUMN probe');
+    restore.close();
+    expect((await adapter.status()).readiness.state).toBe('changed');
+    const renewed = await adapter.checkReadiness({ bundlePath: journalPath });
+    expect(renewed.state).toBe('ready');
+    await adapter.updateConfig({ sourceSelectionToken: renewed.selectionToken!, timezone: 'UTC' });
+    expect((await adapter.status()).readiness).toMatchObject({ state: 'ready', source: { label: 'Dayflow journal' } });
+  });
+
   it('rejects a journal switch after an owned record exists', async () => {
     const { root, journalPath, db } = fixtureJournal();
     insert(db, { id: 1, start: '2026-10-02T04:00:00Z', summary: 'owned' });

@@ -14,6 +14,13 @@ import { colonyScene, companionFixture, withColonyMode } from './helpers/w2-comp
 // inside the disposable fixture (cp -c: no extra space, the original's bytes never change). The artifact is resolved on
 // every attach (colony-service.mjs start and colony-view.mjs attach), so one clone launch can show the untouched
 // artifact attaching (positive control) and each defect refused, toggled between attaches.
+// A fresh attach is what verifies: leaving #/colony by a hash navigation only SUSPENDS the verified attachment
+// (colony-view.mjs did-navigate-in-page -> suspendCurrent) and returning in the same mode RESUMES it without resolving
+// the artifact again (attach: current.headless === headless -> resumeCurrent). That is safe, not a bypass: the resumed
+// scene was verified when it attached and every asset it requests is re-hashed against the seal per request
+// (createColonyAssetHandler -> 404 on a changed asset). So each variant first reloads the host document, which disposes
+// the attachment (did-start-navigation, main frame, not same-document -> disposeCurrent), and proves it is gone.
+// Seen at 120ff97d53 without this: the first variant's scene check found the resumed "Bot Crossing scene" (status Ready).
 
 const COULD_NOT_OPEN = 'Bot Crossing could not open';
 const refusal = (reason: string) => `Colony artifact ${reason}. Rebuild the pinned Colony artifact.`;
@@ -58,6 +65,14 @@ async function expectRefused(page: Page, artifact: string, reason: string, label
   await page.waitForTimeout(1_000);
   expect(scenePages(page)).toEqual([]);
   expect(workers(artifact)).toEqual([]);
+}
+
+/** Dispose any live (possibly suspended) attachment so the next attach is fresh and must verify the artifact. */
+async function detach(page: Page, artifact: string, label: string) {
+  await page.reload();
+  await waitForSignedIn(page);
+  await expect.poll(() => scenePages(page).length, { timeout: 30_000, message: `${label}: a host reload must dispose the scene` }).toBe(0);
+  await expect.poll(() => workers(artifact).length, { timeout: 30_000, message: `${label}: a host reload must stop the worker` }).toBe(0);
 }
 
 async function expectAttached(page: Page, artifact: string, label: string) {
@@ -118,6 +133,7 @@ test('[AI GAP:COLONY-01] a corrupted, incomplete or unsealed colony-desktop arti
     // Positive control: the clone's untouched artifact attaches, so each refusal below is its defect's.
     await expectAttached(page, artifact, 'untouched clone');
     for (const variant of variants) {
+      await detach(page, artifact, variant.name);
       await variant.apply();
       try {
         await withColonyMode(page, 'scene', () => expectRefused(page, artifact, variant.reason, `${variant.name} (scene)`));

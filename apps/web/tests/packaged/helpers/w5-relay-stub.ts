@@ -22,6 +22,9 @@ export class RelayConnection {
   private fragments: Buffer[] = [];
   constructor(private readonly socket: Socket) {
     this.closed = new Promise(resolve => socket.once('close', () => { this.closedAt = Date.now(); resolve(); }));
+    // node:http upgrade sockets are allowHalfOpen: when the Mac terminates (FIN), only 'end' fires and 'close' waits
+    // for our own end(), which a stalled relay never sends. A real relay's ws server closes on FIN; do the same.
+    socket.once('end', () => socket.destroy());
     socket.on('data', chunk => { if (!this.stalled) { this.buffer = Buffer.concat([this.buffer, chunk]); this.parse(); } });
     socket.on('error', () => {});
   }

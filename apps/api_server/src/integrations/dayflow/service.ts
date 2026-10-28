@@ -167,7 +167,13 @@ export class DayflowIntegrationService {
     if (this.checkedJournal || this.appliedJournal) {
       return { state: 'ready', source: { label: 'Dayflow journal', version: '2.6.0', build: '133' }, code: null };
     }
-    if (this.checkedArtifact || this.appliedArtifact || source.hasVerifiedBinding?.() === true) {
+    if (this.checkedArtifact || this.appliedArtifact) {
+      return { state: 'ready', source: { label: 'Dayflow', version: '2.6.0', build: '133' }, code: null };
+    }
+    // A failed revalidation drops the applied selection but leaves the old reader bound; that reader must never
+    // re-publish "ready" for a journal/artifact whose identity or schema changed. Only a fresh selection clears this.
+    if (this.readerSourceInvalidated) return { state: 'changed', source: null, code: 'SOURCE_CHANGED' };
+    if (source.hasVerifiedBinding?.() === true) {
       return { state: 'ready', source: { label: 'Dayflow', version: '2.6.0', build: '133' }, code: null };
     }
     return this.config.journalPath

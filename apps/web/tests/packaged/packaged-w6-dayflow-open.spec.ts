@@ -39,7 +39,11 @@ async function relaunch(packaged: PackagedApp): Promise<Page> {
 }
 
 async function settingsReadiness(page: Page) {
-  await page.goto('rhythm://app/index.html#/settings?settingsSection=dayflow');
+  // A fresh mount is what reads status: goto of the URL the page is already on is a same-document hash navigation that
+  // keeps the mounted panel (and its last Open result) on screen, so reload in that case (seen at 120ff97d53: the vanished
+  // app's IPC status was already ARTIFACT_INVALID while the never-remounted panel still showed "Native app ready").
+  const target = 'rhythm://app/index.html#/settings?settingsSection=dayflow';
+  if (page.url() === target) await page.reload(); else await page.goto(target);
   await expect(page.getByTestId('dayflow-native-settings')).toBeVisible({ timeout: 30_000 });
   const readiness = page.getByTestId('dayflow-native-readiness');
   await expect(readiness).not.toHaveText('Checking native app…', { timeout: 60_000 });

@@ -131,10 +131,16 @@ if (!manifestPathOrNull()) {
     const calls = stub.calls();
     expect(calls.some(call => call.cmd === 'search' && call.auth && call.query === 'rhythm-engraph-health-check')).toBe(true);
     for (const call of calls.filter(call => call.cmd === 'index' || (call.cmd === 'serve' && call.configured))) expect(call.home).toBe(engraphHome);
-    // Three starts reached indexing (index-fail, deny, ok); each indexed exactly the approved root, never a rebuild.
+    // Three starts reached indexing (index-fail, deny, ok); each Retry start indexed exactly the approved root with a
+    // plain `index <root>` (retry() never passes --rebuild). A `--rebuild` of the same root may also appear here: a
+    // canonical note removed earlier in this fixture (e.g. a prior spec's memory cleanup) is retained as a destructive
+    // mutation by EngraphMemoryRefreshBridge while the manager is off, and is admitted once a binding exists, so the
+    // refresh scheduler purges it with a destructive whole-root reindex (seen at 120ff97d53: a second
+    // "managed engraph process exited" after the ok start). Regression caught: Retry escalating to --rebuild, or any
+    // index of a root other than the approved one.
     const indexed = calls.filter(call => call.cmd === 'index').map(call => JSON.stringify(call.args));
-    expect(indexed.length).toBeGreaterThanOrEqual(3);
-    expect(new Set(indexed)).toEqual(new Set([JSON.stringify([memoryRoot])]));
+    expect(indexed.filter(args => args === JSON.stringify([memoryRoot])).length, 'each Retry start runs a plain index').toBeGreaterThanOrEqual(3);
+    for (const args of indexed) expect([JSON.stringify([memoryRoot]), JSON.stringify([memoryRoot, '--rebuild'])], 'only the approved root is indexed').toContain(args);
     const configPath = path.join(engraphHome, '.engraph', 'config.toml');
     expect(lstatSync(configPath).mode & 0o777).toBe(0o600);
     const config = readFileSync(configPath, 'utf8');
