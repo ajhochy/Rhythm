@@ -106,6 +106,14 @@ void ScrollOwnedDocumentToBottom(Fixture &fixture) {
   [fixture.document layoutSubtreeIfNeeded];
 }
 
+void ScrollOwnedDocumentToTop(Fixture &fixture) {
+  if (fixture.scroll == nil || fixture.document == nil) return;
+  NSClipView *clip = fixture.scroll.contentView;
+  const CGFloat maximumY = std::max(0.0, NSHeight(fixture.document.frame) - NSHeight(clip.bounds));
+  [clip scrollToPoint:NSMakePoint(0, fixture.document.isFlipped ? 0.0 : maximumY)];
+  [fixture.scroll reflectScrolledClipView:clip];
+}
+
 bool IsAtDocumentBottom(Fixture &fixture) {
   if (fixture.document == nil) return false;
   const NSRect visible = VisibleDocumentRect(fixture);
@@ -277,6 +285,19 @@ void RunReadback(std::vector<std::string> &failures) {
         "the readback parent size is not the content view size", failures);
   Check(Near(view.viewportHeight, 445.0) && view.documentHeight >= 558.0 - 1.0,
         "the readback must show the short viewport over its taller 558-point document", failures);
+
+  // Scrolling the owned document moves only its offset: the readback reports where the visible region starts, and the
+  // applied clip frame does not move (the packaged scroll check reads exactly these two values).
+  const NSRect frameBeforeScroll = view.frame;
+  ScrollOwnedDocumentToBottom(fixture);
+  view = [fixture.lifecycle appliedView];
+  Check(view.visibleTop > 1.0 && Near(view.visibleTop, view.documentHeight - view.viewportHeight),
+        "the readback must report the scrolled-to-bottom document offset", failures);
+  Check(NSEqualRects(view.frame, frameBeforeScroll), "scrolling the owned document moved the applied clip frame", failures);
+  ScrollOwnedDocumentToTop(fixture);
+  view = [fixture.lifecycle appliedView];
+  Check(Near(view.visibleTop, 0.0), "the readback must report a document scrolled back to its top", failures);
+  Check(NSEqualRects(view.frame, frameBeforeScroll), "scrolling back moved the applied clip frame", failures);
 
   // Something other than the requested layout moves the clip: the readback must follow AppKit, not the request.
   [fixture.viewport setFrameOrigin:NSMakePoint(100.0, 50.0)];

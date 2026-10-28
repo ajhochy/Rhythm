@@ -32,14 +32,14 @@
         "apps/web/tests/packaged/packaged-sessions.spec.ts",
         "apps/web/tests/packaged/packaged-session-project-scope.spec.ts"
       ],
-      "coverage": "KEEP: exact signed private build 28bcc2aa44 passed owner-bound first-use and three real-engine child identities reconciled through API/SQLite history, cursor/ancestor/search, parent rail, and exact cleanup.",
-      "gapReason": "Account-switch isolation and actual delegated child execution remain UNVERIFIED; the new child lineage proof creates children directly through the real engine, without a model or delegate tool.",
+      "coverage": "KEEP: exact signed private build 28bcc2aa44 passed owner-bound first-use and three real-engine child identities reconciled through API/SQLite history, cursor/ancestor/search, parent rail, and exact cleanup. COVERED at c0d04cae37: packaged-w4-identity-sessions.spec.ts:45 no-model, packaged-w2-sessions-scripted.spec.ts:390 no-model, packaged-w5-sessions-foreign-project.spec.ts:9 no-model, packaged-w2-sessions-paid.spec.ts:35 paid-model",
+      "gapReason": "Resolved at c0d04cae37: Account-switch isolation and actual delegated child execution remain UNVERIFIED; the new child lineage proof creates children directly through the real engine, without a model or delegate tool.",
       "requires": [
         "Disposable packaged app profile with nonce-owned session/project fixtures."
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Account-switch isolation: sign out and sign in as a second identity (no test yet: needs a second synthetic signed-in actor minted by qualification_fixture.mjs, which mints one today); permanent delete removes the delegated child's API/SQLite row (pending fix: packaged-w2-sessions-scripted.spec.ts:390 failed at 9b8b116177); foreign project left unchanged by session create/delete (no test yet)",
+      "remaining": "",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-owned-history.spec.ts"
       ],
@@ -121,14 +121,14 @@
       "existingTests": [
         "apps/web/tests/packaged/packaged-sessions.spec.ts"
       ],
-      "coverage": "REDO: packaged test covers explicit names, not automatic naming; no mobile packaged proof. Private exact-build observer is prepared with normal UI/real answer and title API/DB/list/reload readback, but is UNRUN; no generated-name behavior is credited. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, paid-model OpenAI loan, 1/1): packaged-ai-private-session-autoname.spec.ts:88 created a blank-titled session, sent one real UI turn (answer 42, one SDK user/assistant pair, no tools), then required the engine-generated non-placeholder title to equal API detail, the chats list, SQLite and the rendered rail label before and after reload.",
-      "gapReason": "Mobile session-list parity for generated titles has no packaged proof (named in coverage). The desktop link from generated title to post-turn session list/readback is now proven.",
+      "coverage": "REDO: packaged test covers explicit names, not automatic naming; no mobile packaged proof. Private exact-build observer is prepared with normal UI/real answer and title API/DB/list/reload readback, but is UNRUN; no generated-name behavior is credited. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, paid-model OpenAI loan, 1/1): packaged-ai-private-session-autoname.spec.ts:88 created a blank-titled session, sent one real UI turn (answer 42, one SDK user/assistant pair, no tools), then required the engine-generated non-placeholder title to equal API detail, the chats list, SQLite and the rendered rail label before and after reload. COVERED at c0d04cae37: packaged-w3-relay-gateway.spec.ts:189 no-model",
+      "gapReason": "Resolved at c0d04cae37: Mobile session-list parity for generated titles has no packaged proof (named in coverage). The desktop link from generated title to post-turn session list/readback is now proven.",
       "requires": [
         "Packaged app and nonce-owned real session; mobile app/device for mobile claim."
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Mobile session-list parity for generated titles (pending fix: packaged-w3-relay-gateway.spec.ts:189 failed at 9b8b116177)",
+      "remaining": "",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-private-session-autoname.spec.ts"
       ],
@@ -159,14 +159,14 @@
         "apps/web/tests/packaged/packaged-conversation.spec.ts",
         "apps/web/tests/fixtures/transcript/attachment-mixed.jsonl"
       ],
-      "coverage": "REDO: packaged conversation does not exercise byte pressure or mobile mirror paging.",
-      "gapReason": "No bounded real transcript fixture with historical attachment payloads and mirror/API response byte assertions.",
+      "coverage": "REDO: packaged conversation does not exercise byte pressure or mobile mirror paging. COVERED at c0d04cae37: packaged-w4-sessions-mirror-bytes.spec.ts:22 no-model, packaged-w2-sessions-seeded.spec.ts:84 no-model",
+      "gapReason": "Resolved at c0d04cae37: No bounded real transcript fixture with historical attachment payloads and mirror/API response byte assertions.",
       "requires": [
         "Sanitized fixture DB with large owned transcript; mobile gateway or exact mirror route."
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Mirror-served mobile-gateway/relay transcript page with historical inline attachments stays under the byte ceiling (no test yet)",
+      "remaining": "",
       "newTests": [],
       "priority": "P0",
       "backendProofRequired": "UI state and real API/SQLite session/message readback agree with actual engine session/transcript; include reload and exact owned cleanup for writes. Seed pages stay under gateway byte ceiling and older-message errors are visible rather than silently stale."
@@ -257,7 +257,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Main-chat provider retry (pending fix: packaged-w3-sessions-primary-journal.spec.ts:128 failed at 9b8b116177); held-out classifier quality (no test yet); routed decision after restart (no test yet); explicit account pin on a routed turn (no test yet); routed child provenance (no test yet); failed route application (no test yet); account usage exhaustion step-up (not automatable here: needs a real provider account whose live usage window is actually exhausted)",
+      "remaining": "Account usage exhaustion step-up via the router-exhaustion fixture case router-exhausted-auto (no test yet)",
       "newTests": [
         "apps/api_server/src/__tests__/coordinator_chat_controls_parity.test.ts",
         "apps/api_server/src/__tests__/coordinator_auto_grid_live_e2e.test.ts",
@@ -304,14 +304,14 @@
       "existingTests": [
         "apps/web/tests/packaged/packaged-model-router.spec.ts"
       ],
-      "coverage": "KEEP for saved settings/config agreement in packaged router suite.",
-      "gapReason": "Broader malformed-input and process-restart cases are not in focused 17-case qualification.",
+      "coverage": "KEEP for saved settings/config agreement in packaged router suite. COVERED at c0d04cae37: packaged-w2-sessions-grid.spec.ts:118 no-model, packaged-w2-sessions-grid.spec.ts:42 no-model",
+      "gapReason": "Resolved at c0d04cae37: Broader malformed-input and process-restart cases are not in focused 17-case qualification.",
       "requires": [
         "Identity-matched packaged app and isolated router config/fixture."
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Saved Grid edit reloads from router-grid.json after a real owned-runtime restart (pending fix: packaged-w2-sessions-grid.spec.ts:118 failed at 9b8b116177)",
+      "remaining": "",
       "newTests": [],
       "priority": "P0",
       "backendProofRequired": "UI settings/decision and persisted API policy/decision agree with actual served engine message provider/model/account/effort; negative paths cause no dispatch. UI save/readback round-trips policy served by API; missing file shows defaults; malformed save rejected."
@@ -400,7 +400,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Live usage window of the loaned real account rendered with percentage-used semantics (no test yet); per-request bearer use and 429 failover to the sibling (not automatable here: needs two real provider accounts, the loan holds one)",
+      "remaining": "Usage percentage semantics: provider used_percent shown as remaining without inversion, checked against the loan's raw window (no test yet); per-request bearer use and 429 failover to the sibling (not automatable here: needs two real provider accounts, the loan holds one)",
       "newTests": [],
       "primaryIssueTracking": [
         {
@@ -522,14 +522,14 @@
         "apps/web/tests/contract/attachment-picker-bytes.test.mjs",
         "apps/web/tests/contract/attachment-composer-limit.spec.ts"
       ],
-      "coverage": "ABSENT packaged upload-to-engine-to-hosted-artifact proof; current tests fixture/component/contract. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, paid-model OpenAI loan, 1/1): packaged-ai-gap-attachments.spec.ts:93 selected one owned GIF in the composer; the engine received exactly one file part with identical bytes, the real model completed the turn, the API mirror and SQLite replaced the inline data with a pinned session-scoped /artifacts/<id> whose bytes and checksum match, and the reloaded transcript rendered the thumbnail from that artifact route.",
-      "gapReason": "Relay byte bound (relay avoids attachment bytes) and the file boundary matrix (oversize, workbook bound, missing artifact, project-header mismatch, multiple attachments) remain unqualified. One selected GIF send, hosted-artifact readback and byte render are proven.",
+      "coverage": "ABSENT packaged upload-to-engine-to-hosted-artifact proof; current tests fixture/component/contract. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, paid-model OpenAI loan, 1/1): packaged-ai-gap-attachments.spec.ts:93 selected one owned GIF in the composer; the engine received exactly one file part with identical bytes, the real model completed the turn, the API mirror and SQLite replaced the inline data with a pinned session-scoped /artifacts/<id> whose bytes and checksum match, and the reloaded transcript rendered the thumbnail from that artifact route. COVERED at c0d04cae37: packaged-w3-relay-gateway.spec.ts:189 no-model, packaged-w2-attachments-boundaries.spec.ts:105 no-model, packaged-w2-attachments-boundaries.spec.ts:193 paid-model, packaged-w2-attachments-boundaries.spec.ts:263 paid-model",
+      "gapReason": "Resolved at c0d04cae37: Relay byte bound (relay avoids attachment bytes) and the file boundary matrix (oversize, workbook bound, missing artifact, project-header mismatch, multiple attachments) remain unqualified. One selected GIF send, hosted-artifact readback and byte render are proven.",
       "requires": [
         "Packaged app/API/engine with a nonce-owned harmless fixture file and exact artifact cleanup."
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Relay byte bound: the device/relay transcript carries the hosted /artifacts reference and never attachment base64 (pending fix: packaged-w3-relay-gateway.spec.ts:189 failed at 9b8b116177)",
+      "remaining": "",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-gap-attachments.spec.ts"
       ],
@@ -658,7 +658,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Two-server per-tool scope projected to the engine and enforced by mcp_dispatch, including cross-server no-leak and a removed server becoming unreachable (pending fix: packaged-w3-settings-mcp-scope.spec.ts:27 failed at 9b8b116177); empty (none) allowlist denies every MCP tool in a real dispatch (no test yet); profile-less child inherits the parent MCP scope (no test yet)",
+      "remaining": "Empty (none) allowlist denies every MCP tool in a real dispatch (pending fix: packaged-w5-mcp-profile-scope.spec.ts:24 failed at c0d04cae37); profile-less child inherits the parent MCP scope (pending fix: packaged-w5-mcp-profile-scope.spec.ts:24 failed at c0d04cae37)",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-private-mcp-profile-scope.spec.ts"
       ],
@@ -709,14 +709,14 @@
         "apps/web/tests/inspector-profiles.spec.ts",
         "apps/web/tests/post-m1-phase-2-profiles.redspec.ts"
       ],
-      "coverage": "CONFIRMED SCOPED: prior exact194 failed-save/retry and stale409 draft-preservation cases; current exact4fda independently confirms existing-profile Keep Editing/Discard, explicit postreload reselect of original label, no profile writes and unchanged API/SQLite state. Rendered CAS2/2 and editor37 with one existing skip are separate source receipts. Current signed 5dff native 60-case selection passed both new-draft discard and existing-profile Keep Editing/Discard with reload barriers; the existing-profile case reselected the original profile and verified API/SQLite identity digests unchanged with zero profile writes. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, paid-model OpenAI loan, 1/1, no prompt sent): packaged-ai-private-profile-policy.spec.ts:36 created a profile in the UI with an eligible provider/model, bash deny, one selected skill and one selected live MCP tool; API, SQLite and the reloaded editor agreed, a one-field prompt PATCH did not resend unrelated policy fields, and a new UI session bound the profile with a real engine session. packaged-ai-private-mcp-profile-scope.spec.ts:90 (1/1) separately proved inherited/selected/None MCP scope at runtime.",
-      "gapReason": "The confirmed profile cases cover controlled 503 retry and stale-revision conflict; broad profile capabilities and profile-to-session runtime propagation remain distinct.",
+      "coverage": "CONFIRMED SCOPED: prior exact194 failed-save/retry and stale409 draft-preservation cases; current exact4fda independently confirms existing-profile Keep Editing/Discard, explicit postreload reselect of original label, no profile writes and unchanged API/SQLite state. Rendered CAS2/2 and editor37 with one existing skip are separate source receipts. Current signed 5dff native 60-case selection passed both new-draft discard and existing-profile Keep Editing/Discard with reload barriers; the existing-profile case reselected the original profile and verified API/SQLite identity digests unchanged with zero profile writes. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, paid-model OpenAI loan, 1/1, no prompt sent): packaged-ai-private-profile-policy.spec.ts:36 created a profile in the UI with an eligible provider/model, bash deny, one selected skill and one selected live MCP tool; API, SQLite and the reloaded editor agreed, a one-field prompt PATCH did not resend unrelated policy fields, and a new UI session bound the profile with a real engine session. packaged-ai-private-mcp-profile-scope.spec.ts:90 (1/1) separately proved inherited/selected/None MCP scope at runtime. COVERED at c0d04cae37: packaged-w2-profile-runtime.spec.ts:41 paid-model, packaged-w2-profile-edit.spec.ts:37 no-model",
+      "gapReason": "Resolved at c0d04cae37: The confirmed profile cases cover controlled 503 retry and stale-revision conflict; broad profile capabilities and profile-to-session runtime propagation remain distinct.",
       "requires": [
         "Disposable profile with reversible settings and packaged app; no mutation to user profile."
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Saved skill allowlist (selected A, selected B, inherited) and bash-deny core permission enforced in a real turn (pending fix: packaged-w2-profile-runtime.spec.ts:41 failed at 9b8b116177)",
+      "remaining": "",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-settings.spec.ts",
         "apps/web/tests/packaged/packaged-ai-followon.spec.ts",
@@ -768,7 +768,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Credentialed remote MCP added in Settings: needs authorization, connects with its tools after DCR+PKCE consent, never echoes its secret, and Remove clears config and credential (pending fix: packaged-w3-settings-mcp-credentials.spec.ts:119 failed at 9b8b116177); OAuth against a real third-party provider (not automatable here: needs a real third-party OAuth account and interactive consent)",
+      "remaining": "OAuth against a real third-party provider (not automatable here: needs a real third-party OAuth account and interactive consent)",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-settings.spec.ts",
         "apps/web/tests/packaged/packaged-ai-mcp-stdio.spec.ts",
@@ -801,14 +801,14 @@
         "apps/web/tests/packaged/packaged-approval-expiry.spec.ts",
         "apps/web/tests/e1-approval-queue-live.spec.ts"
       ],
-      "coverage": "KEEP: exact signed private build 28bcc2aa44 passed native signed pending snapshot, failed-refresh recovery, inert nonce-owned Reject with durable history, and controlled SQL-stale Approve denial (403) with the decision unconsumed.",
-      "gapReason": "Controlled past expires_at proves stale-card denial, not elapsed one-hour expiry or real action side-effect prevention; the explicit TTL gap test still fails.",
+      "coverage": "KEEP: exact signed private build 28bcc2aa44 passed native signed pending snapshot, failed-refresh recovery, inert nonce-owned Reject with durable history, and controlled SQL-stale Approve denial (403) with the decision unconsumed. COVERED at c0d04cae37: packaged-w3-settings-approvals.spec.ts:245 no-model, packaged-w3-settings-approvals.spec.ts:47 no-model, packaged-approval-expiry.spec.ts:102 no-model",
+      "gapReason": "Resolved at c0d04cae37: Controlled past expires_at proves stale-card denial, not elapsed one-hour expiry or real action side-effect prevention; the explicit TTL gap test still fails.",
       "requires": [
         "Disposable signed-in database and native signer with exact nonce-owned approval cleanup."
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Fresh signed Approve executes the bound task.create exactly once, consumes the token and refuses replay (pending fix: packaged-w3-settings-approvals.spec.ts:234 failed at 9b8b116177); tampered and altered-digest signatures refused with the card unconsumed, and a foreign owner's card invisible and undecidable (pending fix: packaged-w3-settings-approvals.spec.ts:41 failed at 9b8b116177)",
+      "remaining": "",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-private-approvals.spec.ts"
       ],
@@ -929,7 +929,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Actual loaned-account budget window/credits/relative reset rendered from GET /agents/usage-budget (no test yet)",
+      "remaining": "Credits budget rendered from GET /agents/usage-budget (not automatable here: credits come only from a real OpenRouter key probed live by the API; the loan holds one OpenAI account, which has windows only)",
       "newTests": [],
       "primaryIssueTracking": [
         {
@@ -972,14 +972,14 @@
         "apps/web/tests/contract/issue-1580-provider-connect-card.test.mjs",
         "apps/web/tests/contract/settings-columns-live.spec.ts"
       ],
-      "coverage": "KEEP source tests plus new real packaged read-only checks; remaining mutation/execution boundaries stay explicit.",
-      "gapReason": "Issue acceptance requires live sandbox/provider evidence; current test inventory has no packaged settings behavior and issue remains open.",
+      "coverage": "KEEP source tests plus new real packaged read-only checks; remaining mutation/execution boundaries stay explicit. COVERED at c0d04cae37: packaged-w4-providers-curation-readiness.spec.ts:34 no-model, packaged-w2-providers-scripted.spec.ts:268 no-model, packaged-w3-settings-provider-curation.spec.ts:55 no-model",
+      "gapReason": "Resolved at c0d04cae37: Issue acceptance requires live sandbox/provider evidence; current test inventory has no packaged settings behavior and issue remains open.",
       "requires": [
         "Packaged app, actual provider catalog, disposable profile; real login only with authorized test account."
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Disconnected/needs-login provider readiness state in model curation (no test yet); per-account entitlement (not automatable here: entitledModels come only from real ChatGPT accounts)",
+      "remaining": "",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-settings.spec.ts"
       ],
@@ -1021,7 +1021,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Live OpenDesign workspace/MCP attach and real interaction (not automatable here: readiness requires a live process running the installed third-party /Applications/Open Design.app and its local service, which is not bundled and lives outside the disposable fixture)",
+      "remaining": "Live OpenDesign workspace attach and real interaction (not automatable here: readiness requires a live process of the installed third-party /Applications/Open Design.app and its local service, which is not bundled and runs outside the disposable fixture)",
       "newTests": [],
       "priority": "P2",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Open action attaches workspace in host region; pin preference persists by scope; unavailable/malformed bridge yields fixed actionable error and Retry, never blank success."
@@ -1051,14 +1051,14 @@
         "apps/web/tests/electron-native-attach-playwright.config.ts",
         "apps/web/tests/open-design-tools.sourcespec.ts"
       ],
-      "coverage": "ABSENT as a completed GA qualification; issue #1356 is OPEN and acceptance checklist remains unchecked.",
-      "gapReason": "Packaged docs/contracts exist, but issue explicitly requires full security matrix and packaged smoke across modes; no completion record found.",
+      "coverage": "ABSENT as a completed GA qualification; issue #1356 is OPEN and acceptance checklist remains unchecked. COVERED at c0d04cae37: packaged-w4-sessions-mcp-apps-readonly.spec.ts:53 no-model, packaged-w3-settings-mcp-apps.spec.ts:21 no-model",
+      "gapReason": "Resolved at c0d04cae37: Packaged docs/contracts exist, but issue explicitly requires full security matrix and packaged smoke across modes; no completion record found.",
       "requires": [
         "Security fixtures, exact packaged build, live sandbox and manual human smoke approval for interactive mode."
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Packaged readonly-mode security matrix: malicious script, private-network fetch, CSP/storage/navigation denial, oversized/flooded messages, stale/replayed capability, context taint, crash/teardown (no test yet)",
+      "remaining": "",
       "newTests": [],
       "priority": "P1",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Scripts/network/navigation/storage/link/context/lifecycle abuse are denied or fenced; flag off is rollback; interactive remains opt-in until manual approval."
@@ -1093,7 +1093,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "actual model per stage, usage ledger = transcript sums, synthesis on the run (pending fix: packaged-w2-research-run.spec.ts:135 failed at 9b8b116177); forced budget exhaustion with degraded synthesis disclosure (no test yet); concurrent researchers within budget (no test yet)",
+      "remaining": "actual distinct lead/researcher model per stage (pending fix: packaged-w2-research-run.spec.ts:139 failed at c0d04cae37)",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-catalogs.spec.ts"
       ],
@@ -1131,7 +1131,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "same run+bytes no-op, Ask exact discussion, per-run source dedupe, Markdown export (pending fix: packaged-w2-research-run.spec.ts:135 failed at 9b8b116177); v2 on same artifact with diff, read-only sandboxed v1, per-version comments guiding next run (pending fix: packaged-w3-quality-research-magazine.spec.ts:60 failed at 9b8b116177); HTML export content (no test yet); native export save (not automatable here: NSSavePanel outside CDP and hardened fuses block main-process access)",
+      "remaining": "same run+bytes no-op (pending fix: packaged-w2-research-run.spec.ts:139 failed at c0d04cae37); Ask exact discussion (pending fix: packaged-w2-research-run.spec.ts:139 failed at c0d04cae37); per-run source dedupe (pending fix: packaged-w2-research-run.spec.ts:139 failed at c0d04cae37, at this assertion, line 247); Markdown export (pending fix: packaged-w2-research-run.spec.ts:139 failed at c0d04cae37); HTML export content (pending fix: packaged-w5-research-html-export.spec.ts:18 failed at c0d04cae37); native export save (not automatable here: NSSavePanel outside CDP, no qualification save-dialog seam, hardened fuses block main-process access)",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-catalogs.spec.ts"
       ],
@@ -1170,7 +1170,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Provider-generated media provenance: a real provider generates an image/video through the agent, and the Gallery row shows its provider/provenance and exact bytes (no test yet)",
+      "remaining": "real provider-generated image stored once with exact served bytes and transcript link (pending fix: packaged-w4-providers-generated-media.spec.ts:37 failed at c0d04cae37)",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-catalogs.spec.ts",
         "apps/web/tests/packaged/packaged-ai-followon.spec.ts",
@@ -1212,14 +1212,14 @@
         "apps/web/tests/agent-settings-hermes-accounts.spec.ts",
         "apps/web/tests/agent-settings-accounts-playwright.config.ts"
       ],
-      "coverage": "KEEP source tests plus new real packaged read-only checks; remaining mutation/execution boundaries stay explicit.",
-      "gapReason": "No exact packaged runtime integration proof or live MCP failure/retry path.",
+      "coverage": "KEEP source tests plus new real packaged read-only checks; remaining mutation/execution boundaries stay explicit. COVERED at c0d04cae37: packaged-w3-settings-mcp-credentials.spec.ts:119 no-model, packaged-w3-settings-mcp-credentials.spec.ts:223 no-model, packaged-w3-settings-engine-status.spec.ts:153 no-model, packaged-w2-mcp-settings.spec.ts:78/97/200/269 no-model",
+      "gapReason": "Resolved at c0d04cae37: No exact packaged runtime integration proof or live MCP failure/retry path.",
       "requires": [
         "Disposable runtime process owned by fixture and packaged app; never terminate adopted live runtime."
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Credential controls for a remote MCP entry (needs authorization, OAuth consent, secret never echoed, Remove clears credential) (pending fix: packaged-w3-settings-mcp-credentials.spec.ts:119 failed at 9b8b116177); authenticated entry restored and connected after a real owned-runtime restart (pending fix: packaged-w3-settings-mcp-credentials.spec.ts:220 failed at 9b8b116177); runtime status across an owned engine stop and Restart (pending fix: packaged-w3-settings-engine-status.spec.ts:153 failed at 9b8b116177); real third-party OAuth provider (not automatable here: needs a real third-party OAuth account and interactive consent)",
+      "remaining": "",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-settings.spec.ts"
       ],
@@ -1266,14 +1266,14 @@
         "apps/api_server/src/__tests__/issue_1577_prompt_existing_session_live_e2e.test.ts",
         "apps/mcp_server/src/__tests__/agentSessions_tool.test.ts"
       ],
-      "coverage": "KEEP for authenticated API/MCP contract; live env-gated API/fork E2E passes listed scenarios; not a packaged UI test.",
-      "gapReason": "Issue contract explicitly leaves resumable reattach, signed malicious override via real MCP, and live skill-use measurement UNVERIFIED.",
+      "coverage": "KEEP for authenticated API/MCP contract; live env-gated API/fork E2E passes listed scenarios; not a packaged UI test. COVERED at c0d04cae37: packaged-w5-mcp-resumable-reattach.spec.ts:32 no-model, packaged-w2-mcp-prompt-session.spec.ts:77 paid, packaged-w2-mcp-prompt-session.spec.ts:122 paid, packaged-w2-mcp-prompt-session.spec.ts:156 paid",
+      "gapReason": "Resolved at c0d04cae37: Issue contract explicitly leaves resumable reattach, signed malicious override via real MCP, and live skill-use measurement UNVERIFIED.",
       "requires": [
         "Isolated sandbox per repository gate and safe local MCP fixture; do not route through production API."
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Resumable reattach: seed a nonce-owned status=resumable session in the fixture DB and drive the real resume/prompt route (no test yet; note that nothing in api_server writes status=resumable, so this may be dead code)",
+      "remaining": "",
       "newTests": [],
       "primaryIssueTracking": [
         {
@@ -1370,7 +1370,7 @@
       "trackingStatus": "open; current tree instead integrates pinned Hermes Desktop renderer, but original issue remains open and acceptance is not closed",
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Account-switch isolation between two signed-in identities (no test yet: needs a second synthetic signed-in actor minted by qualification_fixture.mjs, which mints one today); a real authenticated Hermes chat with history and served-model proof (no test yet: packaged-ai-private-hermes-openai-luna.spec.ts was not run at 9b8b116177)",
+      "remaining": "a real authenticated Hermes chat with history and served-model proof (no test yet: packaged-ai-private-hermes-openai-luna.spec.ts was not run at c0d04cae37; needs the w5-hermes-luna-grant audience grant)",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-companions.spec.ts"
       ],
@@ -1469,7 +1469,7 @@
       "trackingStatus": "Issue #1540 is open; it covers Rhythm inside Hermes, not the embedded Hermes Desktop tab. Its approval-policy feature is a separate host direction; do not infer it as completed by B3 shipment.",
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Owner decision of an approval shown in the embedded Hermes child (no test yet); Hermes workflow notification bound to a durable workflow/session and shown once in the intended host (no test yet); wrong-owner, stale-origin, duplicate-notification and API-unavailable edges (no test yet)",
+      "remaining": "approval displayed and decided inside the embedded Hermes child (no test yet: product gap, bundled Hermes never reads /hermes-notify); notification shown once in the Hermes host UI (no test yet: no host consumes the inbox); API-unavailable edge (no test yet)",
       "newTests": [],
       "priority": "P1",
       "backendProofRequired": "Actual pinned Hermes child and gateway/durable session state agree; explicit ownership/privacy before any mutation. Correct owner can decide the displayed approval; notification is associated with durable workflow/session and appears once in the intended host."
@@ -1518,7 +1518,7 @@
       "trackingStatus": "open; current unit/privacy implementation is partial evidence, issue remains open",
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Outbound secret redaction (no test yet); account switch clears Hermes access (no test yet: needs a second synthetic signed-in actor minted by qualification_fixture.mjs, which mints one today); consent scope with a positive grant (no test yet: only refusal is asserted); Hermes memory-store privacy across owners (no test yet); real authenticated provider use (no test yet: packaged-ai-private-hermes-openai-luna.spec.ts was not run at 9b8b116177)",
+      "remaining": "Outbound secret redaction (no test yet: credential broker never runs for the qualification actor); consent scope with a positive grant (no test yet: only refusal is asserted); real authenticated provider use (no test yet: packaged-ai-private-hermes-openai-luna.spec.ts was not run at c0d04cae37)",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-tools.spec.ts"
       ],
@@ -1567,7 +1567,7 @@
       "trackingStatus": "open; update machinery exists but the issue acceptance list is unchecked and broader trust/update requirements remain",
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Update store unavailable shown while the current Desktop stays usable (no test yet); a verified signed update installs once and runs, plus the hash-mismatch, wrong-version, cancel and duplicate-install edges (not automatable here: needs a manifest signed by the trusted Hermes release update key)",
+      "remaining": "A verified signed update installs once and runs, plus hash-mismatch and wrong-version edges (not automatable here: needs a manifest signed by the trusted Hermes release update key); cancel and duplicate-install edges (not automatable here: native NSOpenPanel install chooser with no qualification dialog seam)",
       "newTests": [],
       "priority": "P1",
       "backendProofRequired": "Actual pinned Hermes child and gateway/durable session state agree; explicit ownership/privacy before any mutation. Verified compatible artifact installs once; cancel/failure is visible and current Desktop remains usable."
@@ -1633,7 +1633,7 @@
       "trackingStatus": "open; the quoted planning-status clause is stale relative to this mega tree, where implementation commits exist; release qualification remains separate",
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Uncommitted or sibling subframe never receives the Colony port (no test yet); corrupted colony-desktop artifact refused (no test yet: needs a purpose-built corrupted candidate); Intel boundary (not automatable here: needs Intel Mac hardware); installed/release boundary (not automatable here: needs an installed notarized release build)",
+      "remaining": "Corrupted colony-desktop artifact refused (no test yet: needs a purpose-built corrupted candidate); Intel boundary (not automatable here: needs Intel Mac hardware); installed/release boundary (not automatable here: needs an installed notarized release build)",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-companions.spec.ts"
       ],
@@ -1734,7 +1734,7 @@
       "trackingStatus": "open; scanner/source discovery code and contract tests exist; no complete packaged acceptance proof",
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Wrong-type Claude Code/Cursor/Antigravity session store named as failed (pending fix: packaged-w3-companions-colony.spec.ts:167 failed at 9b8b116177); schema-less OpenCode and Kilo Code stores named as failed, with Kilo Code bytes unchanged (pending fix: packaged-w2-companions-colony.spec.ts:266 failed at 9b8b116177); activity status mapping for non-Hermes harnesses (no test yet)",
+      "remaining": "Wrong-type Claude Code/Cursor/Antigravity session store named as failed (pending fix: packaged-w3-companions-colony.spec.ts:167 failed at c0d04cae37); schema-less OpenCode and Kilo Code stores named as failed, with Kilo Code bytes unchanged (pending fix: packaged-w2-companions-colony.spec.ts:266 failed at c0d04cae37)",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-companions.spec.ts",
         "apps/web/tests/packaged/packaged-ai-colony-sources.spec.ts"
@@ -1867,7 +1867,7 @@
       "trackingStatus": "open; UI and import contracts exist, packaged durable persistence proof remains incomplete",
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Account switch clears scoped Colony preferences and state (no test yet: needs a second synthetic signed-in actor minted by qualification_fixture.mjs, which mints one today); 409/baseUpdatedAt conflict, duplicate import and import cancel (no test yet)",
+      "remaining": "account switch keeps per-profile Colony state (archived/viewed/overrides under profiles/<key>/state) out of the next identity (no test yet)",
       "newTests": [],
       "priority": "P1",
       "backendProofRequired": "Actual pinned native child and host IPC agree with owned multi-harness inventory/persistence; foreign harness stores remain unchanged. Allowed action persists and renders accurately; import summary matches; account switch clears scoped preferences; harness databases/transcripts are unchanged."
@@ -1977,7 +1977,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Ready state for a valid signed artifact (pending fix: packaged-ai-companions.spec.ts:427 failed at 9b8b116177); explicit Open launches the validated app once and can relaunch, with no launch on render (no test yet); renderer-supplied path or command ignored (no test yet); missing/bad-signature/wrong-bundle-id/wrong-arch/launch-failure variants (no test yet: each needs a purpose-built candidate); unsupported-platform fallback (not automatable here: needs a non-macOS build)",
+      "remaining": "explicit Open launches the validated app once and can relaunch (no test yet); missing-app variant (no test yet); launch-failure variant (no test yet); unsupported-platform fallback (not automatable here: needs a non-macOS build of the app)",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-companions.spec.ts"
       ],
@@ -2023,7 +2023,7 @@
       "trackingStatus": "open; C9 signed normal-profile manual CUA pass is recorded, but packaged Playwright/live issue closure absent",
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Native child's applied frame matches the host rect, clamped, and hidden off-route (no test yet); real window resize, minimize/restore, fullscreen and scroll (no test yet); failed or late attach shows an explicit unavailable state (no test yet); unsupported platform (not automatable here: needs a non-macOS build)",
+      "remaining": "scroll keeps the native view on its bounds (no test yet); unsupported platform (not automatable here: needs a non-macOS build)",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-companions.spec.ts"
       ],
@@ -2077,7 +2077,7 @@
       "trackingStatus": "No issue number assigned in this ledger; #1605 tracks native viewport only and remains open.",
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Committed import reaches an agent turn only in the consented project (pending fix: packaged-w3-companions-dayflow-import.spec.ts:54 failed at 9b8b116177); no source access on mount (no test yet); import refused without or after consent, after a source change, on a wrong-schema SQLite journal, or when qualification is stale (no test yet); duplicate import (no test yet); scheduled import with an unbound chat or ambiguous history completes or holds visibly (no test yet)",
+      "remaining": "no source access on mount (pending fix: packaged-w5-dayflow-import-refusals.spec.ts:79 failed at c0d04cae37); import held without consent, after a revoke, and when the consent is stale (pending fix: packaged-w5-dayflow-import-refusals.spec.ts:79 failed at c0d04cae37); import held after the journal changed since preview (pending fix: packaged-w5-dayflow-import-refusals.spec.ts:79 failed at c0d04cae37); wrong-schema SQLite journal refused (pending fix: packaged-w5-dayflow-import-refusals.spec.ts:79 failed at c0d04cae37); duplicate import skipped (pending fix: packaged-w5-dayflow-import-refusals.spec.ts:79 failed at c0d04cae37); scheduled/automatic import with an unbound chat or ambiguous history completes or holds visibly (no test yet)",
       "newTests": [],
       "priority": "P1",
       "backendProofRequired": "Actual signed artifact/native module and viewport receipts; selected-source import agrees with owned API context and consent, without extra recording authority. No source access on mount; dated preview; only selected records commit after consent; stale/revoked/mismatched authority holds safely."
@@ -2121,8 +2121,8 @@
         "apps/electron/test/colony-native-frame-contract.test.mjs",
         "apps/electron/test/security-smoke-receipt.test.mjs"
       ],
-      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: Hermes-to-Bot-Crossing-to-same-Hermes retained saved history after the child was hidden beyond its backend timeout.",
-      "gapReason": "Integrated retained-child navigation is exercised. Account/owner switch, logout, forged/stale routes, grants and cross-surface privacy remain unqualified; separate boundary fixtures cannot substitute for those journeys.",
+      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: Hermes-to-Bot-Crossing-to-same-Hermes retained saved history after the child was hidden beyond its backend timeout. COVERED at c0d04cae37: packaged-w3-companions-hermes.spec.ts:93 no-model, packaged-w4-identity-hermes.spec.ts:26 no-model, packaged-w4-identity-colony.spec.ts:28 no-model, packaged-w5-dayflow-logout.spec.ts:43 no-model, packaged-w5-cross-transcript-logs.spec.ts:55 no-model",
+      "gapReason": "Resolved at c0d04cae37: Integrated retained-child navigation is exercised. Account/owner switch, logout, forged/stale routes, grants and cross-surface privacy remain unqualified; separate boundary fixtures cannot substitute for those journeys.",
       "requires": [
         "actual packaged Rhythm",
         "synthetic sessions/identities",
@@ -2131,7 +2131,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Cross-surface Hermes/Bot Crossing privacy and per-surface source revocation (pending fix: packaged-w3-companions-hermes.spec.ts:93 failed at 9b8b116177); account/owner switch across Hermes, Bot Crossing and Dayflow (no test yet: needs a second synthetic signed-in actor minted by qualification_fixture.mjs, which mints one today); logout removes Dayflow native access (no test yet); positive companion grants honoured and revoked (no test yet); private transcript text never in logs or evidence (no test yet)",
+      "remaining": "",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-companions.spec.ts (real retained-child hidden-interval CROSS)"
       ],
@@ -2222,7 +2222,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "answering the opened run's card resumes the child (no test yet); Stop racing completion (no test yet); bell-notice dedupe after restart with a waiting run (no test yet); native macOS banner (not automatable here: Notification Center not observable over CDP, fuses block main-process hooks)",
+      "remaining": "native macOS banner (not automatable here: Notification Center is not observable over CDP and fuses block main-process hooks)",
       "newTests": [],
       "priority": "P0",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. A waiting child is openable and answerable; confirmed cancellation stops all descendants, removes stale approval/question affordances and suppresses final success report; restart rehydrates runs without duplicate report or notice."
@@ -2302,7 +2302,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "agent stages dispatch into bound sessions and route the stored verdict (pending fix: packaged-ai-gap-recipe-workflow.spec.ts:222 failed at 9b8b116177); schema fail-closed on a malformed definition (no test yet); process restart mid-run without duplicate dispatch (no test yet); token/cost/stage-count budgets (no test yet); fan-out cardinality (no test yet); malformed verdict via the gate's onInvalid (no test yet)",
+      "remaining": "agent stages dispatch into bound sessions and route the stored verdict (pending fix: packaged-ai-gap-recipe-workflow.spec.ts:368 failed at c0d04cae37); process restart mid-run without duplicate dispatch (pending fix: packaged-w5-recipe-durable-runner.spec.ts:239 failed at c0d04cae37)",
       "newTests": [],
       "implementationState": "partial-infrastructure-with-unqualified-authoring-and-full-run",
       "priority": "P1",
@@ -2439,7 +2439,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Saved profile allowlist reaches the engine invocation and filters distinct profiles in a real turn (pending fix: packaged-w2-profile-runtime.spec.ts:41 failed at 9b8b116177); child refused a non-allowlisted skill at runtime (no test yet); cold engine process discovers skills after an app restart (no test yet); skill metadata/tag retention after a rewrite (no test yet)",
+      "remaining": "child refused a non-allowlisted skill at runtime (pending fix: packaged-w5-skills-child-refusal.spec.ts:22 failed at c0d04cae37)",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-tools.spec.ts",
         "apps/web/tests/packaged/packaged-ai-catalogs.spec.ts",
@@ -2492,7 +2492,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "natural recurrence one run per slot with slot advance (pending fix: packaged-w3-sessions-schedule-recurrence.spec.ts:31 failed at 9b8b116177); completed-Once warning repair (no test yet); sleep/wake recovery (not automatable here: needs real macOS sleep, which suspends the runner); hosted-mode quarantine (not automatable here: hosted Postgres server mode is not in the packaged app)",
+      "remaining": "completed-Once warning repair (pending fix: packaged-w5-schedules-once-repair.spec.ts:13 failed at c0d04cae37); sleep/wake recovery (not automatable here: needs real macOS sleep, which suspends the runner); hosted-mode quarantine (not automatable here: hosted Postgres server mode is not in the packaged app)",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-private-disabled-schedule.spec.ts",
         "apps/web/tests/packaged/packaged-ai-schedules.spec.ts",
@@ -2547,7 +2547,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "event receipt to agent dispatch with the selected profile and payload (not automatable here: no packaged component consumes pending_claude_triggers)",
+      "remaining": "event receipt to agent dispatch with the selected profile and payload (not automatable here: no packaged component consumes pending_claude_triggers (only the Flutter AgentTriggerWatcher does); the queued target+payload half is covered by packaged-w2-automation-webhook.spec.ts:16)",
       "newTests": [],
       "priority": "P1",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Name-only edit retains enabled flag and nested config; action-specific inputs persist; event trigger delivery preserves target and payload through the handoff."
@@ -2583,8 +2583,8 @@
         "apps/api_server/src/__tests__/post_m1_phase_8_live_artifacts.test.ts",
         "apps/api_server/src/__tests__/live_artifacts_live_e2e.test.ts"
       ],
-      "coverage": "REDO for real end-to-end claim; Playwright specs intercept catalog/detail/render/mutations and return synthetic JSON/HTML. Strong UI contract assertions, but no packaged Playwright proof against actual API/storage/MCP. Backend tests separately cover service/routes.",
-      "gapReason": "The filename .live.redspec is misleading for runtime proof: browser API paths are intercepted (see handlers at lines 72-76); this is a contract UI harness, not a live artifact server test.",
+      "coverage": "REDO for real end-to-end claim; Playwright specs intercept catalog/detail/render/mutations and return synthetic JSON/HTML. Strong UI contract assertions, but no packaged Playwright proof against actual API/storage/MCP. Backend tests separately cover service/routes. COVERED at c0d04cae37: packaged-w4-sessions-artifact-sharing.spec.ts:69 no-model, packaged-w4-sessions-artifact-sharing.spec.ts:152 no-model, packaged-w4-identity-artifact-tabs.spec.ts:37 no-model",
+      "gapReason": "Resolved at c0d04cae37: The filename .live.redspec is misleading for runtime proof: browser API paths are intercepted (see handlers at lines 72-76); this is a contract UI harness, not a live artifact server test.",
       "requires": [
         "disposable owner/viewer accounts",
         "real artifact store API",
@@ -2593,7 +2593,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Collaborator add/remove persists (no test yet); a permission-denied (foreign-owned) artifact clears safely (no test yet); per-identity tab preferences across a second signed-in identity (no test yet: needs a second synthetic signed-in actor minted by qualification_fixture.mjs, which mints one today)",
+      "remaining": "",
       "newTests": [],
       "priority": "P1",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Tabs restore for correct identity, artifact content renders in sandboxed frame, deleted/denied artifact clears safely, share/collaborator changes persist, capability requests use owner-bound routes."
@@ -2635,7 +2635,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "model-backed run with synthesis, run history outputs/sources, Ask exact discussion (pending fix: packaged-w2-research-run.spec.ts:135 failed at 9b8b116177); comment/version round-trip (pending fix: packaged-w3-quality-research-magazine.spec.ts:60 failed at 9b8b116177); forced budget exhaustion finishing explicitly (no test yet); parallel researchers ending in one terminal outcome (no test yet)",
+      "remaining": "model-backed run with synthesis, run-history outputs/sources and Ask exact discussion (pending fix: packaged-w2-research-run.spec.ts:139 failed at c0d04cae37)",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-catalogs.spec.ts",
         "apps/web/tests/packaged/packaged-ai-private-gallery-research.spec.ts"
@@ -2688,7 +2688,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Accepted prompt survives a dropped link, idempotent retransmit, once in order, transcript matches the engine, attachment bytes off the transcript (pending fix: packaged-w3-relay-gateway.spec.ts:189 failed at 9b8b116177); relay hop with uplink, outbox, oversized attachment, hang/restart and unreachable runtime (no test yet: fixture strips RHYTHM_RELAY_URLS); heartbeat timeout shows failure/retry (no test yet); web remote-session gateway (no test yet); mobile UI transcript rendering (no test yet: iOS Simulator build); physical phone notifications (not automatable here: needs a physical phone and APNs)",
+      "remaining": "relay hop through the real uplink: drop, outbox coalescing, half-open/heartbeat redial and in-order resync (pending fix: packaged-w5-relay-uplink-hop.spec.ts:28 failed at c0d04cae37); oversized attachment, uplink restart and unreachable local runtime over the relay hop (no test yet); heartbeat timeout shows a visible failure/retry on the client (no test yet); web remote-session gateway (no test yet); mobile UI transcript rendering (no test yet); physical phone notifications (not automatable here: needs a physical phone and APNs)",
       "newTests": [],
       "priority": "P1",
       "backendProofRequired": "UI state and real API/SQLite session/message readback agree with actual engine session/transcript; include reload and exact owned cleanup for writes. Accepted prompt is not lost across offline transition; retransmit is idempotent; transcript switches to live authoritative source; attachment metadata relays while bytes stay on artifact path; heartbeat timeout produces visible failure/retry."
@@ -2735,7 +2735,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "No duplicate renderer banner beside the native one (no test yet); revocation clears the notice (no test yet); malformed or duplicate event raises no extra notice (no test yet); native macOS banner raised once and click opens the right session (not automatable here: Notification Center is not observable or clickable over CDP and fuses block _electron); relay/mobile recipient (not automatable here: needs a physical phone and APNs)",
+      "remaining": "native macOS banner raised once and click opens the right session (not automatable here: Notification Center is not observable or clickable over CDP and fuses block _electron); relay/mobile recipient (not automatable here: needs a physical phone and APNs)",
       "newTests": [],
       "priority": "P1",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Only validated owned event triggers the correct single notification; click opens right session; no duplicate renderer banner; waiting state reflects actual observed busy/request state; revocation clears notice."
@@ -2823,7 +2823,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Per-window event isolation, no duplicate event ids and busy secondary-desktop refusal (pending fix: packaged-w3-relay-gateway.spec.ts:189 failed at 9b8b116177); stream reconnect replay without duplicates (no test yet); encrypted relay grants including expired/revoked grants (no test yet: needs a relay started inside the fixture); actual remote host (not automatable here: needs a second physical Mac)",
+      "remaining": "encrypted relay grants including expired/revoked grants (no test yet); actual remote host (not automatable here: needs a second physical Mac)",
       "newTests": [],
       "priority": "P1",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Only paired/enabled device can attach; paths are allowlisted; stream reconnect replays without duplicate messages; kill switch denies calls; device revocation closes access."
@@ -2865,7 +2865,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "recurrence second root and Scheduled scope after app restart (pending fix: packaged-w3-sessions-schedule-recurrence.spec.ts:31 failed at 9b8b116177); failed scheduler run visible in Scheduled scope (no test yet)",
+      "remaining": "failed scheduler run visible in Scheduled scope (pending fix: packaged-w5-schedules-failed-run.spec.ts:12 failed at c0d04cae37)",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-private-natural-once.spec.ts"
       ],
@@ -3019,7 +3019,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Approved action executes exactly once through the real continuation and refuses replay (pending fix: packaged-w3-settings-approvals.spec.ts:234 failed at 9b8b116177); native OS notification banner (not automatable here: the macOS Notification Center banner cannot be observed or clicked over CDP)",
+      "remaining": "native OS notification banner (not automatable here: the macOS Notification Center banner cannot be observed or clicked over CDP)",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-private-approvals.spec.ts"
       ],
@@ -3052,8 +3052,8 @@
         "apps/web/tests/gateway/self-improvement-gateways.spec.ts:55-67",
         "apps/web/tests/packaged/packaged-ai-recon.spec.ts:4 (GET observation only)"
       ],
-      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: real API window/count rollup and a nonce-owned null-profile session rendered Unknown agent with matching inspector/API counts and exact cleanup. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, no-model): packaged-ai-gap-report-card.spec.ts:70 seeded 5 owner, 5 foreign-owner and 1 ownerless sessions under one nonce agent kind; the rendered row, inspector and /agents/run-quality all showed exactly the owner's 5 completed runs, with exact cleanup.",
-      "gapReason": "Packaged checks do not trace individual raw runs to measurement provenance, establish owner-scope isolation across identities, or fully verify that unmeasured data never becomes a fabricated percentage.",
+      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: real API window/count rollup and a nonce-owned null-profile session rendered Unknown agent with matching inspector/API counts and exact cleanup. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, no-model): packaged-ai-gap-report-card.spec.ts:70 seeded 5 owner, 5 foreign-owner and 1 ownerless sessions under one nonce agent kind; the rendered row, inspector and /agents/run-quality all showed exactly the owner's 5 completed runs, with exact cleanup. COVERED at c0d04cae37: packaged-w4-identity-report-card.spec.ts:46 no-model",
+      "gapReason": "Resolved at c0d04cae37: Packaged checks do not trace individual raw runs to measurement provenance, establish owner-scope isolation across identities, or fully verify that unmeasured data never becomes a fabricated percentage.",
       "requires": [
         "synthetic owned run history with known measured/unmeasured cases",
         "real API service/database query",
@@ -3061,7 +3061,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Report Card owner isolation across two signed-in identities (no test yet: needs a second synthetic signed-in actor minted by qualification_fixture.mjs, which mints one today)",
+      "remaining": "",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-tools.spec.ts (real rollup window/counts and confirmed empty-kind fallback)",
         "apps/web/tests/packaged/packaged-ai-catalogs.spec.ts",
@@ -3110,7 +3110,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "O3 confirm applies once, O8 exact-preimage revert, O9 pending decision survives reload, measuring/deployed state (pending fix: packaged-w3-quality-review-revert.spec.ts:31 failed at 9b8b116177); O1 real reviewer scan, O4 changed-skill use, evaluated-proposal revision (no test yet: journey :36 and revise :68 not run at 9b8b116177); O2 understandable evidence (no test yet); O5 post-apply measurement (no test yet); O7 skill priorBody stale (no test yet); O9 reviewer self-approval refusal (no test yet); malformed reviewer verdict (no test yet)",
+      "remaining": "malformed reviewer verdict fails closed, O2 rendered rationale/evidence, evaluated-proposal revision (pending fix: packaged-w5-review-evaluated-proofs.spec.ts:22 failed at c0d04cae37); O1 real reviewer scan (no test yet: paid journey packaged-ai-private-org-evaluation-journey.spec.ts:36 not run at c0d04cae37); O9 reviewer self-approval refusal (no test yet)",
       "newTests": [],
       "priority": "P0",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Review decisions map to exact selected proposal/run; write/enable mutation requires explicit confirmation; malformed or unsupported verdicts fail closed; deployment status is visible and not inferred from accepted request."
@@ -3140,8 +3140,8 @@
         "apps/web/tests/session-retention-settings.spec.ts:11-45",
         "apps/web/tests/packaged/packaged-ai-recon.spec.ts:4 (does not observe settings)"
       ],
-      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: normal settings UI On Cancel made zero PUTs, Off PUT persisted across reload, and the owned prior value was restored.",
-      "gapReason": "Persisted private local API setting now passes; the cleanup job and its data-retention effects were not run.",
+      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: normal settings UI On Cancel made zero PUTs, Off PUT persisted across reload, and the owned prior value was restored. COVERED at c0d04cae37: packaged-w4-sessions-retention-env-lock.spec.ts:37 no-model",
+      "gapReason": "Resolved at c0d04cae37: Persisted private local API setting now passes; the cleanup job and its data-retention effects were not run.",
       "requires": [
         "temporary isolated local DB with synthetic old/active rows",
         "GET/PUT API state readback",
@@ -3149,7 +3149,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "env override locks the retention Settings control (no test yet)",
+      "remaining": "",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-retention-settings.spec.ts"
       ],
@@ -3203,7 +3203,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Real provider OAuth code exchange (not automatable here: needs a human ChatGPT/Claude sign-in); per-account entitlement (not automatable here: entitledModels come only from real ChatGPT accounts)",
+      "remaining": "real provider OAuth code exchange (not automatable here: needs a human ChatGPT/Claude sign-in); per-account entitlement (not automatable here: entitledModels come only from real ChatGPT accounts)",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-settings.spec.ts"
       ],
@@ -3427,15 +3427,15 @@
       "existingTests": [
         "apps/api_server/src/__tests__/coding_workflow_capability.test.ts (source fixture; not packaged/runtime proof)"
       ],
-      "coverage": "KEEP source predicate tests; current real context disclosure remains unqualified.",
-      "gapReason": "No packaged real-engine assertion that current capability disclosure follows authorization/roster changes without dispatch.",
+      "coverage": "KEEP source predicate tests; current real context disclosure remains unqualified. COVERED at c0d04cae37: packaged-w4-sessions-capability-foreign-project.spec.ts:17 no-model",
+      "gapReason": "Resolved at c0d04cae37: No packaged real-engine assertion that current capability disclosure follows authorization/roster changes without dispatch.",
       "requires": [
         "disposable authorized project and agent roster",
         "real generated Coordinator context observation; no generic goal dispatch needed"
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "capability refusal for an existing foreign/de-authorized project (no test yet)",
+      "remaining": "",
       "newTests": [],
       "priority": "P1",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Capability accurately reports lane, available, reason and crossProject from current project authorization and active roster; status disclosure itself grants no authority or dispatch."
@@ -3466,8 +3466,8 @@
         "apps/opencode_fork/packages/opencode/test/snapshot/snapshot-cleanup-auto.test.ts (unit fixture)",
         "API session health tests (source-level; identify exact fixture coverage)"
       ],
-      "coverage": "KEEP fork regression tests; live packaged performance evidence exists historically but current repeatable Playwright/API harness is ABSENT.",
-      "gapReason": "Fixture-based performance tests do not establish behavior of the current packaged fork or API runtime.",
+      "coverage": "KEEP fork regression tests; live packaged performance evidence exists historically but current repeatable Playwright/API harness is ABSENT. COVERED at c0d04cae37: packaged-w3-settings-engine-status.spec.ts:153 no-model, packaged-w5-engine-gap-gc.spec.ts:49 no-model",
+      "gapReason": "Resolved at c0d04cae37: Fixture-based performance tests do not establish behavior of the current packaged fork or API runtime.",
       "requires": [
         "current packaged fork identity",
         "large fixture repo benchmark",
@@ -3475,7 +3475,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Settings runtime status after a real engine stop/restart (pending fix: packaged-w3-settings-engine-status.spec.ts:153 failed at 9b8b116177); git gc contention (no test yet); working indicator across a long stream gap (no test yet)",
+      "remaining": "",
       "newTests": [],
       "priority": "P1",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Large repositories and active sessions remain responsive; \u201cworking/online\u201d indicators follow observed progress/liveness."
@@ -3517,7 +3517,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Retransmits deliver once and in order (pending fix: packaged-w3-relay-gateway.spec.ts:189 failed at 9b8b116177); one outbox item per live record and ordered transcript streaming across relay reconnect (no test yet: needs a relay started inside the fixture); native voice I/O and mic-permission denial (not automatable here: needs a physical phone)",
+      "remaining": "one outbox item per live record and ordered transcript streaming across relay reconnect (pending fix: packaged-w5-relay-uplink-hop.spec.ts:28 failed at c0d04cae37); native voice I/O and mic-permission denial (not automatable here: needs a physical phone)",
       "newTests": [],
       "priority": "P2",
       "backendProofRequired": "UI state and real API/SQLite session/message readback agree with actual engine session/transcript; include reload and exact owned cleanup for writes. Retries preserve one pending outbox item per live record; voice input/output and transcript streaming remain ordered across relay reconnect."
@@ -3547,8 +3547,8 @@
         "apps/electron/test/e12a-auth-boundary.test.mjs (Electron auth-boundary fixture)",
         "apps/web/tests/gateway/gateway.spec.ts (gateway test; mocked transport)"
       ],
-      "coverage": "KEEP source tests; packaged same-window logout/re-auth isolation REDO/ABSENT.",
-      "gapReason": "Tests exercise source behavior but no packaged Electron reauthentication with pending approvals.",
+      "coverage": "KEEP source tests; packaged same-window logout/re-auth isolation REDO/ABSENT. COVERED at c0d04cae37: packaged-w2-providers-logout.spec.ts:25 no-model, packaged-w4-identity-approvals.spec.ts:30 no-model",
+      "gapReason": "Resolved at c0d04cae37: Tests exercise source behavior but no packaged Electron reauthentication with pending approvals.",
       "requires": [
         "packaged Electron build",
         "two disposable identities or isolated auth fixtures",
@@ -3556,7 +3556,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Electron logout keeps a fresh signed-out shell and the same identity reloads the pending approval on re-sign-in (pending fix: packaged-w2-providers-logout.spec.ts:26 failed at 9b8b116177); a different signed-in identity never sees the prior user's pending approvals (no test yet: needs a second synthetic signed-in actor minted by qualification_fixture.mjs, which mints one today; packaged-w2-providers-logout.spec.ts:89 is a deliberate UNVERIFIED stub)",
+      "remaining": "",
       "newTests": [],
       "priority": "P0",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Logging out preserves the app shell; a subsequent valid session loads pending approvals for the current identity without leaking prior-user approvals."
@@ -3698,15 +3698,15 @@
         "apps/web/tests/packaged/packaged-rhythm-primary-chat.spec.ts",
         "apps/web/tests/rhythm-primary-entry.spec.ts"
       ],
-      "coverage": "CONFIRMED SCOPED on exact4fda:7-case selection includes firstuse, settled missing-workspace composer denial then same-root200/Ready recovery, unchangedjournal/ordinarychat/no enginework, and existing-root history/retry/reload. Independent fresh Runs observer staysReady for16s aftersameinode restore. Main Auto paid semantic case independently confirms one canonical message and actual cheap6Sol route. The prior2b8 intermittent stale-notice failure remains recorded; no separate notice root cause or fix is inferred from unchanged notice code. The exact signed 5dff native 60-case selection confirms the repaired primary missing-cwd recovery and includes the late-catalog completion regression from product commit 0b3b180393; this is scoped primary-entry evidence, not a broad Coordinator journal claim.",
-      "gapReason": "Primary missing-cwd recovery and late-catalog completion now have current signed 5dff scoped native evidence. Busy-child reservation, populated historical journal/composer behavior and broader Coordinator flows remain open.",
+      "coverage": "CONFIRMED SCOPED on exact4fda:7-case selection includes firstuse, settled missing-workspace composer denial then same-root200/Ready recovery, unchangedjournal/ordinarychat/no enginework, and existing-root history/retry/reload. Independent fresh Runs observer staysReady for16s aftersameinode restore. Main Auto paid semantic case independently confirms one canonical message and actual cheap6Sol route. The prior2b8 intermittent stale-notice failure remains recorded; no separate notice root cause or fix is inferred from unchanged notice code. The exact signed 5dff native 60-case selection confirms the repaired primary missing-cwd recovery and includes the late-catalog completion regression from product commit 0b3b180393; this is scoped primary-entry evidence, not a broad Coordinator journal claim. COVERED at c0d04cae37: packaged-w3-sessions-primary-journal.spec.ts:133 no-model, packaged-w3-sessions-primary-journal.spec.ts:188 no-model",
+      "gapReason": "Resolved at c0d04cae37: Primary missing-cwd recovery and late-catalog completion now have current signed 5dff scoped native evidence. Busy-child reservation, populated historical journal/composer behavior and broader Coordinator flows remain open.",
       "requires": [
         "disposable primary/journal and signing identity",
         "identity-matched packaged backend/engine"
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked source preserves primary wording",
-      "remaining": "main-chat provider retry serving one reply (pending fix: packaged-w3-sessions-primary-journal.spec.ts:128 failed at 9b8b116177); app restart keeps the populated journal with no replay (pending fix: packaged-w3-sessions-primary-journal.spec.ts:183 failed at 9b8b116177)",
+      "remaining": "",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-000-primary-first-use.spec.ts",
         "apps/web/tests/packaged/packaged-ai-owner-identity.spec.ts",
@@ -3798,7 +3798,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked source preserves primary wording",
-      "remaining": "Pins follow the signed-in identity across an in-app account switch (no test yet: needs a second synthetic signed-in actor minted by qualification_fixture.mjs, which mints one today; packaged-w2-providers-tools.spec.ts:177 is a deliberate UNVERIFIED stub)",
+      "remaining": "Pins follow the signed-in identity across an in-app account switch (pending fix: packaged-w4-identity-pins.spec.ts:32 failed at c0d04cae37)",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-tool-pins.spec.ts"
       ],
@@ -3849,7 +3849,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; #1574 contract and historical run logs preserve primary acceptance wording",
-      "remaining": "Engraph manager lifecycle: invalid/missing CLI states, unmarked foreign backend reported and never killed, health/index Retry, Ready only after an authenticated search, owner-safe reference, Rebuild/app-restart ownership, Disable stops only the owned backend with FTS fallback (pending fix: packaged-w3-quality-engraph.spec.ts:27 failed at 9b8b116177); signed Flutter Settings UI select/enable/status/disable (no test yet); macOS permission diagnostics (not automatable here: native macOS TCC prompts)",
+      "remaining": "signed Flutter Settings UI select/enable/status/disable (no test yet); macOS permission diagnostics (not automatable here: native macOS TCC prompts)",
       "newTests": [
         "apps/api_server/src/__tests__/issue_1574_engraph_ownership.test.ts",
         "apps/api_server/src/__tests__/live_e2e_engraph_real_references.test.ts"

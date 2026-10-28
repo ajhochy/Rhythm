@@ -192,7 +192,8 @@ export function createRemoteEnvironmentsCustody(options) {
       const name = String(deviceName() ?? '').slice(0, MAX_DEVICE_NAME_LENGTH) || 'Rhythm secondary desktop';
       const response = await fetchFn(`${base}/relay/mobile-environments/${encodeURIComponent(environmentId)}/connect`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        // The relay returns `capabilities` (checked below) only to a caller that declares this capability.
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'X-Rhythm-Client-Capability': CAPABILITY },
         body: JSON.stringify({ deviceName: name }),
       });
       if (response.status === 503) return { state: 'offline' };

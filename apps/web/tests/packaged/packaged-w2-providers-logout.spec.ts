@@ -1,5 +1,5 @@
 import { test as unverified, type Page } from '@playwright/test';
-import { test, expect, API, responseFor, assertResponse, localRows, expectedRevision, expectOwnedEngineRestart, waitForApiEngineReadiness } from './feature-test';
+import { test, expect, API, responseFor, assertResponse, localRows, expectedRevision, expectHermesStartSupersededAtSignOut, expectOwnedEngineRestart, waitForApiEngineReadiness } from './feature-test';
 import { waitForSignedIn } from './packaged-app';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
 import { OwnedPendingApprovalFixture } from './owned-approval-fixture';
@@ -32,6 +32,7 @@ if (!manifestPath) {
   let live = page;
   let signedOut = false;
   expectOwnedEngineRestart(); // re-sign-in is a deliberate packaged.restart()
+  expectHermesStartSupersededAtSignOut(); // the in-window Sign out disposes any retained Hermes child mid-start
   try {
     const pending = responseFor(page, 'GET', '/agent-approvals');
     await page.goto('rhythm://app/index.html#/agents');

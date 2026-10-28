@@ -268,8 +268,9 @@ workflowTest(`${TAG} an app restart parks an in-flight or stalled run for reconc
         .toMatchObject({ runId, status: 'blocked_reconciliation' });
     }
     // Only the interrupted occurrence changes, and only its status: same attempt, no new attempt, no session.
+    // (stageRows deliberately omits updated_at, which every write bumps, so the row is compared column for column.)
     const [draftBefore, reviewBefore] = before.inFlight.stages;
-    expect(stageRows(inFlight)).toEqual([draftBefore, { ...reviewBefore, status: 'blocked_reconciliation', updated_at: expect.any(String) }]);
+    expect(stageRows(inFlight)).toEqual([draftBefore, { ...reviewBefore, status: 'blocked_reconciliation' }]);
     expect(reviewBefore).toMatchObject({ status: 'running', attempt_count: 1, provisional_session_id: null });
     expect(stageRows(stalled), 'reconciliation never fabricates the missing successor').toEqual(before.stalled.stages);
     for (const runId of [inFlight, stalled]) {

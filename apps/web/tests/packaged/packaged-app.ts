@@ -68,8 +68,11 @@ export type PackagedApp = {
   output(): string;
   /** Idempotent: SIGTERM (graceful quit), escalate to SIGKILL after 15s. */
   quit(): Promise<{ code: number | null; signal: string | null }>;
-  /** Quit and relaunch against the same fixture; this object then holds the new process and page. */
-  restart(): Promise<Page>;
+  /**
+   * Quit and relaunch against the same fixture; this object then holds the new process and page. `appPath` launches a
+   * different bundle (a fixture-owned clone, e.g. a purpose-built corrupted candidate) until the next plain restart.
+   */
+  restart(options?: { appPath?: string }): Promise<Page>;
   /**
    * Same process, new CDP client: drop this connection, wait until DevTools lists a committed rhythm://app window,
    * attach again and return that window. For an in-process window replacement (logout). Leaves `page`/`pageErrors` to the caller.
@@ -89,19 +92,23 @@ export function packagedLaunchEnvironment(
   };
 }
 
-async function launch(): Promise<{ app: PackagedApp; browser: Browser }> {
+async function launch(bundle = appPath): Promise<{ app: PackagedApp; browser: Browser }> {
   if (fixtureManifest) readQualificationFixture(fixtureManifest, process.env.RHYTHM_FEATURE_EXPECTED_REVISION);
-  if (!appPath || !existsSync(path.join(appPath, 'Contents/MacOS/Rhythm'))) {
-    throw new Error(`Set RHYTHM_PACKAGED_APP to a Rhythm.app bundle (got "${appPath}")`);
+  if (!bundle || !existsSync(path.join(bundle, 'Contents/MacOS/Rhythm'))) {
+    throw new Error(`Set RHYTHM_PACKAGED_APP to a Rhythm.app bundle (got "${bundle}")`);
+  }
+  // Only the candidate itself or a clone inside the disposable fixture may ever be launched against the fixture.
+  if (bundle !== appPath && !(fixture && path.resolve(bundle).startsWith(`${fixture.manifest.fixtureRoot}/`))) {
+    throw new Error(`Refusing to launch ${bundle}: an alternate bundle must live inside the qualification fixture`);
   }
   const expectedRevision = process.env.RHYTHM_FEATURE_EXPECTED_REVISION;
   if (expectedRevision) {
-    const identityPath = path.join(appPath, 'Contents/Resources/api_server/build-identity.json');
+    const identityPath = path.join(bundle, 'Contents/Resources/api_server/build-identity.json');
     const identity = existsSync(identityPath) ? JSON.parse(readFileSync(identityPath, 'utf8')) : null;
     if (identity?.schemaVersion !== 1 || identity.sourceRevision !== expectedRevision) {
       throw new Error(`UNVERIFIED: bundle must be built from mega ${expectedRevision}; refusing to launch it against the real profile`);
     }
-    const engineVersion = execFileSync(path.join(appPath, 'Contents/Resources/opencode_bin/opencode'), ['--version'], { encoding: 'utf8', timeout: 30_000 }).trim();
+    const engineVersion = execFileSync(path.join(bundle, 'Contents/Resources/opencode_bin/opencode'), ['--version'], { encoding: 'utf8', timeout: 30_000 }).trim();
     if (engineVersion !== `0.0.0-rhythm-${expectedRevision}`) throw new Error('UNVERIFIED: bundled engine does not match the mega revision');
   }
   // A second instance would adopt a running Rhythm's runtime and its real data.
@@ -114,7 +121,7 @@ async function launch(): Promise<{ app: PackagedApp; browser: Browser }> {
   // Log to a file, not a pipe: the app must never write into a pipe this runner has closed.
   const logPath = path.join(tmpdir(), 'rhythm-packaged-smoke.log');
   const log = openSync(logPath, 'w');
-  const child = spawn(path.join(appPath, 'Contents/MacOS/Rhythm'), ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0'], {
+  const child = spawn(path.join(bundle, 'Contents/MacOS/Rhythm'), ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0'], {
     env: packagedLaunchEnvironment(process.env, userData, fixture?.manifest.fixtureRoot),
     stdio: ['ignore', log, log],
   });
@@ -135,7 +142,7 @@ async function launch(): Promise<{ app: PackagedApp; browser: Browser }> {
   };
   const output = () => { try { return readFileSync(logPath, 'utf8').slice(-65_536); } catch { return ''; } };
   try {
-    return await attach(child, userData, output, stop);
+    return await attach(child, userData, output, stop, bundle);
   } catch (error) {
     await stop();
     throw error;
@@ -145,6 +152,7 @@ async function launch(): Promise<{ app: PackagedApp; browser: Browser }> {
 async function attach(
   child: ChildProcess, userData: string, output: () => string,
   stop: () => Promise<{ code: number | null; signal: string | null }>,
+  appPath: string,
 ): Promise<{ app: PackagedApp; browser: Browser }> {
   let endpoint = '';
   for (let i = 0; i < 300 && !endpoint; i++) {
@@ -260,12 +268,12 @@ export async function waitForSignedIn(page: Page) {
 export const test = base.extend<{ page: Page }, { packaged: PackagedApp }>({
   packaged: [async ({}, use) => {
     const { app } = await launch();
-    app.restart = async () => {
+    app.restart = async (options) => {
       await app.quit();
-      const { app: next } = await launch();
+      const { app: next } = await launch(options?.appPath);
       // Keep one error ledger and one object so the worker teardown quits the live process.
       next.page.on('pageerror', (error) => app.pageErrors.push(error.message));
-      Object.assign(app, { page: next.page, child: next.child, output: next.output, quit: next.quit, reconnect: next.reconnect });
+      Object.assign(app, { page: next.page, child: next.child, appPath: next.appPath, output: next.output, quit: next.quit, reconnect: next.reconnect });
       return app.page;
     };
     try { await use(app); } finally { await app.quit(); }

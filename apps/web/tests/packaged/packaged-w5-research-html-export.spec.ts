@@ -86,7 +86,9 @@ if (!process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST) {
         links: [...doc.querySelectorAll('article > p a')].map(link => [link.getAttribute('href'), link.textContent, link.getAttribute('rel')]),
         paragraphs: [...doc.querySelectorAll('article > p')].map(paragraph => paragraph.textContent ?? ''),
         scripts: doc.querySelectorAll('script, iframe, object, embed').length,
-        critic: text('aside.critic[aria-label="Contrarian review"]'),
+        // The critic is rendered markdown (`<p>…</p>\n`): its paragraph is the exact text; the block's trailing
+        // newline is marked's inter-block whitespace, not content.
+        critic: text('aside.critic[aria-label="Contrarian review"] > p'),
         sourcesSummary: text('article details summary'),
         sources: [...doc.querySelectorAll('article details li')].map(item => [item.querySelector('a')?.getAttribute('href'), item.querySelector('span')?.textContent]),
         footer: text('article footer'),

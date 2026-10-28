@@ -390,7 +390,8 @@ export function expectStalePrivateProfileConflict(id: string, winnerLabel: strin
 
 /** Permit only the exact 409 from approving a nonce-created proposal already retired by a revision request. */
 export function expectRetiredProposalApprovalConflict(proposalId: string, ownerUserId: number) {
-  expect(proposalId).toMatch(/^smoke-revision-proposal-[a-f0-9]+$/);
+  // The nonce-created ids of its two callers: org-evaluation-revise and w5-review-evaluated-proofs ('good' variant).
+  expect(proposalId).toMatch(/^smoke-(revision-proposal|w5proof-good)-[a-f0-9]{12}$/);
   expect(localRows('SELECT status FROM agent_org_proposals WHERE id=?', proposalId)).toEqual([{ status: 'revision-requested' }]);
   retiredProposalApprovals.set(proposalId, ownerUserId);
 }

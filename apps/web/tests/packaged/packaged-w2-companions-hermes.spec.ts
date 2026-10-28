@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { API, expect, expectOwnedEngineRestart, test as base, waitForApiEngineReadiness } from './feature-test';
+import { API, expect, expectHermesStartSupersededAtSignOut, expectOwnedEngineRestart, test as base, waitForApiEngineReadiness } from './feature-test';
 import { waitForSignedIn } from './packaged-app';
 import { descendantPids, hermesFailureDiagnostics } from './helpers/hermes-failure-diagnostics';
 import {
@@ -102,6 +102,7 @@ test('[AI GAP:CROSS-01][HERMES-01] logout revokes Hermes and Bot Crossing in the
   companionFixture('Hermes logout and quit teardown');
   // Logout and the relaunch below restart the owned engine; permit only its transient bridge-reattach lines.
   expectOwnedEngineRestart();
+  expectHermesStartSupersededAtSignOut(); // logout disposes the Hermes child; only its dead renderer's boot calls may reject
   const desktop = await hermesDesktop(page);
   await waitForHermesUsable(desktop);
   const history = await hermesHistoryIds(desktop);

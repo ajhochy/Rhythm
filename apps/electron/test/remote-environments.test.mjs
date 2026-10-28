@@ -138,6 +138,19 @@ test('connect stores the device token only via safeStorage and never returns it 
   assert.equal(init.headers.Authorization, 'Bearer main-session-token');
 });
 
+test('connect declares the remote-attach capability the relay requires before it returns one', async () => {
+  // Mirrors relay_gateway_routes.ts: `capabilities` is included only when the request carries the capability header.
+  const { custody, store } = makeCustody({
+    fetchFn: async (_url, init) => {
+      const { capabilities, ...grant } = CONNECT_PAYLOAD;
+      return jsonResponse(201, init.headers['X-Rhythm-Client-Capability'] === 'remote-attach-desktop-v1' ? { ...grant, capabilities } : grant);
+    },
+  });
+  const result = await custody.connect('host-1');
+  assert.equal(result.state, 'connected');
+  assert.ok(store.raw, 'the relay-issued grant must be persisted');
+});
+
 test('connect surfaces a 503 mac-offline response as a distinct state without throwing', async () => {
   const { custody } = makeCustody({ fetchFn: async () => jsonResponse(503, { error: 'mac_offline' }) });
   const result = await custody.connect('host-1');

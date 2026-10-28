@@ -123,8 +123,11 @@ if (!manifestPath) {
       // (the engine's back-compat "all tools"), or with a different scope than the parent session it was spawned from.
       await saveScope({ rhythm: ['rhythm_ping'] }, { servers: [], tools: ['rhythm_rhythm_ping'] });
       const parent = await newSession('parent');
-      const delegated = await turn(parent, 'delegate', { name: 'task',
-        args: { subagent_type: 'explore', description: 'w5 mcp scope probe', prompt: 'Reply with the single word DONE. Do not use any tools.' } });
+      // With mcp_dispatch permitted and the scope not `deferred: false`, the engine hosts its builtins (task included)
+      // lazily behind the dispatcher (prompt.ts deferHostedBuiltins), so the real model reaches task only as
+      // mcp_dispatch family=builtin; a bare `task` call is "unavailable tool" and never spawns a child.
+      const delegated = await turn(parent, 'delegate', { name: 'mcp_dispatch', args: { action: 'execute', family: 'builtin', name: 'task',
+        arguments: { subagent_type: 'explore', description: 'w5 mcp scope probe', prompt: 'Reply with the single word DONE. Do not use any tools.' } } });
       // The scope is fixed when task.ts creates the child; the scripted child's own reply may still fail.
       expect(['completed', 'error'], delegated.detail).toContain(delegated.status);
       const parentScope = (await w2EngineSession(parent.sdk, dir)).mcpAllowlist as Allowlist;

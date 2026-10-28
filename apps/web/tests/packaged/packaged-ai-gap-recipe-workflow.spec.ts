@@ -91,7 +91,10 @@ function openFixtureDb(dbPath: string): WritableDb {
 
 const runRows = (runId: string) => localRows(`SELECT ${runColumns} FROM recipe_workflow_runs WHERE id=?`, runId);
 const stageRows = (runId: string) =>
-  localRows(`SELECT ${stageColumns} FROM recipe_workflow_stage_executions WHERE run_id=? ORDER BY created_at,id`, runId);
+  // rowid breaks created_at ties in insertion order, as the repository's listStageExecutions does: the gate
+  // writes its successor in the same millisecond it was itself created, and a random-UUID tie-break then
+  // swaps route and finish.
+  localRows(`SELECT ${stageColumns} FROM recipe_workflow_stage_executions WHERE run_id=? ORDER BY created_at,rowid`, runId);
 const boundSessions = (runId: string) => localRows(
   'SELECT id,name,profile_id,status,sdk_session_id,workflow_stage_execution_id FROM agent_sessions WHERE workflow_run_id=? ORDER BY created_at,id',
   runId,

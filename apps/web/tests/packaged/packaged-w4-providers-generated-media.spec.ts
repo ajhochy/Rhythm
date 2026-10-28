@@ -23,6 +23,7 @@ const galleryTitle = '[AI GAP:creative-gallery-media] a provider-generated image
 const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 type Project = { id: string; name: string; cwd: string };
+const WORDS = ['amber', 'birch', 'cedar', 'delta', 'ember', 'fjord', 'grove', 'harbor', 'iris', 'juniper', 'kelp', 'lagoon', 'maple', 'north', 'olive', 'pebble'];
 
 unverified(galleryTitle, () => {
   throw new Error('UNVERIFIED (product gap, not an environment limit): the Gallery reads only agent_designs, written by '
@@ -89,7 +90,8 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
     expect(pinned.status, 'pin the session to fixed Luna').toBe(200);
 
     // The one paid turn, sent through the real composer.
-    const token = `W4IMG${nonce.toUpperCase()}`;
+    // Short hyphenated words, nonce-derived: a long opaque code (`W4IMG` + 10 hex) was echoed with its last char dropped.
+    const token = [...nonce.slice(0, 3)].map(digit => WORDS[parseInt(digit, 16)]).join('-');
     const prompt = `[smoke] ${nonce}: generate one tiny image of a flat solid teal square with no text, then reply with exactly ${token}.`;
     await page.reload();
     await expandRailGroup(page, project!.id);
@@ -100,6 +102,9 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
     expect(turn.text, 'the turn finished as instructed after the image').toContain(token);
     expect(turn.tools.map(part => part.tool), 'exactly one tool call, and it is the image tool').toEqual(['image_generation']);
     const part = turn.tools[0]!;
+    const parts = turn.assistants.flatMap(message => message.parts);
+    expect(parts.map(item => item.type === 'text' && (item.text ?? '').includes(token)).lastIndexOf(true),
+      'the instructed reply comes after the image call').toBeGreaterThan(parts.indexOf(part));
     expect(part.state?.status, `image_generation failed: ${JSON.stringify(part.state?.error ?? null)}`).toBe('completed');
     const file = String((part.state?.metadata as W2Json | undefined)?.path ?? '');
     expect(path.dirname(file), 'the engine persists the provider image in the fixture tool-output dir').toBe(toolOutput);

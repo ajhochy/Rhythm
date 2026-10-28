@@ -11,8 +11,10 @@ import { addDayflowCards, fixtureDayflowJournal, removeDayflowCards } from './he
 // apps/api_server/src/integrations/dayflow/service.ts). The canonical write needs an authenticated owner/project source
 // consent bound to the CURRENT configuration generation (qualification_binding.ts activeDayflowSourceConsent;
 // authenticated_memory_client.ts writeCanonicalObservation): without one the create fails and the ledger keeps the card
-// as a held pending create, which a later consented import completes exactly once. A journal identity/schema change is
-// caught by the post-write revalidation (service.ts producerStillCurrent), leaving the create pending as well.
+// as a held pending create, which a later consented import completes exactly once. A journal identity/schema change after
+// preview is refused before any write: the commit route revalidates the applied journal first (management_adapter.ts
+// requireAppliedSelection -> service.ts revalidateAppliedJournalSelectionNow) and answers SOURCE_CHANGED, so a held
+// create stays pending. (service.ts producerStillCurrent is only the backstop for a change racing the write itself.)
 // All journal-binding specs share the fixture journal (see fixtureDayflowJournal); this one adds and removes its own cards.
 
 const DATE = '2026-10-03';
@@ -197,15 +199,22 @@ test('[AI GAP:DAYFLOW-03] mounting Dayflow never reads the journal; an import is
     const results = page.getByTestId('dayflow-preview-results');
     await expect(results).toContainText(titleY);
     const boxY = results.locator('label').filter({ hasText: titleY }).getByRole('checkbox');
-    const candidateY = (await boxY.getAttribute('data-testid'))!.slice('dayflow-candidate-'.length);
     await boxY.check();
     alterJournal('ALTER TABLE timeline_cards ADD COLUMN w5_probe TEXT');
     probeColumn = true;
     await page.getByTestId('dayflow-import').click();
-    await expect(notice(page)).toHaveText(new RegExp(`^${candidateY}: `), { timeout: 30_000 });
-    expect(await notice(page).innerText(), 'an import whose journal changed since preview must be held').toMatch(HELD);
+    // The real contract is a whole-commit refusal (HTTP SOURCE_CHANGED, gateway/dayflow.ts dayflowErrorMessages), not a
+    // per-candidate receipt: nothing is written, so Y must still be the same held pending create afterwards.
+    await expect(notice(page), 'an import whose journal changed since preview must be refused')
+      .toHaveText('The selected Dayflow source changed.', { timeout: 30_000 });
+    // The refusal leaves the status pane as it was; a fresh mount reads the server's readiness and ledger.
+    await page.reload();
+    await openDayflowSettings(page);
     await count().toHaveText(String(countBefore + 1));
     await expect(statusValue(page, 'Readiness'), 'a changed journal must drop out of ready, visibly').not.toHaveText('ready');
+    expect((await ownedIds(page)).filter(id => !ownedBefore.includes(id)).sort(), 'the refused import must not add a row').toEqual([...heldX, ...heldY].sort());
+    await expect(page.getByTestId(`dayflow-forget-${heldY[0]}`), 'Y must still be held, not stored').toBeDisabled();
+    await expect(page.locator('.settings-row', { has: page.getByTestId(`dayflow-forget-${heldY[0]}`) })).toContainText('pending_create');
 
     // 8. Wrong-schema SQLite is refused at selection; the restored journal (same file, same columns) rebinds.
     alterJournal('ALTER TABLE timeline_cards DROP COLUMN w5_probe');

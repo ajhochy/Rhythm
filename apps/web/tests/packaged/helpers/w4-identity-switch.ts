@@ -4,7 +4,7 @@
 import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { type Page } from '@playwright/test';
-import { API, expect, expectedRevision, expectOwnedEngineRestart, waitForApiEngineReadiness } from '../feature-test';
+import { API, expect, expectedRevision, expectHermesStartSupersededAtSignOut, expectOwnedEngineRestart, waitForApiEngineReadiness } from '../feature-test';
 import { waitForSignedIn, type PackagedApp } from '../packaged-app';
 import { readQualificationFixture } from '../../../../../tools/testing/qualification_fixture.mjs';
 
@@ -54,6 +54,8 @@ export async function switchIdentity(packaged: PackagedApp, to: IdentityName): P
   const pid = packaged.child.pid;
   // Signing in re-ensures the engine's Rhythm MCP with the new bearer (an opencode config rewrite).
   expectOwnedEngineRestart();
+  // Sign-out disposes any Hermes child still open in this app (this test's or a retained earlier one's) mid-start.
+  expectHermesStartSupersededAtSignOut();
   // The fixture's account chooser: which synthetic identity the button signs in (as Google's account picker would).
   const choice = path.join(ids.manifest.fixtureRoot, 'sign-in-actor');
   writeFileSync(choice, to, { mode: 0o600 });

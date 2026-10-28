@@ -8,6 +8,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { API, ENGINE, expect, expectOwnedEngineRestart, waitForApiEngineReadiness, type ObservedApi } from '../feature-test';
 import { listeningPid } from '../packaged-app';
+import { appLogSince } from './w4-companions-colony-state';
 
 type ChatMessage = { role?: unknown; content?: unknown };
 type EngineProviders = { providers?: Array<{ id: string; models?: Record<string, unknown> }> };
@@ -40,6 +41,19 @@ export async function providerState(id: string, model?: string): Promise<boolean
   try {
     return (await engineProviders()).some(provider => provider.id === id && (model === undefined || model in (provider.models ?? {})));
   } catch { return 'restarting'; }
+}
+
+/**
+ * The API arms its auth.json watcher (#856) only at the END of its post-ready boot pass, after engine readiness. A
+ * provider key saved before then (the scripted transport's registration, in the first test of a freshly relaunched
+ * app) becomes the watcher's baseline, so the auth bounce the transport waits for never comes. The app log is
+ * truncated at each launch, so the line is this launch's.
+ */
+export async function credentialWatcherArmed() {
+  await expect.poll(() => {
+    const log = appLogSince(0);
+    return log.includes('auth credential watcher failed to start') ? 'failed' : log.includes('[server] auth credential watcher started (#856)');
+  }, { timeout: 120_000, intervals: [250, 500, 1_000], message: 'the API must arm its auth.json watcher before a provider key is written' }).toBe(true);
 }
 
 // Writing or removing a provider key changes auth.json; the API's AuthCredentialWatcher then bounces the
@@ -168,6 +182,7 @@ export class ScriptedSessionTransport {
       this.server!.listen(0, '127.0.0.1', () => resolve());
     });
     const { port } = this.server.address() as AddressInfo;
+    await credentialWatcherArmed();
     const enginePid = listeningPid(4096);
     expect(enginePid, 'the packaged engine must be listening before the provider is registered').not.toBe('');
     const saved = await this.api.fetch('/opencode/providers', {

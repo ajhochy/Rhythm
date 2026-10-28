@@ -189,3 +189,21 @@ export function isToolAllowed(
 
   return false;
 }
+
+/**
+ * The tool name this guard must judge for one engine tool call. Deferred-MCP sessions (the engine
+ * default) reach every MCP tool through the engine's own `mcp_dispatch` wrapper, so the wrapper's
+ * name never belongs to a server: judging it denied — and dropped from the transcript — every MCP
+ * call a role-scoped session made (e.g. the research profile's rhythm_complete_research_pass, so no
+ * source was ever indexed). Judge the MCP tool it executes instead.
+ *
+ * Returns null when there is nothing to gate: search/describe (catalog discovery only) or a call whose
+ * input has not streamed in yet (the engine's own execute-time allowlist check still applies). A
+ * builtin is judged by its own name, exactly as when it arrives bare.
+ */
+export function guardedToolName(toolName: string, input: unknown): string | null {
+  if (toolName !== 'mcp_dispatch') return toolName;
+  const call = input !== null && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+  if ((call.action ?? 'execute') !== 'execute') return null;
+  return typeof call.name === 'string' && call.name ? call.name : null;
+}

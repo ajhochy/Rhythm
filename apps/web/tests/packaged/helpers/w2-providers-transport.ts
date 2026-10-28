@@ -8,7 +8,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { API, ENGINE, expect, expectOwnedEngineRestart, waitForApiEngineReadiness, type ObservedApi } from '../feature-test';
 import { listeningPid } from '../packaged-app';
-import { providerState, waitForAuthBounce } from './session-transport-provider';
+import { credentialWatcherArmed, providerState, waitForAuthBounce } from './session-transport-provider';
 
 type ChatMessage = { role?: unknown; content?: unknown };
 type EngineProviders = { providers?: Array<{ id: string; models?: Record<string, { cost?: unknown; limit?: { context?: number } }> }> };
@@ -165,6 +165,7 @@ export class ScriptedProviderTransport {
       this.server!.listen(0, '127.0.0.1', () => resolve());
     });
     const { port } = this.server.address() as AddressInfo;
+    await credentialWatcherArmed();
     const enginePid = listeningPid(4096);
     expect(enginePid, 'the packaged engine must be listening before the provider is registered').not.toBe('');
     const saved = await this.api.fetch('/opencode/providers', {

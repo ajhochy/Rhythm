@@ -5,7 +5,7 @@
 import { chmodSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test as unverified, type Page } from '@playwright/test';
-import { API, expect, expectOwnedEngineRestart, test, waitForApiEngineReadiness } from './feature-test';
+import { API, expect, expectHermesStartSupersededAtSignOut, expectOwnedEngineRestart, test, waitForApiEngineReadiness } from './feature-test';
 import { companionFixture } from './helpers/w2-companions-fixture';
 import { readAppliedFrame } from './helpers/w4-companions-dayflow-ax';
 import { currentSession, identities, restoreIdentityA, signedInAs } from './helpers/w4-identity-switch';
@@ -64,6 +64,7 @@ if (!process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST) {
     // Logout while the view is attached on the Dayflow route, through the shell's own logout bridge (what Settings'
     // confirmed Sign out invokes), so the teardown is logout's and not a route departure's.
     expectOwnedEngineRestart(); // signing B in re-ensures the engine's Rhythm MCP with the new bearer
+    expectHermesStartSupersededAtSignOut(); // logout disposes any retained Hermes child mid-start
     const choice = path.join(ids.manifest.fixtureRoot, 'sign-in-actor');
     writeFileSync(choice, 'B', { mode: 0o600 });
     chmodSync(choice, 0o600);

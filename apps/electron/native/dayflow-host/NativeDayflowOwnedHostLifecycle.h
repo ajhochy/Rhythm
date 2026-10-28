@@ -24,6 +24,7 @@ typedef struct {
   NSSize parentSize;
   CGFloat viewportHeight;  // the clip's visible document height
   CGFloat documentHeight;  // the hosted document height (scrollable when taller)
+  CGFloat visibleTop;      // document points above the visible region (0 = scrolled to the top)
 } NativeDayflowAppliedView;
 
 @interface NativeDayflowOwnedHostLifecycle : NSObject

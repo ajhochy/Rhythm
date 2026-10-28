@@ -396,6 +396,12 @@ static void NativeDayflowInstallOwnedLocalInputMonitor(void) {
   }
   view.viewportHeight = NSHeight(clip.contentView.bounds);
   view.documentHeight = self.hostedView != nil ? NSHeight(self.hostedView.frame) : 0;
+  // Where the visible region starts, measured from the document's top edge whichever way it is flipped.
+  NSView *document = clip.documentView;
+  if (document != nil) {
+    const NSRect visible = clip.documentVisibleRect;
+    view.visibleTop = document.isFlipped ? NSMinY(visible) - NSMinY(document.bounds) : NSMaxY(document.bounds) - NSMaxY(visible);
+  }
   return view;
 }
 

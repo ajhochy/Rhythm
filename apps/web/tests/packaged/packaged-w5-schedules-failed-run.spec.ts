@@ -63,13 +63,20 @@ test('[AI GAP:scheduled-run-visible-session] a scheduler run whose provider fail
     }, { timeout: 30_000, message: 'the failed root must carry the provider failure as its status message' }).toContain(failureText);
     expect(root).toMatchObject({ id: rootId, category: 'scheduled', scheduledTaskId: id, ownerUserId: manifest.ownerUserId,
       profileId: owned.profileId, parentSessionId: null, status: 'error' });
-    const detail = await api.json<{ messages: Array<{ role: string; rawText: string }> }>(`/agent-sessions/${rootId}`);
+    const detail = await api.json<{ messages: Array<{ role: string; rawText: string; sdkMessageId: string | null;
+      parts?: Array<{ type: string; text?: string }>; tokens?: { output?: number } | null }> }>(`/agent-sessions/${rootId}`);
     expect(detail.messages.filter(message => message.role === 'system' && message.rawText.includes(failureText)),
       'the failure is recorded once in the root transcript').toHaveLength(1);
-    expect(detail.messages.filter(message => message.role === 'output'), 'a failed run has no output').toEqual([]);
     const engine = await engineMessages(root!.sdkSessionId!, root!.cwd);
     expect(completedAssistants(engine), 'the engine completed no assistant answer').toEqual([]);
-    expect(engine.some(message => message.info.role === 'assistant' && Boolean(message.info.error)), 'the engine turn itself failed').toBe(true);
+    const failedAssistants = engine.filter(message => message.info.role === 'assistant' && Boolean(message.info.error)).map(message => message.info.id);
+    expect(failedAssistants.length, 'the engine turn itself failed').toBeGreaterThan(0);
+    // The bridge mirrors every engine message by its id (#1379), so the failed assistant message has an 'output' row;
+    // the contract is that it is exactly that failed message and carries no reply: no text, no output tokens.
+    expect(detail.messages.filter(message => message.role === 'output').map(message => ({ sdkMessageId: message.sdkMessageId,
+      rawText: message.rawText, text: (message.parts ?? []).filter(part => part.type === 'text' && (part.text ?? '').trim()),
+      outputTokens: message.tokens?.output ?? 0 })), 'a failed run has no output: only the empty mirror of the failed engine message')
+      .toEqual(failedAssistants.map(sdkMessageId => ({ sdkMessageId, rawText: '', text: [], outputTokens: 0 })));
 
     // Scheduled scope lists exactly this root for this task; Chats never does.
     const listed = await api.json<{ sessions: Array<{ id: string }> }>(`/agent-sessions?scope=scheduled&scheduledTaskId=${id}&limit=10`);

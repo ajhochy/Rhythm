@@ -21,7 +21,7 @@ import { queueSkillExtraction } from './skill_extractor';
 import { recordTerminalOutcome } from './run_outcome_service';
 import { scheduleIdleEvaluation } from './harvested_skill_evaluator';
 import { extractInvokedSkillNamesFromParts, ensureLazyDepsForTurn } from './lazy_deps_turn_hook';
-import { isToolAllowed } from './mcp_dispatch_guard';
+import { guardedToolName, isToolAllowed } from './mcp_dispatch_guard';
 import {
   COORDINATOR_CHANGED_EVENT,
   opencodeEventHub,
@@ -636,10 +636,11 @@ export class OpencodeStreamBridge {
     const summary = perm.summary ?? perm.title ?? toolName;
 
     const isToolScopedPermission = !NON_TOOL_PERMISSION_SCOPES.has(toolName);
+    const gatedToolName = toolName ? guardedToolName(toolName, args) : null;
     if (
-      toolName &&
+      gatedToolName &&
       isToolScopedPermission &&
-      !this.isToolAllowedForSession(localSessionId, toolName)
+      !this.isToolAllowedForSession(localSessionId, gatedToolName)
     ) {
       const dir = directory ?? (() => {
         try {
@@ -652,7 +653,7 @@ export class OpencodeStreamBridge {
         opencodeClient.replyToPermission(
           permissionId,
           'reject',
-          `Tool '${toolName}' is not in this session's allowlist.`,
+          `Tool '${gatedToolName}' is not in this session's allowlist.`,
           dir,
           sdkSessionId,
         ), () => {
@@ -665,7 +666,7 @@ export class OpencodeStreamBridge {
           });
         });
       if (!started) return;
-      this.broadcastToolDenied(localSessionId, localSessionId, toolName);
+      this.broadcastToolDenied(localSessionId, localSessionId, gatedToolName);
       return;
     }
 
@@ -1944,8 +1945,10 @@ export class OpencodeStreamBridge {
               (part.tool as string | undefined) ??
               (part.name as string | undefined) ??
               '';
-            if (toolName && !this.isToolAllowedForSession(localSessionId, toolName)) {
-              this.broadcastToolDenied(eventId, localSessionId, toolName);
+            const state = part.state as Record<string, unknown> | undefined;
+            const gatedToolName = toolName ? guardedToolName(toolName, state?.input) : null;
+            if (gatedToolName && !this.isToolAllowedForSession(localSessionId, gatedToolName)) {
+              this.broadcastToolDenied(eventId, localSessionId, gatedToolName);
               break;
             }
           }

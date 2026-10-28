@@ -7,7 +7,7 @@ import { test as unverified, type Page } from '@playwright/test';
 import { test, expect, API, ENGINE, OwnedRecords, responseFor, assertResponse, localRows, waitForApiEngineReadiness,
   expectOwnedEngineRestart, type Row } from './feature-test';
 import { listeningPid } from './packaged-app';
-import { providerState, waitForAuthBounce } from './helpers/session-transport-provider';
+import { credentialWatcherArmed, providerState, waitForAuthBounce } from './helpers/session-transport-provider';
 import { openFixtureDb } from './helpers/w2-sessions-fixture';
 import { w2AssertOwner, w2Fixture } from './helpers/w2-memory-shared';
 
@@ -142,6 +142,7 @@ if (!manifestPath) {
       expect((await globalConfig()).provider?.[providerId], 'Test must never write engine config').toBeUndefined();
 
       // 4. Save: the key write bounces the owned engine through the API's auth watcher.
+      await credentialWatcherArmed();
       const enginePid = listeningPid(4096);
       expect(enginePid).not.toBe('');
       expectOwnedEngineRestart();

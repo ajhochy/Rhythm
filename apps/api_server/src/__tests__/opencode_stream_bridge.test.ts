@@ -1171,6 +1171,56 @@ describe('OpencodeStreamBridge — #812 role-scoped dispatch guard (array allowl
     expect(types).toContain('tool.denied');
     expect(types).not.toContain('message.part.updated');
   });
+
+  // Deferred-MCP sessions (the engine default) call every MCP tool through the engine's `mcp_dispatch`
+  // wrapper; the real tool is the part's state.input.name (shape from the packaged research run's
+  // transcript stream). Regression caught: the wrapper name belongs to no server, so every such call on a
+  // role-scoped session was denied and its part never persisted — the research indexer then found no
+  // rhythm_complete_research_pass and the run recorded no sources.
+  function relayDispatch(id: string, input: Record<string, unknown>): void {
+    (bridge as unknown as { _relayEvent: (e: unknown) => void })._relayEvent({
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id, type: 'tool', tool: 'mcp_dispatch', callID: `call-${id}`, sessionID: SDK_ID, messageID: 'msg-scope',
+          state: { status: 'completed', input, output: '{"ok":true}', title: '', metadata: {}, time: { start: 1, end: 2 } },
+        },
+      },
+    });
+  }
+  const frames = () => broadcastSpy.mock.calls.map((c) => c[0] as Record<string, unknown>);
+
+  it('forwards and persists an mcp_dispatch execute of an in-scope MCP tool', () => {
+    relayDispatch('part-dispatch-rhythm', {
+      action: 'execute', family: 'mcp', name: 'rhythm_rhythm_complete_research_pass',
+      arguments: { version: 1, job_id: 'j', run_id: 'r', pass_id: 'p', artifacts: [], sources: [] },
+    });
+
+    expect(frames().map((f) => f.type)).toContain('message.part.updated');
+    expect(frames().map((f) => f.type)).not.toContain('tool.denied');
+    const persisted = new AgentSessionMessagesRepository().listBySession(localId);
+    expect(persisted.map((m) => m.partsJson).join('')).toContain('rhythm_rhythm_complete_research_pass');
+  });
+
+  it.each([
+    ['search', { action: 'search', query: 'research pass' }],
+    ['describe', { action: 'describe', name: 'rhythm_rhythm_complete_research_pass' }],
+    ['a native builtin', { action: 'execute', family: 'builtin', name: 'websearch', arguments: {} }],
+  ])('forwards an mcp_dispatch %s call', (_label, input) => {
+    relayDispatch('part-dispatch-other', input);
+
+    expect(frames().map((f) => f.type)).toContain('message.part.updated');
+    expect(frames().map((f) => f.type)).not.toContain('tool.denied');
+  });
+
+  it('denies an mcp_dispatch execute of an out-of-scope MCP tool, naming that tool', () => {
+    relayDispatch('part-dispatch-nfl', { action: 'execute', name: 'nfl_mcp_get_roster', arguments: {} });
+
+    expect(frames().map((f) => f.type)).not.toContain('message.part.updated');
+    expect(frames().find((f) => f.type === 'tool.denied')).toMatchObject({ tool: 'nfl_mcp_get_roster' });
+    expect(new AgentSessionMessagesRepository().listBySession(localId).map((m) => m.partsJson).join(''))
+      .not.toContain('nfl_mcp_get_roster');
+  });
 });
 
 describe('OpencodeStreamBridge — session.created recording-gap fix (mcp_allowed_tools_json)', () => {

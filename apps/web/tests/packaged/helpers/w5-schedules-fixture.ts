@@ -109,8 +109,12 @@ export async function cleanupOwnedOnce(api: ObservedApi, manifest: Manifest, own
         if (stopped.status !== 200) throw new Error(`schedule disable returned ${stopped.status}`);
       }
       await expect.poll(() => rows()[0]?.last_run_status, { timeout: 60_000, message: 'no owned run may still be active' }).not.toBe('running');
-      for (const row of localRows('SELECT id,owner_user_id,category,profile_id FROM agent_sessions WHERE scheduled_task_id=?', found[0].id)) {
-        if (row.owner_user_id !== manifest.ownerUserId || row.category !== 'scheduled' || row.profile_id !== owned.profileId) {
+      const scheduled = localRows('SELECT id,owner_user_id,category,profile_id,parent_session_id FROM agent_sessions WHERE scheduled_task_id=?', found[0].id);
+      const roots = new Set(scheduled.filter(row => row.parent_session_id === null && row.profile_id === owned.profileId).map(row => String(row.id)));
+      // A task-spawned child inherits its root's scheduled_task_id (not its profile): delete children before their root.
+      for (const row of [...scheduled].sort((left, right) => Number(left.parent_session_id === null) - Number(right.parent_session_id === null))) {
+        const ownedRow = row.parent_session_id === null ? roots.has(String(row.id)) : roots.has(String(row.parent_session_id));
+        if (row.owner_user_id !== manifest.ownerUserId || row.category !== 'scheduled' || !ownedRow) {
           throw new Error('root ownership differs; retaining fixture');
         }
         const removed = await api.fetch(`/agent-sessions/${row.id}/hard`, { method: 'DELETE' });

@@ -433,6 +433,7 @@ static napi_value GetState(napi_env env, napi_callback_info) {
     napi_set_named_property(env, value, "hiddenOrHasHiddenAncestor", MakeBool(env, view.hiddenOrHasHiddenAncestor));
     napi_set_named_property(env, value, "viewportHeight", MakeDouble(env, view.viewportHeight));
     napi_set_named_property(env, value, "documentHeight", MakeDouble(env, view.documentHeight));
+    napi_set_named_property(env, value, "visibleTop", MakeDouble(env, view.visibleTop));
   }
   napi_set_named_property(env, result, "view", value);
   return result;
