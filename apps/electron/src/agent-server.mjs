@@ -32,6 +32,23 @@ const electronRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
  * @typedef {{ executable: string, args: string[], workingDir: string, mcpRolesDir: string | undefined }} ServerEntry
  */
 
+/**
+ * Prefix every output line, including several lines in one chunk and a line split across chunks.
+ * @param {string} prefix
+ */
+export function linePrefixer(prefix) {
+  let atLineStart = true;
+  return (/** @type {Buffer | string} */ chunk) => {
+    let out = '';
+    for (const piece of String(chunk).split(/(?<=\n)/)) {
+      if (atLineStart && piece) out += prefix;
+      out += piece;
+      if (piece) atLineStart = piece.endsWith('\n');
+    }
+    return out;
+  };
+}
+
 export const AGENT_SERVER_PORT = 4001;
 export const AGENT_SERVER_ENGINE_PORT = 4096;
 export const AGENT_SERVER_BASE_URL = `http://127.0.0.1:${AGENT_SERVER_PORT}`;
@@ -567,9 +584,11 @@ export class AgentServerService {
     }
 
     const proc = this.#process;
-    const stdout = (/** @type {Buffer} */ chunk) => { process.stdout.write(`[api_server] ${chunk}`); };
+    const prefixOut = linePrefixer('[api_server] ');
+    const prefixErr = linePrefixer('[api_server] ');
+    const stdout = (/** @type {Buffer} */ chunk) => { process.stdout.write(prefixOut(chunk)); };
     const stderr = (/** @type {Buffer} */ chunk) => {
-      process.stderr.write(`[api_server] ${chunk}`);
+      process.stderr.write(prefixErr(chunk));
       for (const line of String(chunk).split('\n')) if (line.trim()) this.#appendStderr(line);
     };
     const onError = (/** @type {Error} */ error) => {

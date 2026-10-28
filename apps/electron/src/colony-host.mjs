@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { createColonyActions } from './colony-actions.mjs'
 import { EXPECTED_COLONY_ELECTRON_MAJOR, PINNED_COLONY_SOURCE_COMMIT } from './colony-desktop-config.mjs'
 import { createColonyPreferences } from './colony-preferences.mjs'
@@ -10,6 +11,18 @@ import { registerColonyView } from './colony-view.mjs'
 
 const CHANNELS = ['colony:host:status', 'colony:host:discover', 'colony:host:set-enabled', 'colony:host:set-source', 'colony:inventory:page', 'colony:inventory:cancel', 'colony:action:run', 'colony:import:preview', 'colony:import:commit']
 const PRIVATE_INVENTORY_FIELDS = new Set(['ref', 'command', 'appCommand', 'terminalCommand'])
+const MAX_COLONY_STATE_BYTES = 32 * 1024 * 1024
+
+/** Read-only view of the worker-owned archive marks (written atomically by rename); unreadable means unknown. @param {unknown} dataDir */
+async function readColonyArchive(dataDir) {
+  if (typeof dataDir !== 'string' || !path.isAbsolute(dataDir)) return null
+  try {
+    const bytes = await readFile(path.join(dataDir, 'colony.json'))
+    if (bytes.length > MAX_COLONY_STATE_BYTES) return null
+    const state = JSON.parse(bytes.toString('utf8'))
+    return Array.isArray(state?.archived) ? new Set(state.archived.filter((/** @type {unknown} */ id) => typeof id === 'string')) : null
+  } catch { return null }
+}
 
 /** Clone a worker DTO while retaining launch authority only in main. @param {any} value @returns {any} */
 function publicInventoryValue(value) {
@@ -56,6 +69,8 @@ export function registerColonyHost(/** @type {any} */ options) {
   let importSession = /** @type {any} */ (null)
   let pendingImportPath = ''
   const refsByGeneration = new Map()
+  /** @type {Map<string, Set<string> | null>} */
+  const archiveByGeneration = new Map()
   // A qualification launch is headless: answer import selection only from its fixture control, never the native dialog.
   const qualificationManifest = options.environment?.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST
   const importDialog = qualificationManifest
@@ -81,7 +96,7 @@ export function registerColonyHost(/** @type {any} */ options) {
     transition = operation.catch(() => {})
     return operation
   }
-  const resetInventory = () => { profileEpoch++; activeInventoryGeneration = ''; activeAttachment = ''; refsByGeneration.clear() }
+  const resetInventory = () => { profileEpoch++; activeInventoryGeneration = ''; activeAttachment = ''; refsByGeneration.clear(); archiveByGeneration.clear() }
   const disposeImport = async () => {
     const current = importSession
     importSession = null
@@ -144,7 +159,8 @@ export function registerColonyHost(/** @type {any} */ options) {
     'colony:host:status': async (event, ...args) => { requireHost(event, true); if (args.length) throw new Error('Invalid Bot Crossing payload'); return status() },
     'colony:host:discover': async (event, ...args) => {
       requireHost(event, true); if (args.length) throw new Error('Invalid Bot Crossing payload')
-      const choices = await ensureDiscovery()
+      // Settings asks for presence now; a cached first answer hides stores created later in the session.
+      const choices = discovered = await discover({ home: options.home, fs: options.fs })
       return choices.map(({ id, state }) => ({ id, state, enabled: snapshot.sources[id]?.enabled === true }))
     },
     'colony:host:set-enabled': async (event, enabled, ...args) => {
@@ -183,6 +199,10 @@ export function registerColonyHost(/** @type {any} */ options) {
       const requestEpoch = profileEpoch
       hostSerial = hostSerial >= 999999999 ? 1 : hostSerial + 1
       const response = await view.requestHost({ attachment:value.attachment, id:`host-${hostSerial}`, method:'inventory.page', payload:page })
+      // List-only rows must show the owned Colony archive mark, not only the harness flag; read it once per generation.
+      const responseGeneration = response?.ok && response.result?.collection === 'threads' ? response.result.generation : undefined
+      if (typeof responseGeneration === 'string' && (page.cursor === undefined || !archiveByGeneration.has(responseGeneration)))
+        archiveByGeneration.set(responseGeneration, await readColonyArchive(store?.dataDir()))
       if (requestEpoch !== profileEpoch || profileRevoked || !snapshot.enabled || view.currentAttachment?.() !== value.attachment) {
         throw new Error('Bot Crossing inventory document was revoked')
       }
@@ -201,6 +221,12 @@ export function registerColonyHost(/** @type {any} */ options) {
         activeInventoryGeneration = result.generation
         activeAttachment = value.attachment
         while (refsByGeneration.size > 2) refsByGeneration.delete(refsByGeneration.keys().next().value)
+        for (const generation of archiveByGeneration.keys()) if (!refsByGeneration.has(generation)) archiveByGeneration.delete(generation)
+        const archive = archiveByGeneration.get(result.generation)
+        const visible = publicInventoryValue(result)
+        if (archive) visible.records = visible.records.map((/** @type {any} */ record) =>
+          record && typeof record === 'object' && typeof record.id === 'string' ? { ...record, colonyArchived: archive.has(record.id) } : record)
+        return visible
       }
       return publicInventoryValue(result)
     },

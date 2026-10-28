@@ -650,6 +650,7 @@ describe('wrapper method shapes (M3/M4 readiness)', () => {
     // through to a plain connect, which reports connected.
     sdkClient.mcp.auth.start.mockResolvedValue({ data: {} });
     sdkClient.mcp.connect.mockResolvedValue({ data: true });
+    sdkClient.mcp.status.mockResolvedValue({ data: { 'local-server': { status: 'connected' } } });
     const result = await svc.connectMcp('local-server');
     expect(sdkClient.mcp.connect).toHaveBeenCalledWith(
       expect.objectContaining({ path: { name: 'local-server' } }),
@@ -662,8 +663,30 @@ describe('wrapper method shapes (M3/M4 readiness)', () => {
       error: { code: 400, message: 'not an oauth server' },
     });
     sdkClient.mcp.connect.mockResolvedValue({ data: true });
+    sdkClient.mcp.status.mockResolvedValue({ data: { 'local-server': { status: 'connected' } } });
     const result = await svc.connectMcp('local-server');
     expect(result).toEqual({ connected: true });
+  });
+
+  it('connectMcp reports connected:false with the real status when the engine acknowledges a server that stays failed', async () => {
+    // Bug caught (packaged a0fe4c64b3): POST /mcp/:name/connect returned {ok:true} for a local
+    // server whose process exits, while GET /opencode/mcp still reported it failed.
+    sdkClient.mcp.auth.start.mockResolvedValue({ data: {} });
+    sdkClient.mcp.connect.mockResolvedValue({ data: true });
+    sdkClient.mcp.status.mockResolvedValue({ data: {
+      'w2fail': { status: 'failed', error: 'MCP error -32000: Connection closed' },
+      rhythm: { status: 'connected' },
+    } });
+    const result = await svc.connectMcp('w2fail');
+    expect(result).toEqual({ connected: false, status: 'failed', error: 'MCP error -32000: Connection closed' });
+    expect(sdkClient.mcp.status).toHaveBeenCalledTimes(1);
+  });
+
+  it('connectMcp reports connected:false when the acknowledged server is absent from the status map', async () => {
+    sdkClient.mcp.auth.start.mockResolvedValue({ data: {} });
+    sdkClient.mcp.connect.mockResolvedValue({ data: true });
+    sdkClient.mcp.status.mockResolvedValue({ data: { rhythm: { status: 'connected' } } });
+    expect(await svc.connectMcp('vanished')).toEqual({ connected: false, status: 'absent' });
   });
 
   it('connectMcp throws AppError(502) when connect errors and auth.start yields no url', async () => {

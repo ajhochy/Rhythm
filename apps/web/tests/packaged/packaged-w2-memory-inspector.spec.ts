@@ -27,7 +27,8 @@ if (!manifestPath) {
   const note = w2MemoryNote(api, nonce => [
     `[smoke] w2 long memory ${nonce} head line`,
     `Search key ${key}.`,
-    ...Array.from({ length: 80 }, (_, index) => `Paragraph ${index + 1} of the disposable long qualification note ${nonce} repeats harmless filler text.`),
+    // 55 paragraphs ≈ 6.9 KB: long enough to outgrow any row/title excerpt, under the 8 KB note bound.
+    ...Array.from({ length: 55 }, (_, index) => `Paragraph ${index + 1} of the disposable long qualification note ${nonce} repeats harmless filler text.`),
     `Final line ${tail}.`,
   ].join('\n\n'));
   expect(note.content.length, 'the note must be long enough to exceed any row/title excerpt').toBeGreaterThan(6_000);
@@ -48,7 +49,7 @@ if (!manifestPath) {
     expect((await heading.innerText()).length, 'the title stays bounded for a long body').toBeLessThanOrEqual(81);
     const body = page.getByTestId('brain-memory-content');
     await expect(body).toContainText(`[smoke] w2 long memory ${note.nonce} head line`);
-    await expect(body).toContainText('Paragraph 80 of the disposable long qualification note');
+    await expect(body).toContainText('Paragraph 55 of the disposable long qualification note');
     await expect(body).toContainText(tail);
 
     // The search lane is a different server read; its hit must still be the full note.

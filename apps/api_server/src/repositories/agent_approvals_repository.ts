@@ -148,21 +148,32 @@ export class AgentApprovalsRepository {
     return row ? rowToModel(row) : null;
   }
 
-  /** Defaults to pending-only (the notification panel's primary view). Pass null for all statuses. */
-  list(status: AgentApprovalStatus | null = 'pending'): AgentApproval[] {
-    const rows = status
-      ? (getDb()
-          .prepare(
-            // An expired pending card can never be approved, so the queue doesn't show it (history still does).
-            `SELECT * FROM agent_approvals WHERE status = ?
-               AND (? <> 'pending' OR expires_at IS NULL OR expires_at > ?)
-             ORDER BY created_at DESC`,
-          )
-          .all(status, status, new Date().toISOString()) as Record<string, unknown>[])
-      : (getDb().prepare('SELECT * FROM agent_approvals ORDER BY created_at DESC').all() as Record<
-          string,
-          unknown
-        >[]);
+  /**
+   * Defaults to pending-only (the notification panel's primary view). Pass null for all statuses.
+   * ownerUserId scopes like the paged session history: the caller's cards, cards whose session
+   * has no owner, and cards with no session. Undefined = unscoped (bearer-less AGENT_LOCAL and
+   * internal callers such as creative_installer / hermes_notify_service).
+   */
+  list(status: AgentApprovalStatus | null = 'pending', ownerUserId?: number): AgentApproval[] {
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+    if (status) {
+      // An expired pending card can never be approved, so the queue doesn't show it (history still does).
+      clauses.push(`a.status = ?`, `(? <> 'pending' OR a.expires_at IS NULL OR a.expires_at > ?)`);
+      params.push(status, status, new Date().toISOString());
+    }
+    if (ownerUserId !== undefined) {
+      clauses.push('(s.owner_user_id IS NULL OR s.owner_user_id = ?)');
+      params.push(ownerUserId);
+    }
+    const rows = getDb()
+      .prepare(
+        `SELECT a.* FROM agent_approvals a
+           LEFT JOIN agent_sessions s ON s.id = a.session_id
+         ${clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''}
+         ORDER BY a.created_at DESC`,
+      )
+      .all(...params) as Record<string, unknown>[];
     return rows.map(rowToModel);
   }
 

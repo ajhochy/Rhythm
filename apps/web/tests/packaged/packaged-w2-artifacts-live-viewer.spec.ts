@@ -112,7 +112,10 @@ if (!manifestPath) {
       // The tab preference is per identity and durable: a fresh document restores it and re-renders the saved state.
       await page.goto('rhythm://app/index.html#/dashboard');
       await page.reload();
-      await expect(page.locator(`[role="tab"][data-artifact-id="${id}"]`)).toHaveAttribute('aria-label', title);
+      // Regression caught: Electron's currentSession handed the renderer the user frozen at sign-in, so
+      // artifactTabIds saved during the session were lost on reload; main.tsx now re-reads /auth/me.
+      await expect(page.locator(`[role="tab"][data-artifact-id="${id}"]`), 'a reload must restore this identity\'s persisted artifact tab')
+        .toHaveAttribute('aria-label', title);
       await page.locator(`[role="tab"][data-artifact-id="${id}"]`).click();
       await expect(frame.locator('#out')).toHaveText(refused);
       await expect(frame.locator('#out')).toContainText(`|get:2:${JSON.stringify({ marker })}`);
@@ -165,7 +168,8 @@ if (!manifestPath) {
       expect(response.request().headers().authorization).toBe(`Bearer ${token}`);
       expect(response.request().postDataJSON()).toEqual({ operation: 'list_service_types' });
       expect(await response.json()).toEqual({ error: { code: 'pco_not_connected', message: 'Planning Center is not connected' } });
-      await expect(frame.locator('#out')).toContainText(/^pco:(?!allowed)[^|]*Planning Center is not connected/);
+      // The host relays the API's stable error code to the frame, never a success.
+      await expect(frame.locator('#out')).toHaveText(/^pco:(Error: )?pco_not_connected\|/);
     } finally { await cleanup(page, ids, [title]); }
   });
 

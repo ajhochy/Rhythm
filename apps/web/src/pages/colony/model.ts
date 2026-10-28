@@ -15,6 +15,8 @@ export type ColonyThread = {
   lastActivityAt?: number;
   parentId?: string | null;
   archived?: boolean;
+  /** Bot Crossing's own durable archive mark, read by main from the owned state store. */
+  colonyArchived?: boolean;
   navigationReason?: string;
   stale?: boolean;
   checkout?: { repositoryId?: string; path?: string; missing?: boolean; kind?: string };

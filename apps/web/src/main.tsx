@@ -4,6 +4,7 @@ import { App } from './App';
 import { FixtureProvider } from './store';
 import { composeGateway } from './gateway';
 import { ensureRhythmMcp } from './gateway/mcp';
+import { refreshSessionUser } from './gateway/session-user';
 import { GatewayProvider } from './gateway/context';
 import { AuthUserProvider, GoogleSignIn, type AuthLoginResponse, type AuthUser, type DesktopAuthBridge } from './gateway/auth';
 import './styles.css';
@@ -113,7 +114,11 @@ try {
           return pending;
         };
         void mcpReady().catch((error) => console.warn('[rhythm-mcp] ensure failed', error));
-        try { renderGateway(login.sessionToken, login.user, mcpReady); } catch (error) { renderStartupError(error); }
+        // A restored session carries the user frozen at sign-in; render with the server's current record
+        // (e.g. artifact tabs saved since) so identity-bound preferences restore. Failure keeps the cached user.
+        void refreshSessionUser(login, productionApiBase).then((user) => {
+          try { renderGateway(login.sessionToken, user, mcpReady); } catch (error) { renderStartupError(error); }
+        });
       };
       const renderSignIn = () => root.render(<React.StrictMode><GoogleSignIn auth={runtimeGateway?.auth} onAuthenticated={onAuthenticated} /></React.StrictMode>);
       const restore = runtimeGateway?.auth?.currentSession;

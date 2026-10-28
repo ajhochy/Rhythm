@@ -23,14 +23,21 @@ test('MCP Reconnect answered ok:false reports an error, never "<name> connected.
   const failed = outcome('w2fail', { ok: false, authorizationUrl: null });
   assert.equal('notice' in failed, false);
   assert.match(failed.error, /^w2fail did not connect\./);
-  assert.deepEqual(outcome('w2live', { ok: true, authorizationUrl: null }), { notice: 'w2live connected.' });
+  // Bug caught (packaged a0fe4c64b3): POST /connect answered {ok:true} while GET /opencode/mcp still
+  // reported the server failed ("MCP error -32000: Connection closed"), and the UI said "connected.".
+  const acknowledgedButFailed = outcome('w2fail', { ok: true, authorizationUrl: null }, 'failed');
+  assert.equal('notice' in acknowledgedButFailed, false);
+  assert.match(acknowledgedButFailed.error, /^w2fail did not connect \(failed\)\./);
+  assert.equal('notice' in outcome('w2gone', { ok: true, authorizationUrl: null }, null), false);
+  assert.deepEqual(outcome('w2live', { ok: true, authorizationUrl: null }, 'connected'), { notice: 'w2live connected.' });
   assert.deepEqual(outcome('canva', { ok: false, authorizationUrl: 'https://example.invalid/auth' }),
     { notice: 'canva requires browser authorization.' });
 });
 
 test('MCP connect handler routes through the outcome decision', () => {
   // Regression caught: the helper exists but the handler still hard-codes the success notice.
-  assert.match(runMcpAction, /const outcome = mcpConnectOutcome\(server\.name, result\);/);
+  assert.match(runMcpAction, /\(await mcp\.list\(\)\)\.find\(\(entry\) => entry\.name === server\.name\)\?\.status \?\? null/);
+  assert.match(runMcpAction, /const outcome = mcpConnectOutcome\(server\.name, result, observed\);/);
   assert.match(runMcpAction, /if \('error' in outcome\) setMcpActionError\(outcome\.error\); else setActionNotice\('mcp', outcome\.notice\);/);
   assert.equal(runMcpAction.includes('`${server.name} connected.`'), false);
 });

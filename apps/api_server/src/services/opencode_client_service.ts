@@ -5599,7 +5599,7 @@ function validFiniteExecutionPermissionRules(
    */
   async connectMcp(
     name: string,
-  ): Promise<{ connected: boolean; authorizationUrl?: string }> {
+  ): Promise<{ connected: boolean; authorizationUrl?: string; status?: string; error?: string }> {
     const client = this.requireClient();
     // OAuth-needing servers (e.g. canva, notion) report connect:true while they
     // still require interactive sign-in, so the consent URL — not connect's
@@ -5628,7 +5628,12 @@ function validFiniteExecutionPermissionRules(
         `connectMcp failed for ${name}: ${JSON.stringify(raw.error)}`,
       );
     }
-    return { connected: raw.data === true };
+    if (raw.data !== true) return { connected: false };
+    // The engine acknowledges connect for a local server whose process then exits, so `true`
+    // only means "attempted". One status read (the list's own call) decides; no polling.
+    const entry = (await this.listMcp())[name] as { status?: string; error?: string } | undefined;
+    if (entry?.status === 'connected') return { connected: true };
+    return { connected: false, status: entry?.status ?? 'absent', ...(entry?.error ? { error: entry.error } : {}) };
   }
 
   /**

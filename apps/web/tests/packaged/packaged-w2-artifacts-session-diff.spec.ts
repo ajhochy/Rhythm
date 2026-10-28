@@ -5,7 +5,7 @@ import { mkdtemp } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
 import { test as unverified } from '@playwright/test';
-import { test, expect, API, ENGINE, localRows, type Row } from './feature-test';
+import { test, expect, expectOwnedEngineRestart, API, ENGINE, localRows, type Row } from './feature-test';
 import { agentSocket, assertOwnedPath, engineMessages, privateActor } from './helpers/w2-research-owned';
 
 // No paid model: a loopback synthetic Anthropic-compatible provider (the same technique as
@@ -116,6 +116,8 @@ if (!manifestPath) {
     const address = provider.address();
     if (!address || typeof address === 'string') throw new Error('Synthetic provider failed to bind');
     patched = true;
+    // The global-config rewrite and /system/refresh reload the engine; its transient MCP re-registration lines are owned here.
+    expectOwnedEngineRestart();
     await json(`${ENGINE}/global/config`, { method: 'PATCH', body: JSON.stringify({ provider: { [providerId]: {
       npm: '@ai-sdk/anthropic', name: '[smoke] synthetic diff provider',
       options: { apiKey: 'synthetic-only', baseURL: `http://127.0.0.1:${address.port}/v1` },
@@ -152,8 +154,11 @@ if (!manifestPath) {
     void diffRead.catch(() => {});
     await page.reload();
     await page.getByTestId(`session-${row.id}`).click();
-    const tab = page.getByTestId('inspector-changes');
-    await (await tab.isVisible() ? tab : page.getByTestId('inspector-collapsed-changes')).click();
+    await expect(page.getByTestId(`session-${row.id}`)).toHaveAttribute('aria-current', 'true');
+    // The Agents inspector starts collapsed (display:none); open it through its real Details control.
+    const details = page.getByTestId('session-details');
+    if (await details.getAttribute('aria-expanded') !== 'true') await details.click();
+    await page.getByTestId('inspector-changes').click();
     const panel = page.getByTestId('changes-panel');
     await expect(panel).toBeVisible();
     expect((await diffRead).status()).toBe(200);

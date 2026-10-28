@@ -156,7 +156,9 @@ export class AgentApprovalsController {
         throw AppError.badRequest('status must be one of pending, approved, rejected, all');
       }
 
-      res.json(repo.list(status).map(withApprovalLane));
+      // Same owner resolution as the paged agent-sessions list: req.auth (desktop, cloud or mobile
+      // device bearer) scopes to own + ownerless; no bearer leaves it unscoped.
+      res.json(repo.list(status, req.auth?.user.id).map(withApprovalLane));
     } catch (err) {
       next(err);
     }
@@ -177,7 +179,15 @@ export class AgentApprovalsController {
         throw AppError.unauthorized('Authenticated human identity is required');
       }
       const existing = repo.getById(id);
-      if (!existing || existing.status !== 'pending') {
+      // Another user's card is reported exactly like a missing one, so ids are not an oracle.
+      const ownerUserId = existing?.sessionId
+        ? (sessions.findById(existing.sessionId)?.ownerUserId ?? null)
+        : null;
+      if (
+        !existing ||
+        existing.status !== 'pending' ||
+        (ownerUserId !== null && ownerUserId !== actorUser.id)
+      ) {
         throw AppError.notFound(
           'agent approval (or it is no longer pending)',
         );

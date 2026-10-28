@@ -292,10 +292,15 @@ const mcpStatusPresentation = (status: string) => {
   };
 };
 
-/** A connect/reconnect the server answered `ok:false` (and no OAuth URL) did not connect. */
-export function mcpConnectOutcome(name: string, result: { ok: boolean; authorizationUrl: string | null }): { notice: string } | { error: string } {
+/**
+ * Connect/reconnect outcome. The engine can acknowledge a connect (`ok:true`) for a server that
+ * stays failed, so success also requires the re-read status (`observed`) to be connected.
+ */
+export function mcpConnectOutcome(name: string, result: { ok: boolean; authorizationUrl: string | null },
+  observed?: string | null): { notice: string } | { error: string } {
   if (result.authorizationUrl) return { notice: `${name} requires browser authorization.` };
-  return result.ok ? { notice: `${name} connected.` } : { error: `${name} did not connect. Check its command or configuration, then retry.` };
+  if (result.ok && (observed === undefined || observed === 'connected')) return { notice: `${name} connected.` };
+  return { error: `${name} did not connect${observed ? ` (${observed})` : ''}. Check its command or configuration, then retry.` };
 }
 
 // Inspector header fact line: a sanitized locator only (program name / host —
@@ -1006,7 +1011,10 @@ export function LiveSettingsTool({ Frame }: AgentSettingsToolProps) {
       if (action === 'connect') {
         const result = await mcp.connect(server.name);
         if (result.authorizationUrl) setMcpAuthorization({ name: server.name, url: result.authorizationUrl });
-        const outcome = mcpConnectOutcome(server.name, result);
+        const observed = result.ok && !result.authorizationUrl
+          ? (await mcp.list()).find((entry) => entry.name === server.name)?.status ?? null
+          : undefined;
+        const outcome = mcpConnectOutcome(server.name, result, observed);
         if ('error' in outcome) setMcpActionError(outcome.error); else setActionNotice('mcp', outcome.notice);
       } else {
         await mcp.disconnect(server.name);

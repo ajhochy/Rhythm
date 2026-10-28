@@ -2,8 +2,8 @@
 // Every row is nonce-owned in the disposable qualification DB and removed by exact id.
 import { randomUUID } from 'node:crypto';
 import type { Page, Response } from '@playwright/test';
-import { API, expect, localRows, ObservedApi, responseFor, test } from './feature-test';
-import { openFixtureDb, openSessionInspector, requireDisposableFixture } from './helpers/w2-sessions-fixture';
+import { API, expect, expectOwnedApiErrorLine, localRows, ObservedApi, responseFor, test } from './feature-test';
+import { expandRailGroup, openFixtureDb, openSessionInspector, preserveRailGroups, requireDisposableFixture } from './helpers/w2-sessions-fixture';
 
 // apps/api_server/src/services/mobile_transcript_bounds.ts PAGE_BUDGET_BYTES / PART_BODY_LIMIT_BYTES.
 const PAGE_BUDGET_BYTES = 4 * 1024 * 1024;
@@ -105,8 +105,10 @@ test('[AI GAP:transcript-byte-bounds] historical inline attachments stay under t
   const seed = [plain(1, 'input'), plain(2, 'output'), plain(3, 'input'), withAttachment(4, OVERSIZED),
     withAttachment(5, LARGE), withAttachment(6, LARGE), withAttachment(7, LARGE), plain(8, 'output')];
   let seeded = false;
+  let restoreRail: (() => Promise<void>) | undefined;
   try {
     const api = await openAgents(page);
+    restoreRail = await preserveRailGroups(page);
     insertSessions(manifest.dbPath, [session], manifest.fixtureRoot);
     seeded = true;
     const ids = insertMessages(manifest.dbPath, session.id, seed);
@@ -152,6 +154,8 @@ test('[AI GAP:transcript-byte-bounds] historical inline attachments stay under t
 
     // UI: the real detail request is under budget and renders the newest page only.
     await page.reload();
+    // The seeded session has no project; its rail group may have been left collapsed by an earlier case.
+    await expandRailGroup(page);
     const detail = responseFor(page, 'GET', `/agent-sessions/${session.id}`);
     await page.getByTestId(`session-${session.id}`).click();
     const detailResponse = await detail;
@@ -187,6 +191,7 @@ test('[AI GAP:transcript-byte-bounds] historical inline attachments stay under t
     await expect(page.getByTestId('load-older'), 'the final page must end pagination').toHaveCount(0);
   } finally {
     await page.unrouteAll({ behavior: 'wait' });
+    await restoreRail?.();
     await page.goto('rhythm://app/index.html#/tasks');
     if (seeded) deleteSeeded(manifest.dbPath, [session]);
   }
@@ -208,8 +213,10 @@ test('[AI GAP:served-model-provenance] Session Details projects historical unsta
     tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }, ...(served ? { served: { modelID: served } } : {}) });
   const datedServed = 'gpt-6-luna-2026-09-15';
   let seeded = false;
+  let restoreRail: (() => Promise<void>) | undefined;
   try {
     await openAgents(page);
+    restoreRail = await preserveRailGroups(page);
     insertSessions(manifest.dbPath, rows, manifest.fixtureRoot);
     seeded = true;
     // Pre-capture history: two step-finish parts with no served identity and no ledger rows.
@@ -245,6 +252,7 @@ test('[AI GAP:served-model-provenance] Session Details projects historical unsta
     await page.reload();
     for (const pass of ['initial', 'after reload'] as const) {
       if (pass === 'after reload') await page.reload();
+      await expandRailGroup(page);
       for (const row of rows) {
         const projection = responseFor(page, 'GET', `/agent-sessions/${row.id}/model-provenance`);
         await openSessionInspector(page, row.id, 'context');
@@ -271,6 +279,7 @@ test('[AI GAP:served-model-provenance] Session Details projects historical unsta
       }
     }
   } finally {
+    await restoreRail?.();
     await page.goto('rhythm://app/index.html#/tasks');
     if (seeded) deleteSeeded(manifest.dbPath, rows);
   }
@@ -291,8 +300,10 @@ test('[AI GAP:sessions-crud] a second synthetic owner\'s sessions never appear i
   const foreignScheduled: SeedSession = { id: randomUUID(), name: `[smoke] ${tag} foreign scheduled`, ownerUserId: foreignUser.id, category: 'scheduled', isSystem: 1, modelId: null, providerId: null };
   const rows = [own, foreignChat, foreignScheduled];
   let seeded = false;
+  let restoreRail: (() => Promise<void>) | undefined;
   try {
     const api = await openAgents(page);
+    restoreRail = await preserveRailGroups(page);
     expect(await api.json<{ user: { id: number } }>('/auth/me')).toMatchObject({ user: { id: manifest.ownerUserId } });
     const db = openFixtureDb(manifest.dbPath);
     try {
@@ -300,6 +311,12 @@ test('[AI GAP:sessions-crud] a second synthetic owner\'s sessions never appear i
       db.prepare('INSERT INTO users (id,name,email) VALUES (?,?,?)').run(foreignUser.id, foreignUser.name, foreignUser.email);
     } finally { db.close(); }
     seeded = true;
+    // A desktop reader outside the traced page (observed a0fe4c64b3: one read of the seeded foreign chat by id,
+    // then its /messages?limit=200) is refused by the owner check. Permit exactly that refusal per foreign row.
+    for (const row of [foreignChat, foreignScheduled]) {
+      expectOwnedApiErrorLine(`[api_server] [ERROR] Handled NOT_FOUND GET /agent-sessions/${row.id} — AgentSession not found { authUserId: ${manifest.ownerUserId} }`);
+      expectOwnedApiErrorLine(`[api_server] [ERROR] Handled NOT_FOUND GET /agent-sessions/${row.id}/messages?limit=200 — AgentSession not found { authUserId: ${manifest.ownerUserId} }`);
+    }
     insertSessions(manifest.dbPath, rows, manifest.fixtureRoot);
     expect(localRows(`SELECT id,owner_user_id FROM agent_sessions WHERE name LIKE ? ORDER BY name`, `[smoke] ${tag}%`))
       .toEqual([{ id: foreignChat.id, owner_user_id: foreignUser.id }, { id: foreignScheduled.id, owner_user_id: foreignUser.id }, { id: own.id, owner_user_id: manifest.ownerUserId }]);
@@ -311,14 +328,19 @@ test('[AI GAP:sessions-crud] a second synthetic owner\'s sessions never appear i
     expect(scheduled.sessions).toEqual([]);
 
     await page.reload();
+    // Expanded, so a leaked foreign row would actually render in the No-project group.
+    await expandRailGroup(page);
     await expect(page.getByTestId(`session-${own.id}`)).toContainText(own.name);
     await expect(page.getByTestId(`session-${foreignChat.id}`)).toHaveCount(0);
     await page.getByTestId('scope-scheduled').click();
     await expect(page.getByTestId('scope-scheduled')).toHaveAttribute('aria-selected', 'true');
+    const unassignedScheduled = page.getByTestId('group-project-');
+    if (await unassignedScheduled.count()) await expandRailGroup(page);
     await expect(page.getByTestId(`session-${foreignScheduled.id}`)).toHaveCount(0);
     await page.getByTestId('scope-chats').click();
     await expect(page.getByTestId(`session-${own.id}`)).toBeVisible();
   } finally {
+    await restoreRail?.();
     await page.goto('rhythm://app/index.html#/tasks');
     if (seeded) deleteSeeded(manifest.dbPath, rows, foreignUser);
     expect(localRows('SELECT id FROM users WHERE id=?', foreignUser.id)).toEqual([]);

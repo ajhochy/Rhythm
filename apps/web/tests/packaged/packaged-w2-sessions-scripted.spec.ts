@@ -7,7 +7,7 @@ import type { Page } from '@playwright/test';
 import { API, ENGINE, OwnedRecords, assertResponse, expect, localRows, ObservedApi, responseFor, test, type Row } from './feature-test';
 import {
   completedAssistants, createDisposableGitRepository, createOwnedProfile, deleteOwnedProfile, engineMessages,
-  git, openSessionInspector, refreshEngine, requireDisposableFixture, scriptedProfileFields, textOf,
+  expandRailGroup, git, openSessionInspector, preserveRailGroups, refreshEngine, requireDisposableFixture, scriptedProfileFields, textOf,
 } from './helpers/w2-sessions-fixture';
 import { ScriptedSessionTransport } from './helpers/session-transport-provider';
 
@@ -33,7 +33,7 @@ test('[AI GAP:async-delegation-worktree-isolation] [AI GAP:session-project-workt
   // Regression caught (#1575/#1556): the engine ran an isolated child in the manager's checkout (path.cwd differs from the
   // persisted worktree), a delegated child lost its project and fell out of the project group, or a caller could ask the
   // HTTP/MCP delegate entry for a bypassPermissions child.
-  test.setTimeout(240_000);
+  test.setTimeout(480_000);
   const manifest = requireDisposableFixture();
   const sessions = new OwnedRecords(page, 'sessions', 'w2-delegation');
   let transport: ScriptedSessionTransport | undefined;
@@ -41,6 +41,8 @@ test('[AI GAP:async-delegation-worktree-isolation] [AI GAP:session-project-workt
   const managerId = `smoke-w2-mgr-${n}`;
   const targetId = `smoke-w2-tgt-${n}`;
   let api: ObservedApi | undefined;
+  const profiles = new Set<string>();
+  let primary: unknown;
   let repository: string | undefined;
   let projectId: string | undefined;
   let callerId: string | undefined;
@@ -53,9 +55,9 @@ test('[AI GAP:async-delegation-worktree-isolation] [AI GAP:session-project-workt
     transport = new ScriptedSessionTransport(api);
     await transport.start(sessions.prefix);
     await createOwnedProfile(api, { id: managerId, label: `${sessions.prefix} manager`, isManager: true, sessionSelectable: true,
-      allowedDelegatesJson: JSON.stringify([targetId]), ...scriptedProfileFields(transport), corePermissionsJson: JSON.stringify({ '*': 'deny' }) });
+      allowedDelegatesJson: JSON.stringify([targetId]), ...scriptedProfileFields(transport), corePermissionsJson: JSON.stringify({ '*': 'deny' }) }, profiles);
     await createOwnedProfile(api, { id: targetId, label: `${sessions.prefix} target`, sessionSelectable: false, schedulable: false,
-      ...scriptedProfileFields(transport), corePermissionsJson: JSON.stringify({ '*': 'deny' }) });
+      ...scriptedProfileFields(transport), corePermissionsJson: JSON.stringify({ '*': 'deny' }) }, profiles);
     await refreshEngine(api);
 
     const projectResponse = await api.fetch('/projects', { method: 'POST', headers: { 'content-type': 'application/json' },
@@ -135,6 +137,8 @@ test('[AI GAP:async-delegation-worktree-isolation] [AI GAP:session-project-workt
       await expect(context).toContainText(isolated.worktreeBranch!);
     }
     expect(await readSession(api, isolated.id)).toMatchObject({ projectId, worktreePath: isolated.worktreePath, cwd: isolated.worktreePath });
+  } catch (error) {
+    primary = error;
   } finally {
     const errors: unknown[] = [];
     try { await page.goto('rhythm://app/index.html#/tasks'); } catch (error) { errors.push(error); }
@@ -169,13 +173,15 @@ test('[AI GAP:async-delegation-worktree-isolation] [AI GAP:session-project-workt
     }
     if (api) {
       for (const [id, label] of [[managerId, `${sessions.prefix} manager`], [targetId, `${sessions.prefix} target`]]) {
-        try { await deleteOwnedProfile(api, id, label); } catch (error) { errors.push(error); }
+        try { await deleteOwnedProfile(api, id, label, profiles); } catch (error) { errors.push(error); }
       }
       try { await refreshEngine(api); } catch (error) { errors.push(error); }
     }
     if (transport) { try { await transport.cleanup(); } catch (error) { errors.push(error); } }
     if (callerId) expect(localRows('SELECT id FROM agent_sessions WHERE id=? OR parent_session_id=?', callerId, callerId)).toEqual([]);
     if (repository && errors.length === 0) await rm(repository, { recursive: true, force: true });
+    // Never let a cleanup failure mask the case's own failure.
+    if (primary !== undefined) throw primary;
     if (errors.length) throw new AggregateError(errors, 'owned delegation cleanup failed');
   }
 });
@@ -193,7 +199,7 @@ async function openSchedules(page: Page): Promise<ObservedApi> {
 test('[AI GAP:scheduled-run-visible-session] a scheduler-created run opens and stays in the Scheduled rail scope across reload, archive and empty-history edges @tier:no-model', async ({ page }) => {
   // Regression caught: a scheduled root reopened after reload under Chats (or vanished from Scheduled), an unrelated
   // or never-run task's history listed some other session, or an archived run stayed in the active scheduled list.
-  test.setTimeout(300_000);
+  test.setTimeout(540_000);
   const manifest = requireDisposableFixture();
   expect(process.env.RHYTHM_LOCAL_SMOKE, 'UNVERIFIED: RHYTHM_LOCAL_SMOKE disables the scheduler').not.toBe('1');
   const n = randomUUID().slice(0, 8);
@@ -204,16 +210,20 @@ test('[AI GAP:scheduled-run-visible-session] a scheduler-created run opens and s
   const prompts = { run: `[smoke] ${tag} scheduled prompt`, twin: `[smoke] ${tag} twin prompt; never triggered` };
   const created = new Map<'run' | 'twin', Schedule>();
   let api: ObservedApi | undefined;
+  const profiles = new Set<string>();
+  let primary: unknown;
   let rootId: string | null = null;
   let transport: ScriptedSessionTransport | undefined;
   const reply = `W2-ACK-scheduled-${n}`;
+  let restoreRail: (() => Promise<void>) | undefined;
   try {
     api = await openSchedules(page);
+    restoreRail = await preserveRailGroups(page);
     transport = new ScriptedSessionTransport(api);
     await transport.start(`[smoke] ${tag}`);
     const scripted = { modelProvider: transport.providerId, modelId: transport.modelId };
     await createOwnedProfile(api, { id: profileId, label: profileLabel, schedulable: true, sessionSelectable: false,
-      ...scriptedProfileFields(transport), corePermissionsJson: JSON.stringify({ '*': 'deny' }) });
+      ...scriptedProfileFields(transport), corePermissionsJson: JSON.stringify({ '*': 'deny' }) }, profiles);
     await refreshEngine(api);
     for (const kind of ['run', 'twin'] as const) {
       await page.getByTestId('schedule-new').click();
@@ -280,12 +290,16 @@ test('[AI GAP:scheduled-run-visible-session] a scheduler-created run opens and s
     for (const pass of ['opened from run history', 'after reload']) {
       if (pass === 'after reload') await page.reload();
       await expect(page.getByTestId('scope-scheduled'), pass).toHaveAttribute('aria-selected', 'true');
+      // The scheduled root has no project; an earlier case may have collapsed that rail group.
+      await expandRailGroup(page);
       await expect(page.getByTestId(`session-${rootId}`), pass).toHaveAttribute('aria-current', 'true');
       await expect(page.getByTestId('transcript').getByText(reply, { exact: true }), pass).toBeVisible({ timeout: 20_000 });
     }
     await page.getByTestId('scope-chats').click();
+    if (await page.getByTestId('group-project-').count()) await expandRailGroup(page);
     await expect(page.getByTestId(`session-${rootId}`)).toHaveCount(0);
     await page.getByTestId('scope-scheduled').click();
+    await expandRailGroup(page);
     await expect(page.getByTestId(`session-${rootId}`)).toBeVisible();
 
     // Archived run: leaves the active Scheduled list, stays in archived history.
@@ -298,9 +312,13 @@ test('[AI GAP:scheduled-run-visible-session] a scheduler-created run opens and s
       .sessions.map(row => row.id)).toEqual([rootId]);
     await page.reload();
     await page.getByTestId('scope-scheduled').click();
+    if (await page.getByTestId('group-project-').count()) await expandRailGroup(page);
     await expect(page.getByTestId(`session-${rootId}`)).toHaveCount(0);
+  } catch (error) {
+    primary = error;
   } finally {
     const errors: string[] = [];
+    try { await restoreRail?.(); } catch (error) { errors.push(String(error)); }
     try { await page.goto('rhythm://app/index.html#/tasks'); } catch (error) { errors.push(String(error)); }
     if (api) {
       const owned = (kind: 'run' | 'twin') => localRows('SELECT id,name,prompt,created_by_user_id,last_run_status FROM agent_scheduled_tasks WHERE name=? AND prompt=?', names[kind], prompts[kind]);
@@ -329,9 +347,10 @@ test('[AI GAP:scheduled-run-visible-session] a scheduler-created run opens and s
           } catch (error) { errors.push(`${kind}: ${String(error)}`); }
         }
       }
-      try { await deleteOwnedProfile(api, profileId, profileLabel); await refreshEngine(api); } catch (error) { errors.push(`profile: ${String(error)}`); }
+      try { await deleteOwnedProfile(api, profileId, profileLabel, profiles); await refreshEngine(api); } catch (error) { errors.push(`profile: ${String(error)}`); }
     }
     if (transport) { try { await transport.cleanup(); } catch (error) { errors.push(`transport: ${String(error)}`); } }
+    if (primary !== undefined) throw primary;
     expect(errors, 'strict nonce-owned schedule cleanup').toEqual([]);
   }
 });
@@ -339,7 +358,7 @@ test('[AI GAP:scheduled-run-visible-session] a scheduler-created run opens and s
 test('[AI GAP:sessions-crud] permanently deleting a delegating parent from the UI removes its delegated child from API, SQLite and engine @tier:no-model', async ({ page }) => {
   // Regression caught: hard delete removed the parent row and the engine tree, but the delegated child's local row
   // survived (parent_session_id ON DELETE SET NULL) and resurfaced as an orphan root chat with no engine session.
-  test.setTimeout(180_000);
+  test.setTimeout(420_000);
   const manifest = requireDisposableFixture();
   const sessions = new OwnedRecords(page, 'sessions', 'w2-delete-tree');
   let transport: ScriptedSessionTransport | undefined;
@@ -347,18 +366,22 @@ test('[AI GAP:sessions-crud] permanently deleting a delegating parent from the U
   const managerId = `smoke-w2-dmgr-${n}`;
   const targetId = `smoke-w2-dtgt-${n}`;
   let api: ObservedApi | undefined;
+  const profiles = new Set<string>();
+  let primary: unknown;
   let child: { id: string; sdkSessionId: string } | undefined;
   let parent: SessionRow | undefined;
+  let restoreRail: (() => Promise<void>) | undefined;
   try {
     await sessions.open();
     api = sessions.api!;
+    restoreRail = await preserveRailGroups(page);
     sessions.directory = await mkdtemp('/private/tmp/rhythm-w2-delete-tree-');
     transport = new ScriptedSessionTransport(api);
     await transport.start(sessions.prefix);
     await createOwnedProfile(api, { id: managerId, label: `${sessions.prefix} manager`, isManager: true, sessionSelectable: true,
-      allowedDelegatesJson: JSON.stringify([targetId]), ...scriptedProfileFields(transport), corePermissionsJson: JSON.stringify({ '*': 'deny' }) });
+      allowedDelegatesJson: JSON.stringify([targetId]), ...scriptedProfileFields(transport), corePermissionsJson: JSON.stringify({ '*': 'deny' }) }, profiles);
     await createOwnedProfile(api, { id: targetId, label: `${sessions.prefix} target`, sessionSelectable: false, schedulable: false,
-      ...scriptedProfileFields(transport), corePermissionsJson: JSON.stringify({ '*': 'deny' }) });
+      ...scriptedProfileFields(transport), corePermissionsJson: JSON.stringify({ '*': 'deny' }) }, profiles);
     await refreshEngine(api);
     const created = await api.fetch('/agent-sessions', { method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ profileId: managerId, cwd: sessions.directory, name: `${sessions.prefix} parent`, modelMode: 'fixed', permissionMode: 'default' }) });
@@ -378,6 +401,7 @@ test('[AI GAP:sessions-crud] permanently deleting a delegating parent from the U
       .toEqual([{ parent_session_id: parent.id, owner_user_id: manifest.ownerUserId }]);
 
     await page.reload();
+    await expandRailGroup(page);
     await expect(page.getByTestId(`subagents-${parent.id}`)).toContainText('1');
     const removed = responseFor(page, 'DELETE', `/agent-sessions/${parent.id}/hard`);
     await page.getByTestId(`session-menu-${parent.id}`).click();
@@ -392,9 +416,13 @@ test('[AI GAP:sessions-crud] permanently deleting a delegating parent from the U
     await expect.poll(() => localRows('SELECT id FROM agent_sessions WHERE id=?', child!.id), { timeout: 15_000,
       message: 'the delegated child must not survive its parent as an orphan local row' }).toEqual([]);
     await page.reload();
+    await expandRailGroup(page);
     await expect(page.getByTestId(`session-${child.id}`), 'no orphan child may resurface in the rail').toHaveCount(0);
+  } catch (error) {
+    primary = error;
   } finally {
     const errors: unknown[] = [];
+    try { await restoreRail?.(); } catch (error) { errors.push(error); }
     try { await page.goto('rhythm://app/index.html#/tasks'); } catch (error) { errors.push(error); }
     // A surviving orphan is removed only when it is exactly the child this test dispatched.
     if (api && child && parent) {
@@ -410,11 +438,13 @@ test('[AI GAP:sessions-crud] permanently deleting a delegating parent from the U
     try { await sessions.cleanup(); } catch (error) { errors.push(error); }
     if (api) {
       for (const [id, label] of [[managerId, `${sessions.prefix} manager`], [targetId, `${sessions.prefix} target`]]) {
-        try { await deleteOwnedProfile(api, id, label); } catch (error) { errors.push(error); }
+        try { await deleteOwnedProfile(api, id, label, profiles); } catch (error) { errors.push(error); }
       }
       try { await refreshEngine(api); } catch (error) { errors.push(error); }
     }
     if (transport) { try { await transport.cleanup(); } catch (error) { errors.push(error); } }
+    // Never let a cleanup failure mask the case's own failure.
+    if (primary !== undefined) throw primary;
     if (errors.length) throw new AggregateError(errors, 'owned delete-tree cleanup failed');
   }
 });

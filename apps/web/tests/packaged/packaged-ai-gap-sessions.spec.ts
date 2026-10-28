@@ -221,7 +221,8 @@ test('[P0] package worktree controls preserve project binding and change only th
 test('[P0] package busy prompts retain their real WebSocket and engine transcript order @tier:no-model', async ({ page }) => {
   // Regression caught: a held first turn lets later prompt frames overwrite or reorder the engine queue
   // (the #1424 sandbox once delivered QUEUE-1, QUEUE-3 and lost QUEUE-2), or dispatches them concurrently.
-  test.setTimeout(150_000);
+  // Two auth-watcher engine bounces (provider key write and removal) can each take a packaged cold start.
+  test.setTimeout(330_000);
   requireDisposableFixture();
   const sessions = new OwnedRecords(page, 'sessions', 'gap-busy-queue');
   let transport: ScriptedSessionTransport | undefined;

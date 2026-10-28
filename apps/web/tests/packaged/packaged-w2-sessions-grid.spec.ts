@@ -3,7 +3,7 @@
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Page } from '@playwright/test';
-import { API, ENGINE, expect, ObservedApi, responseFor, test, waitForApiEngineReadiness } from './feature-test';
+import { API, ENGINE, expect, expectOwnedEngineRestart, ObservedApi, reloadJsonFor, responseFor, test, waitForApiEngineReadiness } from './feature-test';
 import { listeningPid } from './packaged-app';
 import { requireDisposableFixture } from './helpers/w2-sessions-fixture';
 
@@ -25,13 +25,11 @@ function ownedGridFile() {
 }
 
 async function openRouting(page: Page, group: 'router-group-grid-accounts' | 'router-group-grid-engine'): Promise<{ api: ObservedApi; view: GridView }> {
-  const pending = responseFor(page, 'GET', '/agent-decisions/grid');
   await page.goto('rhythm://app/index.html#/tools/agent-settings?settingsSection=model-routing');
-  await page.reload();
-  const response = await pending;
+  // Bind to the reloaded document's own request: a goto-time GET's body is gone after the reload.
+  const { response, body: view } = await reloadJsonFor<GridView>(page, '/agent-decisions/grid');
   expect(response.status()).toBe(200);
   expect(new URL(response.url()).origin).toBe(API);
-  const view = await response.json() as GridView;
   await page.getByTestId(group).click();
   return { api: ObservedApi.from(response), view };
 }
@@ -134,6 +132,8 @@ test('[AI GAP:router-grid-policy] a saved Grid edit survives a real owned-runtim
     expect(await savedResponse.json()).toMatchObject({ source: 'file', coding_t1_prefer_astra: target });
     expect(JSON.parse(readFileSync(grid.file, 'utf8')).coding_t1_prefer_astra, 'the edit must be in the file the Grid engine loads').toBe(target);
 
+    // Deliberate owned-runtime restart: permits only the API's transient bridge-reattach lines.
+    expectOwnedEngineRestart();
     const apiPid = listeningPid(4001);
     const enginePid = listeningPid(4096);
     expect(apiPid, 'the owned API must be listening before restart').not.toBe('');

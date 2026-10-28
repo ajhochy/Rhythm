@@ -151,13 +151,8 @@ test('[P0] coordinator: open-run and confirmed Stop cancel exactly that run, wit
   }
 });
 
-gap('[P0] coordinator: UNVERIFIED needs-you run shows its question and Stop withdraws it @tier:no-model', () => {
-  // Would catch stopping only the root while specialists keep running or stale question/approval cards remaining actionable.
-  throw new Error('UNVERIFIED: "Needs you" comes only from the stream bridge\'s in-memory pending permission/question maps, '
-    + 'filled by engine permission.asked/question.asked events that only a real model tool call emits; a seeded row cannot '
-    + 'produce one. Requires a paid-model run whose workflow child hits an ask-gated tool (two-goal setup), then Stop and '
-    + 'assert GET /agent-sessions/:child/pending-permissions is empty, the engine child is aborted, and no wake arrives.');
-});
+// Needs-you + confirmed Stop is proven in packaged-w2-questions-coordinator.spec.ts: a scripted tool call makes the real
+// engine raise question.asked/permission.asked, so no paid model or seeded pending row is needed.
 
 test('[P0] coordinator: restart preserves runs and emits no duplicate report @tier:no-model', async ({ page, sessions, packaged }) => {
   // Catches losing durable membership or replaying notifications after restart.

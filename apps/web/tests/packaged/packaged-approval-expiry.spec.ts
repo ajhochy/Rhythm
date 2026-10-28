@@ -116,6 +116,8 @@ if (!manifestPath) {
       sessionId = session.id;
       const sdkSessionId = String(session.sdkSessionId), cwd = String(session.cwd);
       expect(session.sdkSessionId, 'security binding requires the real engine session identity').toEqual(expect.any(String));
+      // Owner-scoped approval reads/decisions show a session-bound card only to that session's owner.
+      expect(localRows('SELECT owner_user_id FROM agent_sessions WHERE id=?', sessionId)).toEqual([{ owner_user_id: manifest.ownerUserId }]);
 
       const pending = responseFor(page, 'GET', '/agent-approvals');
       await page.goto('rhythm://app/index.html#/agents');
@@ -133,7 +135,9 @@ if (!manifestPath) {
 
       const before = Date.now();
       const created = await authority.api!.fetch('/agent-approvals', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ security: { context, action: 'task.create', payload: { title: sideEffectTitle } },
+        // Same shape as rhythm_request_approval: a caller-written description, replaced server-side by the bound label.
+        body: JSON.stringify({ action: `${authority.prefix} create task`,
+          security: { context, action: 'task.create', payload: { title: sideEffectTitle } },
           consequence: 'Creates one disposable task.' }) });
       const after = Date.now();
       expect(created.status).toBe(201);

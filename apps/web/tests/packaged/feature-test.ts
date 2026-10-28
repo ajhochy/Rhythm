@@ -24,6 +24,15 @@ const inconclusiveReviewerCycles = new Map<string, string>();
 const deniedColonyChannels = new Set<string>();
 const colonyOwnershipDenials = new Set<string>();
 const ownedApiErrorLines = new Map<string, number>();
+let ownedEngineRestart = false;
+// Exactly what the API logs while an engine it owns restarts and its bridge reattaches.
+const ENGINE_RESTART_LINES = [
+  /^\[api_server\] \[ERROR\] \[OpencodeClientService\] (getSessionStatuses|subscribeToGlobalEvents) failed: TypeError: fetch failed$/,
+  /^\[api_server\] \[ERROR\] \[OpencodeStreamBridge\] ensureGlobalStream: no global stream available$/,
+  /^\[api_server\] \[ERROR\] \[OpencodeStreamBridge\] global stream error: (TypeError: terminated|DOMException \[AbortError\]: This operation was aborted)$/,
+  /^\[api_server\] \[ERROR\] \[OpencodeStreamBridge\] ENGINE IDENTITY CHANGED \(\d+:[\w-]+ -> \d+:[\w-]+\) — reattaching bridge and rerunning recovery$/,
+  /^\[api_server\] \[ERROR\] Handled SDK_ERROR POST \/opencode\/mcp\/rhythm\/ensure — ensureRhythmMcp: native (registration failed|connection unavailable|config reload failed) \{ authUserId: (\d+|null) \}$/,
+];
 export const expectedRevision = process.env.RHYTHM_FEATURE_EXPECTED_REVISION
   ?? execFileSync('git', ['rev-parse', 'mega/2026-09-29-consolidation'], { encoding: 'utf8' }).trim();
 process.env.RHYTHM_FEATURE_EXPECTED_REVISION ??= expectedRevision;
@@ -276,6 +285,7 @@ export class OwnedRecords {
     if (!this.api) { expect(this.ids.size, 'no API available for owned-record cleanup').toBe(0); return; }
     const collection = this.kind === 'tasks' ? '/tasks' : '/agent-sessions';
     for (const row of await this.list()) if (this.owns(row.title ?? row.name)) this.remember(row);
+    const rows = new Map<string, Row>();
     for (const id of this.ids) {
       const detail = await this.api.fetch(`${collection}/${encodeURIComponent(id)}`);
       if (detail.status === 404) continue;
@@ -283,6 +293,17 @@ export class OwnedRecords {
       const value = await detail.json() as Row | { session: Row };
       const row = ('session' in value ? value.session : value) as Row;
       expect(this.owns(row.title ?? row.name), 'refusing to delete a record without this test nonce').toBe(true);
+      rows.set(id, row);
+    }
+    // Deepest owned child first: a session hard delete also removes its local descendants,
+    // so deleting a parent first would turn the children's next readback into a stray 404.
+    const depth = (id: string) => {
+      let hops = 0;
+      for (let row = rows.get(id); typeof row?.parentSessionId === 'string' && rows.has(row.parentSessionId) && hops < 64; row = rows.get(row.parentSessionId)) hops += 1;
+      return hops;
+    };
+    for (const id of [...rows.keys()].sort((left, right) => depth(right) - depth(left))) {
+      const row = rows.get(id)!;
       if (this.kind === 'sessions') deletedOwnSessions.add(id);
       if (this.kind === 'tasks') {
         expect(Number.isSafeInteger(row.ownerId), 'task cleanup owner must be exact').toBe(true);
@@ -380,6 +401,14 @@ export function expectOwnedApiErrorLine(line: string) {
   ownedApiErrorLines.set(line, (ownedApiErrorLines.get(line) ?? 0) + 1);
 }
 
+/**
+ * Declare that this test deliberately restarts the owned engine (a provider/config rewrite or packaged.restart()).
+ * Permits only the API's transient bridge-reattach lines; the test must still assert recovery itself.
+ */
+export function expectOwnedEngineRestart() {
+  ownedEngineRestart = true;
+}
+
 /** Allow only main's ownership readback NOT_FOUND for a disposable foreign or deleted Colony row. */
 export function expectColonyOwnershipDenial(sessionId: string) {
   expect(sessionId).toMatch(/^[A-Za-z0-9_-]{1,128}$/);
@@ -419,6 +448,7 @@ export const test = packagedTest.extend<{ tasks: OwnedRecords; sessions: OwnedRe
     deniedColonyChannels.clear();
     colonyOwnershipDenials.clear();
     ownedApiErrorLines.clear();
+    ownedEngineRestart = false;
     try { await use(); } finally {
       // After packaged.restart() the test-scoped page is closed; unroute the live one.
       await packaged.page.unrouteAll({ behavior: 'wait' });
@@ -446,6 +476,7 @@ export const test = packagedTest.extend<{ tasks: OwnedRecords; sessions: OwnedRe
           taskNotFoundCounts.set(taskError[1], count);
           if (count <= 2) return false;
         }
+        if (ownedEngineRestart && ENGINE_RESTART_LINES.some(pattern => pattern.test(line))) return false;
         const owned = ownedApiErrorLines.get(line) ?? 0;
         if (owned > 0) { ownedApiErrorLines.set(line, owned - 1); return false; }
         return ![...absentPrivateArtifactIds].some(([id, owner]) =>

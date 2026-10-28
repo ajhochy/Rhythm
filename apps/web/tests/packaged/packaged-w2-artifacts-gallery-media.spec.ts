@@ -259,8 +259,12 @@ if (!manifestPath) {
       expect(await shownHash(page.getByTestId('gallery-viewer-image'))).toBe(sha(png));
       await expect(page.getByTestId('page-state-media-error')).toHaveCount(0);
       await page.getByTestId('gallery-viewer-close').click();
-      expect(failed.length).toBeGreaterThan(0);
-      for (const route of failed) expectOwnedApiErrorLine(`[api_server] [ERROR] Handled NOT_FOUND GET ${route} — AgentDesign artifact not found { authUserId: ${manifest.ownerUserId} }`);
+      // Exactly two selections of the broken row (inspector preview, no query) and two viewer opens failed;
+      // the retry after repair is the only success. The designs route logs no auth user (authUserId: null).
+      expect(failed.filter(route => !route.includes('?'))).toHaveLength(2);
+      expect(failed.filter(route => route.includes('?viewerRequest='))).toHaveLength(2);
+      expect(failed).toHaveLength(4);
+      for (const route of failed) expectOwnedApiErrorLine(`[api_server] [ERROR] Handled NOT_FOUND GET ${route} — AgentDesign artifact not found { authUserId: null }`);
     } finally {
       page.off('response', record);
       await owned.cleanup();

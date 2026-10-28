@@ -84,3 +84,24 @@ test('1528:main-wiring:6 host status and discovery never expose source paths', a
   assert.equal(JSON.stringify(status).includes(root), false)
   assert.deepEqual(status.sources.find(({ id }) => id === 'hermes'), { id: 'hermes', enabled: true })
 })
+
+test('colony discovery re-reads source presence on every Settings request within one profile', async (t) => {
+  // Bug: discovery was cached for the profile lifetime, so a harness store created after the first Settings
+  // visit stayed "Not found on this Mac" until relaunch (packaged colony-sources saw hermes: missing).
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rhythm-colony-discovery-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const present = new Set()
+  const { handlers, ipcMain } = ipcFixture()
+  const host = registerColonyHost({ ipcMain, getWindow: () => null, userDataPath: path.join(root, 'user-data'), resourcesPath: path.join(root, 'Resources'),
+    home: path.join(root, 'home'), isPackaged: false, environment: { RHYTHM_COLONY_ARTIFACT_DIR: '/fixtures/artifact', RHYTHM_COLONY_NODE: process.execPath },
+    fs: { lstat: async (file) => { if (!present.has(file)) throw Object.assign(new Error('missing'), { code: 'ENOENT' }); return {} } },
+    ownsHost: () => true, registerView: () => ({ disposeCurrent: async () => {}, dispose: async () => {} }) })
+  t.after(() => host.dispose())
+  await host.activateProfile({ productionApiBase: 'https://api.example.test', userId: 'one' })
+  const hermes = async () => (await handlers.get('colony:host:discover')({})).find(({ id }) => id === 'hermes').state
+  assert.equal(await hermes(), 'missing')
+  present.add(path.join(root, 'home', '.hermes'))
+  assert.equal(await hermes(), 'present')
+  present.clear()
+  assert.equal(await hermes(), 'missing')
+})

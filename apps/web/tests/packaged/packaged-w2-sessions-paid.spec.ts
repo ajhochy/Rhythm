@@ -7,7 +7,7 @@ import path from 'node:path';
 import { ENGINE, OwnedRecords, assertResponse, expect, localRows, responseFor, test, type ObservedApi, type Row } from './feature-test';
 import {
   completedAssistants, createDisposableGitRepository, createOwnedProfile, deleteOwnedProfile, engineMessages, git,
-  openSessionInspector, pinSessionToLuna, refreshEngine, requireDisposableFixture, requirePaidLuna, textOf, waitForProjectedAgents,
+  expandRailGroup, openSessionInspector, pinSessionToLuna, preserveRailGroups, refreshEngine, requireDisposableFixture, requirePaidLuna, textOf, waitForProjectedAgents,
 } from './helpers/w2-sessions-fixture';
 
 type SessionRow = Row & { cwd: string; projectId: string | null; sdkSessionId: string | null; parentSessionId: string | null;
@@ -26,20 +26,24 @@ test('[AI GAP:sessions-crud] a real task-tool delegate turn creates, runs and re
   const managerId = `smoke-w2-tmgr-${n}`;
   const token = `W2CHILD${n.toUpperCase()}`;
   let api: ObservedApi | undefined;
+  const profiles = new Set<string>();
+  let primary: unknown;
   let parentId: string | undefined;
   const childRows: SessionRow[] = [];
+  let restoreRail: (() => Promise<void>) | undefined;
   try {
     await sessions.open();
     api = sessions.api!;
+    restoreRail = await preserveRailGroups(page);
     await requirePaidLuna(api, manifest);
     sessions.directory = await mkdtemp('/private/tmp/rhythm-w2-task-delegate-');
     await createOwnedProfile(api, { id: childId, label: `${sessions.prefix} child`, sessionSelectable: false, schedulable: false, ...LUNA,
       corePermissionsJson: JSON.stringify({ '*': 'deny' }),
-      systemPrompt: 'You are a delegated test subagent. Never use tools. Reply with exactly the token you are given and nothing else.' });
+      systemPrompt: 'You are a delegated test subagent. Never use tools. Reply with exactly the token you are given and nothing else.' }, profiles);
     await createOwnedProfile(api, { id: managerId, label: `${sessions.prefix} manager`, isManager: true, sessionSelectable: true, ...LUNA,
       allowedDelegatesJson: JSON.stringify([childId]), corePermissionsJson: JSON.stringify({ '*': 'deny', task: 'allow' }),
       systemPrompt: `When asked to delegate, call the task tool exactly once with subagent_type="${childId}" and pass the user's token in the prompt. `
-        + 'Never use any other tool and never answer directly. After the task returns, reply with exactly the token the subagent returned.' });
+        + 'Never use any other tool and never answer directly. After the task returns, reply with exactly the token the subagent returned.' }, profiles);
     await refreshEngine(api);
     await waitForProjectedAgents(api, sessions.directory, [managerId, childId]);
 
@@ -92,6 +96,7 @@ test('[AI GAP:sessions-crud] a real task-tool delegate turn creates, runs and re
     const history = await api.json<{ sessions: Array<{ id: string }> }>(`/agent-sessions?scope=chats&parentId=${encodeURIComponent(parent.id)}&limit=10`);
     expect(history.sessions.map(row => row.id)).toEqual([child.id]);
     await page.reload();
+    await expandRailGroup(page);
     await expect(page.getByTestId(`subagents-${parent.id}`)).toContainText('1');
 
     // Permanent delete from the UI removes the parent everywhere and the whole engine tree.
@@ -106,8 +111,11 @@ test('[AI GAP:sessions-crud] a real task-tool delegate turn creates, runs and re
       expect(engine.status, 'engine identity leaked after permanent delete').toBe(404);
     }
     // The child's local-row cascade is asserted cheaply in packaged-w2-sessions-scripted.spec.ts (no-model).
+  } catch (error) {
+    primary = error;
   } finally {
     const errors: unknown[] = [];
+    try { await restoreRail?.(); } catch (error) { errors.push(error); }
     try { await page.goto('rhythm://app/index.html#/tasks'); } catch (error) { errors.push(error); }
     if (api && parentId) {
       const children = localRows('SELECT id,sdk_session_id,owner_user_id,parent_session_id FROM agent_sessions WHERE parent_session_id=? OR id IN ('
@@ -124,10 +132,12 @@ test('[AI GAP:sessions-crud] a real task-tool delegate turn creates, runs and re
     try { await sessions.cleanup(); } catch (error) { errors.push(error); }
     if (api) {
       for (const [id, label] of [[managerId, `${sessions.prefix} manager`], [childId, `${sessions.prefix} child`]]) {
-        try { await deleteOwnedProfile(api, id, label); } catch (error) { errors.push(error); }
+        try { await deleteOwnedProfile(api, id, label, profiles); } catch (error) { errors.push(error); }
       }
       try { await refreshEngine(api); } catch (error) { errors.push(error); }
     }
+    // Never let a cleanup failure mask the case's own failure.
+    if (primary !== undefined) throw primary;
     if (errors.length) throw new AggregateError(errors, 'owned task-delegation cleanup failed');
   }
 });
@@ -142,6 +152,8 @@ test('[AI GAP:web-worktree-controls] a real turn in a web-created isolated sessi
   const writerId = `smoke-w2-writer-${n}`;
   const content = `W2-WRITE-${n}`;
   let api: ObservedApi | undefined;
+  const profiles = new Set<string>();
+  let primary: unknown;
   let repository: string | undefined;
   let projectId: string | undefined;
   let sessionId: string | undefined;
@@ -153,7 +165,7 @@ test('[AI GAP:web-worktree-controls] a real turn in a web-created isolated sessi
     const originalHead = git(repository, 'rev-parse', 'HEAD');
     await createOwnedProfile(api, { id: writerId, label: `${sessions.prefix} writer`, sessionSelectable: true, ...LUNA,
       corePermissionsJson: JSON.stringify({ '*': 'deny', read: 'allow', edit: 'allow', write: 'allow' }),
-      systemPrompt: 'Work only inside the current working directory. When asked to write a file, use your write tool exactly once with a path relative to the current directory, then reply DONE. Never use any other tool.' });
+      systemPrompt: 'Work only inside the current working directory. When asked to write a file, use your write tool exactly once with a path relative to the current directory, then reply DONE. Never use any other tool.' }, profiles);
     await refreshEngine(api);
     await waitForProjectedAgents(api, repository, [writerId]);
 
@@ -225,6 +237,8 @@ test('[AI GAP:web-worktree-controls] a real turn in a web-created isolated sessi
     expect(git(worktreePath, 'status', '--porcelain')).toBe('');
     expect(git(repository, 'status', '--porcelain')).toBe('');
     expect((await api.json<{ session: SessionRow }>(`/agent-sessions/${created.id}`)).session).toMatchObject({ projectId, worktreePath });
+  } catch (error) {
+    primary = error;
   } finally {
     const errors: unknown[] = [];
     try { await page.goto('rhythm://app/index.html#/tasks'); } catch (error) { errors.push(error); }
@@ -252,9 +266,11 @@ test('[AI GAP:web-worktree-controls] a real turn in a web-created isolated sessi
       } catch (error) { errors.push(error); }
     }
     if (api) {
-      try { await deleteOwnedProfile(api, writerId, `${sessions.prefix} writer`); await refreshEngine(api); } catch (error) { errors.push(error); }
+      try { await deleteOwnedProfile(api, writerId, `${sessions.prefix} writer`, profiles); await refreshEngine(api); } catch (error) { errors.push(error); }
     }
     if (repository && errors.length === 0) await rm(repository, { recursive: true, force: true });
+    // Never let a cleanup failure mask the case's own failure.
+    if (primary !== undefined) throw primary;
     if (errors.length) throw new AggregateError(errors, 'owned worktree-write cleanup failed');
   }
 });

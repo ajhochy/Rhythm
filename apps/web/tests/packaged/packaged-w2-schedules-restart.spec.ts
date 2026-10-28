@@ -68,6 +68,8 @@ if (!manifestPathOrNull()) {
       await expect(livePage.getByTestId('schedule-trigger'), 'recovery unblocks a deliberate retry').toHaveAttribute('aria-disabled', 'false');
     }
   } finally {
+    // Leave the schedule page first: an open detail view keeps polling its runs and would log 404s after the delete.
+    await packaged.page.goto('rhythm://app/index.html#/tools/agent-tools').catch(() => {});
     if (seeded) for (const row of rows) {
       const current = await api.json<Schedule>(`/agent-schedules/${row.id}`);
       expect(current, 'refusing to delete a schedule this test does not own').toMatchObject({ name: row.name, createdByUserId: manifest.ownerUserId, enabled: false });

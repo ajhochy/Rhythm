@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Splitter } from '../../components/Splitter';
+import { withColonyArchive } from './archive';
 import { colonyShell, type ColonySourceChoice, type ColonyStatus } from './bridge';
 import { ColonyInspector } from './inspector';
 import { ColonyViewMenu, type ColonyViewChange, type ColonyViewState } from './menus';
@@ -251,7 +252,7 @@ export function ColonyPage() {
       if (cancelledRef.current || inventoryWalkRef.current !== walk) return;
       if (walk.generation && page.generation !== walk.generation) throw new Error('Inventory generation changed');
       walk.generation = page.generation;
-      if (collection === 'threads') walk.collected.push(...(page.records as ColonyThread[]));
+      if (collection === 'threads') walk.collected.push(...(page.records as ColonyThread[]).map(withColonyArchive));
       if (collection === 'warnings') walk.warnings.push(...(page.records as string[]));
       if (page.nextCursor) walk.cursor = page.nextCursor;
       else { walk.queue = walk.queue.slice(1); walk.cursor = undefined; }
@@ -355,7 +356,7 @@ export function ColonyPage() {
         return;
       }
       if (result.kind === 'select-thread' && result.id) { selectThread(result.id); setActionNotice(null); return; }
-      if (kind === 'archive' || kind === 'restore') setThreads((current) => current.map((thread) => thread.id === before ? { ...thread, archived: kind === 'archive' } : thread));
+      if (kind === 'archive' || kind === 'restore') setThreads((current) => current.map((thread) => thread.id === before ? { ...thread, archived: kind === 'archive', colonyArchived: kind === 'archive' } : thread));
       const messages: Record<string, string> = { open: 'Task opened.', reveal: 'Task folder revealed.', copyPath: 'Task folder path copied.', archive: 'Archived from Colony.', restore: 'Restored to Colony.', viewed: 'Marked viewed.' };
       setActionNotice({ kind: 'success', message: messages[kind] || 'Action completed.' });
     } catch (cause) {

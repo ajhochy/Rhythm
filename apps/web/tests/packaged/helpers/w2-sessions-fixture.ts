@@ -68,13 +68,15 @@ export const completedAssistants = (messages: EngineMessage[]) => messages.filte
   message.info.role === 'assistant' && Boolean(message.info.time?.completed) && !message.info.error);
 
 /** A nonce profile created through the real profile API, then projected into the live engine. */
-export async function createOwnedProfile(api: ObservedApi, body: Record<string, unknown> & { id: string; label: string }) {
+export async function createOwnedProfile(api: ObservedApi, body: Record<string, unknown> & { id: string; label: string }, created?: Set<string>) {
   expect(body.id).toMatch(/^smoke-w2-[a-z0-9-]+$/);
   expect(body.label).toMatch(/^\[smoke\] /);
-  const created = await api.fetch('/agent-configs', { method: 'POST', headers: { 'content-type': 'application/json' },
+  const ledger = created;
+  const response = await api.fetch('/agent-configs', { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ isAgent: true, enabled: true, ocAgent: body.id, ...body }) });
-  expect(created.status, `owned profile ${body.id} must be created`).toBe(201);
-  expect(await created.json()).toMatchObject({ id: body.id, label: body.label, enabled: true });
+  expect(response.status, `owned profile ${body.id} must be created`).toBe(201);
+  expect(await response.json()).toMatchObject({ id: body.id, label: body.label, enabled: true });
+  ledger?.add(body.id);
 }
 
 export async function refreshEngine(api: ObservedApi) {
@@ -83,7 +85,9 @@ export async function refreshEngine(api: ObservedApi) {
 }
 
 /** Exact-id/label profile delete; absent only after an earlier successful delete. */
-export async function deleteOwnedProfile(api: ObservedApi, id: string, label: string) {
+export async function deleteOwnedProfile(api: ObservedApi, id: string, label: string, created?: Set<string>) {
+  // A profile whose creation never succeeded is not read back: that GET would log a stray NOT_FOUND.
+  if (created && !created.has(id)) return;
   const profile = await api.fetch(`/agent-configs/${encodeURIComponent(id)}`);
   if (profile.status === 404) return;
   expect(profile.status).toBe(200);
@@ -146,4 +150,22 @@ export async function openSessionInspector(page: Page, sessionId: string, tab: '
   const details = page.getByTestId('session-details');
   if (await details.getAttribute('aria-expanded') !== 'true') await details.click();
   await page.getByTestId(`inspector-${tab}`).click();
+}
+
+const RAIL_GROUPS_KEY = 'rhythm-agents-projects-open';
+/** Snapshot the rail's persisted project-group collapse state; the returned function restores it exactly. */
+export async function preserveRailGroups(page: Page): Promise<() => Promise<void>> {
+  const before = await page.evaluate(key => localStorage.getItem(key), RAIL_GROUPS_KEY);
+  return async () => {
+    await page.evaluate(({ key, value }) => { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value); },
+      { key: RAIL_GROUPS_KEY, value: before });
+  };
+}
+
+/** Expand one rail project group ('' is the No-project group); an earlier test may have left it collapsed. */
+export async function expandRailGroup(page: Page, projectId: string | null = '') {
+  const group = page.getByTestId(`group-project-${projectId ?? ''}`);
+  await expect(group).toBeVisible();
+  if (await group.getAttribute('aria-expanded') !== 'true') await group.click();
+  await expect(group).toHaveAttribute('aria-expanded', 'true');
 }

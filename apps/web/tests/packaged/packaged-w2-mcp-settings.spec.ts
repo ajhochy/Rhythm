@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { statSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { test as unverified, type Page } from '@playwright/test';
 import { test, expect, API, ObservedApi, responseFor, assertResponse, reloadJsonFor, localRows } from './feature-test';
@@ -54,6 +54,19 @@ async function expectInspector(page: Page, server: Server) {
   if (server.tools.length) await expect(page.getByTestId(`agent-settings-mcp-tools-${server.name}`).locator('li')).toHaveCount(server.tools.length);
 }
 
+/**
+ * Durable membership: the engine config file the fixture points the API at
+ * (agent-server.mjs: RHYTHM_OPENCODE_CONFIG_PATH = <fixture>/opencode-config/opencode.json).
+ */
+function persisted(root: string, name: string) {
+  const file = path.join(root, 'opencode-config', 'opencode.json');
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (!stat) return false;
+  expect(stat.isFile() && !stat.isSymbolicLink() && realpathSync(file) === file, 'engine config must be the fixture-owned file').toBe(true);
+  return Object.hasOwn((JSON.parse(readFileSync(file, 'utf8')) as { mcp?: Record<string, unknown> }).mcp ?? {}, name);
+}
+
+/** The running engine keeps reporting a removed server from memory until restart (#723); it must not be connected. */
 async function engineStatus(name: string) {
   return (await w2EngineJson<Record<string, { status?: string }>>('/mcp'))[name]?.status ?? 'absent';
 }
@@ -85,7 +98,7 @@ if (!manifestPath) {
     test.setTimeout(180_000);
     // Bug caught: Disconnect/Connect report success while the engine state disagrees, a second
     // server's tools cannot be scoped separately in a profile, or Remove leaves a live entry.
-    const { manifest, api, token } = w2Fixture(manifestPath);
+    const { manifest, api, token, root } = w2Fixture(manifestPath);
     await w2AssertOwner(api, manifest);
     await w2EnsureRhythmMcp(page, token);
     const node = path.join(packaged.appPath, 'Contents/Resources/node/bin/node');
@@ -105,6 +118,7 @@ if (!manifestPath) {
           environment: { RHYTHM_API_TOKEN: token, RHYTHM_API_URL: API, RHYTHM_AGENT_URL: API } }) });
       added = add.status === 200;
       expect(add.status).toBe(200);
+      expect(persisted(root, name), 'add must persist the entry').toBe(true);
       await expect.poll(() => engineStatus(name), { timeout: 30_000 }).toBe('connected');
       await expect.poll(async () => (await w2EngineJson<string[]>('/mcp/tools')).filter(id => id.startsWith(`${name}_`)).length,
         { timeout: 30_000 }).toBe(baseline.tools.length);
@@ -167,13 +181,14 @@ if (!manifestPath) {
       added = false;
       await expect(page.getByTestId(`agent-settings-mcp-row-${name}`)).toHaveCount(0);
       expect((await api.json<Server[]>('/opencode/mcp')).some(item => item.name === name)).toBe(false);
-      await expect.poll(() => engineStatus(name), { timeout: 15_000 }).toBe('absent');
-      expect((await w2EngineJson<string[]>('/mcp/tools')).some(id => id.startsWith(`${name}_`))).toBe(false);
+      expect(persisted(root, name), 'Remove must delete the durable config entry').toBe(false);
+      expect(await engineStatus(name)).not.toBe('connected');
+      expect((await w2EngineJson<string[]>('/mcp/tools')).some(id => id.startsWith(`${name}_`)), 'no removed tool stays served').toBe(false);
       const rhythm = (await api.json<Server[]>('/opencode/mcp')).find(item => item.name === 'rhythm');
       expect(rhythm).toMatchObject({ status: 'connected' });
       expect(rhythm!.tools.length).toBe(baseline.tools.length);
     } finally {
-      if (added || await engineStatus(name) !== 'absent') try {
+      if (added || persisted(root, name)) try {
         expect(name).toMatch(/^w2live[a-f0-9]{8}$/);
         expect((await api.fetch(`/opencode/mcp/${name}`, { method: 'DELETE' })).status).toBe(204);
       } catch (error) { errors.push(`mcp: ${String(error)}`); }
@@ -186,7 +201,7 @@ if (!manifestPath) {
     test.setTimeout(150_000);
     // Bug caught: Reconnect on a failed server announces "<name> connected." (runMcpAction ignores
     // ok:false) or hides the failure, and a failed entry cannot be removed.
-    const { manifest, api, token } = w2Fixture(manifestPath);
+    const { manifest, api, token, root } = w2Fixture(manifestPath);
     await w2AssertOwner(api, manifest);
     await w2EnsureRhythmMcp(page, token);
     const node = path.join(packaged.appPath, 'Contents/Resources/node/bin/node');
@@ -219,8 +234,9 @@ if (!manifestPath) {
       const connect = responseFor(page, 'POST', `/opencode/mcp/${name}/connect`);
       await reconnect.click();
       const result = await connect;
-      if (result.status() === 200) expect(await result.json()).toMatchObject({ ok: false });
-      else expect(result.status(), 'a failed reconnect is a reported error, never a success').toBe(502);
+      const acknowledgement = result.status() === 200 ? await result.json() as { ok: boolean } : null;
+      // User-visible truth first: the UI re-reads status and reports the failure locally.
+      await expect(page.getByRole('alert').filter({ hasText: `${name} did not connect (failed).` })).toBeVisible();
       await expect(page.getByRole('status').filter({ hasText: `${name} connected.` }), 'a failed Reconnect must not announce success').toHaveCount(0);
       expect(await engineStatus(name)).toBe('failed');
       await expect(page.getByTestId(`agent-settings-mcp-status-${name}`)).toHaveText('Failed');
@@ -232,9 +248,16 @@ if (!manifestPath) {
       await assertResponse(await removed, 'DELETE', `/opencode/mcp/${name}`, 204);
       added = false;
       await expect(page.getByTestId(`agent-settings-mcp-row-${name}`)).toHaveCount(0);
-      await expect.poll(() => engineStatus(name), { timeout: 15_000 }).toBe('absent');
+      expect(persisted(root, name), 'Remove must delete the durable config entry').toBe(false);
+      expect(await engineStatus(name)).not.toBe('connected');
+
+      // API contract, asserted last so the UI evidence above is always collected. Defect seen in
+      // packaged a0fe4c64b3: POST /connect answered {ok:true} for this server while GET still said
+      // failed (opencode_client_service.connectMcp trusts the engine's boolean acknowledgement).
+      if (acknowledgement) expect(acknowledgement.ok, 'POST /connect must not acknowledge a server that stays failed').toBe(false);
+      else expect(result.status(), 'a failed reconnect is a reported error, never a success').toBe(502);
     } finally {
-      if (added || await engineStatus(name) !== 'absent') try {
+      if (added || persisted(root, name)) try {
         expect(name).toMatch(/^w2fail[a-f0-9]{8}$/);
         expect((await api.fetch(`/opencode/mcp/${name}`, { method: 'DELETE' })).status).toBe(204);
       } catch (error) { errors.push(`mcp: ${String(error)}`); }

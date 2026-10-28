@@ -78,7 +78,8 @@ if (!manifestPath) {
   // emitted during the outage, keeps a stale partial bubble, duplicates/reorders the prompt or reply on
   // reconciliation, re-dispatches a prompt, never clears "Session service unavailable", or stops
   // streaming because the reconnected socket is not resubscribed.
-  test.setTimeout(240_000);
+  // Two auth-watcher engine bounces (provider key write and removal) can each take a packaged cold start.
+  test.setTimeout(390_000);
   const { manifest } = readQualificationFixture(manifestPath, expectedRevision);
   expect(manifest.syntheticActor, 'the scripted transport may only be registered for the disposable synthetic actor').toBeDefined();
   const sessions = new OwnedRecords(page, 'sessions', 'transport-reconnect');
