@@ -296,4 +296,21 @@ describe('R5: idle and explicit rebuild read gating', () => {
     expect(result.status).toBe('backend_unavailable');
     expect(f.calls.filter(c => c.stage === 'read')).toHaveLength(0);
   });
+  // Regression caught (packaged w3 engraph at 412bb3f493): status kept publishing the persisted "ready" while
+  // Rebuild stopped the old backend, so a caller saw Ready with no backend before any --rebuild index ran.
+  it('explicit rebuild never publishes the replaced backend as ready before the rebuilt one is healthy', async () => {
+    const f = make(); await complete(f.manager.enable());
+    expect(f.manager.getStatus().state).toBe('ready');
+    const [old] = f.children; const held = gate(); old.exitGate = held;
+    const rebuilding = f.manager.rebuild();
+    expect(f.manager.getStatus().state).toBe('indexing');
+    for (let n = 0; n < 5 && !held.entered; n++) await turn();
+    expect(held.entered, 'the old backend is being stopped').toBe(true);
+    expect(f.calls.filter(c => c.stage === 'index' && c.destructive)).toHaveLength(0);
+    expect(f.manager.getStatus().state).toBe('indexing');
+    held.release();
+    expect(await complete(rebuilding)).toMatchObject({ ok: true });
+    expect(f.calls.filter(c => c.stage === 'index' && c.destructive)).toHaveLength(1);
+    expect(f.manager.getStatus().state).toBe('ready');
+  });
 });

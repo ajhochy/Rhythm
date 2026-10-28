@@ -170,7 +170,10 @@ if (!manifestPathOrNull()) {
     expect(await (await post('/rebuild')).json()).toMatchObject({ accepted: true });
     const quiescent = (value: Status) => value.state === 'ready' && value.freshness.state === 'idle'
       && value.freshness.appliedRevision >= value.freshness.requestedRevision;
-    await settle(value => quiescent(value) && value.backends[0]?.pid !== firstServe, 'Rebuild must return to a quiescent Ready on a new owned backend');
+    // Regression caught (412bb3f493): status published the persisted "ready" with zero backends while Rebuild stopped the old
+    // one, and `backends[0]?.pid !== firstServe` accepted that empty list. A Ready needs exactly one new owned backend.
+    await settle(value => quiescent(value) && value.backends.length === 1 && value.backends[0].classification === 'owned'
+      && value.backends[0].pid !== firstServe, 'Rebuild must return to a quiescent Ready on a new owned backend');
     const rebuildIndexes = stub.calls().slice(sinceRebuild).filter(call => call.cmd === 'index').map(call => call.args);
     expect(rebuildIndexes, 'the rebuild must run a --rebuild index of the approved root').toContainEqual([memoryRoot, '--rebuild']);
     for (const args of rebuildIndexes) expect([[memoryRoot], [memoryRoot, '--rebuild']], 'only the approved root is indexed').toContainEqual(args);

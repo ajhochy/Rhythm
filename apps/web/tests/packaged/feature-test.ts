@@ -21,10 +21,14 @@ const absentPrivateArtifactIds = new Map<string, number>();
 const stalePrivateProfileIds = new Set<string>();
 const retiredProposalApprovals = new Map<string, number>();
 const inconclusiveReviewerCycles = new Map<string, string>();
+const failedOwnedScheduledRuns = new Map<string, string>();
 const deniedColonyChannels = new Set<string>();
 const colonyOwnershipDenials = new Set<string>();
 const ownedApiErrorLines = new Map<string, number>();
 let ownedEngineRestart = false;
+let hermesStartSupersededAtSignOut = false;
+// Electron's own log of a Hermes Desktop boot call cancelled because sign-out disposed its host mid-start.
+const HERMES_SIGN_OUT_SUPERSEDED = /^Error occurred in handler for 'hermes:(connection|api)': Error: Hermes backend start was superseded by a newer connection attempt\.$/;
 // Exactly what the API logs while an engine it owns restarts and its bridge reattaches.
 const ENGINE_RESTART_LINES = [
   /^\[api_server\] \[ERROR\] \[OpencodeClientService\] (getSessionStatuses|subscribeToGlobalEvents|listPermissions) failed: TypeError: fetch failed$/,
@@ -399,9 +403,31 @@ export function expectInconclusiveReviewerCycle(taskName: string, cycle: { statu
   inconclusiveReviewerCycles.set(taskName, cycle.failureReason!);
 }
 
+/**
+ * Permit only the scheduler's exact failure line for a nonce-named w5 schedule whose run this test deliberately failed
+ * (its scripted provider returned an error). `error` is the run's stored error, read back from GET /agent-schedules/:id/runs.
+ */
+export function expectOwnedScheduledRunFailure(taskName: string, error: string) {
+  expect(taskName).toMatch(/^\[smoke\] w5[a-z]+[a-f0-9]{8} [ -~]+$/);
+  expect(error).toMatch(/^\[[a-z_]+\] \S[^\n]*$/);
+  failedOwnedScheduledRuns.set(taskName, error);
+}
+
 /** Permit only Electron's own log of a Bot Crossing IPC call this test deliberately sent from a revoked document. */
 export function expectColonyIpcDenial(channel: 'colony:action:run') {
   deniedColonyChannels.add(channel);
+}
+
+/**
+ * Declare that this test signs out (an in-app account switch) while an embedded Hermes child it opened may still be
+ * starting its backend. Sign-out closes that child's renderer first (hermes-view.mjs closeOwnedView), then disposes its
+ * host, which aborts the unready backend; the dead renderer's in-flight 'hermes:connection'/'hermes:api' invokes reject
+ * with "superseded" and Electron logs every rejected ipcMain.handle. Nobody receives those rejections, and serving them
+ * from the next identity's backend would be a cross-identity leak, so permits only that exact line. The test must
+ * still assert the old child closed, its backend exited, and the next identity's Hermes is usable.
+ */
+export function expectHermesStartSupersededAtSignOut() {
+  hermesStartSupersededAtSignOut = true;
 }
 
 /** Permit one exact handled-API error line a nonce-owned negative case deliberately triggers (consumed once). */
@@ -454,10 +480,12 @@ export const test = packagedTest.extend<{ tasks: OwnedRecords; sessions: OwnedRe
     stalePrivateProfileIds.clear();
     retiredProposalApprovals.clear();
     inconclusiveReviewerCycles.clear();
+    failedOwnedScheduledRuns.clear();
     deniedColonyChannels.clear();
     colonyOwnershipDenials.clear();
     ownedApiErrorLines.clear();
     ownedEngineRestart = false;
+    hermesStartSupersededAtSignOut = false;
     try { await use(); } finally {
       // After packaged.restart() the test-scoped page is closed; unroute the live one.
       await packaged.page.unrouteAll({ behavior: 'wait' });
@@ -487,6 +515,7 @@ export const test = packagedTest.extend<{ tasks: OwnedRecords; sessions: OwnedRe
           if (count <= 2) return false;
         }
         if (ownedEngineRestart && ENGINE_RESTART_LINES.some(pattern => pattern.test(line))) return false;
+        if (hermesStartSupersededAtSignOut && HERMES_SIGN_OUT_SUPERSEDED.test(line)) return false;
         const owned = ownedApiErrorLines.get(line) ?? 0;
         if (owned > 0) { ownedApiErrorLines.set(line, owned - 1); return false; }
         return ![...absentPrivateArtifactIds].some(([id, owner]) =>
@@ -497,6 +526,8 @@ export const test = packagedTest.extend<{ tasks: OwnedRecords; sessions: OwnedRe
             line === `[api_server] [ERROR] Handled CONFLICT POST /agent-org-proposals/${id}/approve — A revision was requested for this evaluated proposal; the original cannot be approved { authUserId: ${owner} }`)
           && ![...inconclusiveReviewerCycles].some(([name, reason]) =>
             line === `[api_server] [ERROR] [AgentScheduler] Task "${name}" failed: [infra_config] ${reason}`)
+          && ![...failedOwnedScheduledRuns].some(([name, error]) =>
+            line === `[api_server] [ERROR] [AgentScheduler] Task "${name}" failed: ${error}`)
           && ![...deniedColonyChannels].some(channel =>
             line === `Error occurred in handler for '${channel}': Error: Bot Crossing IPC denied`)
           && ![...colonyOwnershipDenials].some(id =>

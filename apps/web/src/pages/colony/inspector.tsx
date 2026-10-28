@@ -1,11 +1,11 @@
-import type { ColonyThread } from './model';
+import { colonyActivityKnown, type ColonyThread } from './model';
 import { ColonyTaskMenu } from './menus';
 
 type Action = 'open' | 'showParent' | 'reveal' | 'copyPath' | 'archive' | 'restore' | 'viewed';
 
 export function ColonyInspector({ thread, onAction }: { thread: ColonyThread | null; onAction(kind: Action): void }) {
   if (!thread) return <aside className="colony-inspector" aria-label="Task inspector"><p className="colony-muted">Select a task in the list or scene to inspect it.</p></aside>;
-  const known = thread.activity !== 'unknown' && thread.running !== null && thread.stale !== true;
+  const known = colonyActivityKnown(thread);
   const destination = thread.harness === 'rhythm' ? 'Rhythm' : thread.harness === 'codex' ? 'Codex' : null;
   const unavailable = thread.navigationReason || `${thread.harnessName || thread.harness || 'This harness'} exact opening is not qualified.`;
   return <aside className="colony-inspector" aria-label={`Inspect ${thread.title || 'task'}`}>

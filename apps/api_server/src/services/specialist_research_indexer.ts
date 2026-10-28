@@ -264,8 +264,14 @@ function completionInputs(parts: unknown[]): unknown[] {
   return parts.flatMap((part) => {
     const record = asRecord(part);
     const state = asRecord(record?.state);
-    return record?.type === 'tool' && COMPLETION_TOOL_NAMES.has(String(record.tool)) && state?.status === 'completed'
-      ? [state.input]
+    if (record?.type !== 'tool' || state?.status !== 'completed') return [];
+    if (COMPLETION_TOOL_NAMES.has(String(record.tool))) return [state.input];
+    // Deferred MCP sessions (the default) reach every MCP tool through the engine's `mcp_dispatch`
+    // tool; the transcript keeps only that outer part, with the real tool as input.name.
+    const dispatched = asRecord(state.input);
+    return record.tool === 'mcp_dispatch' && dispatched?.action === 'execute'
+      && (dispatched.family ?? 'mcp') === 'mcp' && COMPLETION_TOOL_NAMES.has(String(dispatched.name))
+      ? [dispatched.arguments]
       : [];
   });
 }

@@ -8,15 +8,8 @@ const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
 const skillTitle = '[AI GAP:prompt-existing-session-http-mcp] live skill-use measurement: an accepted authenticated HTTP prompt injects the matching published skill and counts it once @tier:paid-model';
 const deliverTitle = '[AI GAP:prompt-existing-session-http-mcp] a real MCP rhythm_prompt_session call delivers into the target with signed caller attribution under its stored profile @tier:paid-model';
 const overrideTitle = '[AI GAP:prompt-existing-session-http-mcp] a signed agent override through real MCP is refused before audit or delivery @tier:paid-model';
-const reattachTitle = '[AI GAP:prompt-existing-session-http-mcp] resumable reattach @tier:paid-model';
 
-// Nothing in apps/api_server/src writes agent_sessions.status='resumable' (only listResumable and the
-// resume() guard read it), and these tests may only read the fixture DB. A resumable target cannot be
-// produced through any real entry point without a DB write or a legacy runtime.
-unverified(reattachTitle, () => {
-  throw new Error('UNVERIFIED: no live code path transitions a session to status=resumable (legacy listResumable/resume() only read it), '
-    + 'so a packaged test cannot create a resumable target without a forbidden direct DB write');
-});
+// Resumable reattach is covered by packaged-w5-mcp-resumable-reattach.spec.ts (seeded legacy row, real routes).
 
 type Log = { injections: Array<{ id: number; source: string; prompt: string; callerSessionId: string | null;
   callerSdkSessionId: string | null; callerUserId?: number | null; accepted: boolean | null }> };

@@ -461,9 +461,12 @@ test('e12a-c4: privileged IPC denies foreign contents, subframes and documents b
     }
     frame.url = original;
   }
+  // A denied sync getter still replies exactly once: an unassigned reply blocks the sender's renderer indefinitely.
+  const replies = [];
   const deniedGet = { ...h.event(), senderFrame: { url: 'rhythm://app/index.html' } };
+  Object.defineProperty(deniedGet, 'returnValue', { get: () => replies[0], set: (value) => replies.push(value) });
   h.listeners.get('rhythm:production-api:get')(deniedGet);
-  assert.equal(deniedGet.returnValue, undefined);
+  assert.deepEqual(replies, [null]);
   assert.equal(h.logins.length, 0); assert.equal(h.signed.length, 0);
 });
 

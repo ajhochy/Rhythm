@@ -16,3 +16,13 @@ export function selectionHash(hash: string, key: string, id: string | null, owne
   const nextQuery = params.toString();
   return `${route || '#/'}${nextQuery ? `?${nextQuery}` : ''}`;
 }
+
+/**
+ * The hash after closing artifact tab `id`: the `#/dashboard?artifactId=<id>[&anchor=..]` link that
+ * opened it is consumed, so a reload cannot replay it. Null when the hash does not name that tab.
+ */
+export function closedArtifactHash(hash: string, id: string): string | null {
+  if (new URLSearchParams(hash.split('?')[1] ?? '').get('artifactId') !== id) return null;
+  const withoutAnchor = selectionHash(hash, 'anchor', null, 'dashboard');
+  return withoutAnchor && selectionHash(withoutAnchor, 'artifactId', null, 'dashboard');
+}

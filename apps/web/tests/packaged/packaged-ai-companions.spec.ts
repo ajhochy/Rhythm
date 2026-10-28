@@ -427,7 +427,7 @@ test('[AI Dayflow] advertised native workspace actually attaches @tier:no-model'
 test('[AI Dayflow] original signed application artifact is ready @tier:no-model', async ({ page }) => {
   // Catches invalid/missing Dayflow inputs before an Open button can promise a working application.
   const status = await page.evaluate(async () => (window as any).rhythmShell.dayflowDesktop.getDayflowDesktopStatus());
-  expect(status, 'Dayflow artifact validation rejected this local candidate').toMatchObject({ status: 'ready', version: expect.any(String), identifier: expect.any(String) });
+  expect(status, `Dayflow artifact validation rejected this local candidate: ${JSON.stringify(status)}`).toMatchObject({ status: 'ready', version: expect.any(String), identifier: expect.any(String) });
   // No launch or recording permission is granted by this readiness test.
   await page.goto('rhythm://app/index.html#/tools/agent-tools');
   await expect(page.getByTestId('agent-tool-dayflow')).toContainText('Dayflow');

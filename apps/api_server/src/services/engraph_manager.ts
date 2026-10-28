@@ -997,6 +997,9 @@ export class EngraphManager {
       return Promise.resolve({ ok: false, reason: 'configuration_changed' });
     }
     this.lifecycleHome ??= requested.home;
+    // A rebuild always stops the live backend and reindexes. Never keep publishing
+    // the persisted "ready" while that runs (refreshes get the same guard in getStatus).
+    if (rebuild) this.store.write({ state: 'indexing' });
     if (!this.freshnessBinding || !this.matchesFreshnessBinding(this.freshnessBinding)) {
       this.refreshScheduler.dispose();
       this.freshnessBinding = requested;

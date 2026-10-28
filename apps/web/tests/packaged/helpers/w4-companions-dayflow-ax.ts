@@ -43,20 +43,29 @@ func rect(_ e: AXUIElement) -> [String: Double]? {
   guard AXValueGetValue(p as! AXValue, .cgPoint, &point), AXValueGetValue(s as! AXValue, .cgSize, &size) else { return nil }
   return ["x": Double(point.x), "y": Double(point.y), "width": Double(size.width), "height": Double(size.height)]
 }
-func window() -> AXUIElement? {
+// Exactly Rhythm's one window, or a "window-count" error listing what AX reported. While a native-fullscreen Space
+// transition runs, AppKit can report zero windows (the window is between Spaces); the caller retries that state. In
+// fullscreen the window may also lose its standard subrole, so the single window that IS fullscreen is accepted then.
+func window() -> AXUIElement {
   var value: AnyObject?
   let status = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value)
   // A runner whose trust was revoked after AXIsProcessTrusted() still reports the missing grant, not "no window".
   if status == .apiDisabled { out(["trusted": false]) }
-  let windows = ((status == .success ? value : nil) as? [AXUIElement] ?? [])
-    .filter { (attr($0, kAXSubroleAttribute) as? String) == (kAXStandardWindowSubrole as String) }
-  return windows.count == 1 ? windows[0] : nil
+  let all = (status == .success ? value : nil) as? [AXUIElement] ?? []
+  let standard = all.filter { (attr($0, kAXSubroleAttribute) as? String) == (kAXStandardWindowSubrole as String) }
+  let candidates = standard.isEmpty ? all.filter { (attr($0, "AXFullScreen") as? Bool) == true } : standard
+  if candidates.count == 1 { return candidates[0] }
+  out(["trusted": true, "error": "expected exactly one standard Rhythm window", "code": "window-count", "windows": all.map { [
+    "role": attr($0, kAXRoleAttribute) as? String ?? "", "subrole": attr($0, kAXSubroleAttribute) as? String ?? "",
+    "title": attr($0, kAXTitleAttribute) as? String ?? "", "minimized": (attr($0, kAXMinimizedAttribute) as? Bool) ?? false,
+    "fullscreen": (attr($0, "AXFullScreen") as? Bool) ?? false,
+  ] as [String: Any] }])
 }
 func set(_ e: AXUIElement, _ name: String, _ value: AnyObject) -> Bool {
   AXUIElementSetAttributeValue(e, name as CFString, value) == .success
 }
 func probe() -> Never {
-  guard let w = window() else { out(["trusted": true, "error": "expected exactly one standard Rhythm window"]) }
+  let w = window()
   out([
     "trusted": true,
     "window": rect(w) ?? [:],
@@ -68,13 +77,15 @@ func probe() -> Never {
 switch args[2] {
 case "probe": probe()
 case "size", "position":
-  guard args.count == 5, let a = Double(args[3]), let b = Double(args[4]), let w = window() else { out(["trusted": true, "error": "bad window target"]) }
+  guard args.count == 5, let a = Double(args[3]), let b = Double(args[4]) else { out(["trusted": true, "error": "bad window target"]) }
+  let w = window()
   var point = CGPoint(x: a, y: b)
   var size = CGSize(width: a, height: b)
   let value = args[2] == "size" ? AXValueCreate(.cgSize, &size)! : AXValueCreate(.cgPoint, &point)!
   out(["trusted": true, "ok": set(w, args[2] == "size" ? kAXSizeAttribute : kAXPositionAttribute, value)])
 case "minimized", "fullscreen":
-  guard args.count == 4, let w = window() else { out(["trusted": true, "error": "bad window target"]) }
+  guard args.count == 4 else { out(["trusted": true, "error": "bad window target"]) }
+  let w = window()
   out(["trusted": true, "ok": set(w, args[2] == "minimized" ? kAXMinimizedAttribute : "AXFullScreen", (args[3] == "1") as CFBoolean)])
 case "menu":
   // A real menu-bar command (e.g. View > Zoom Out), pressed exactly as a user would.
@@ -110,12 +121,21 @@ async function binary() {
 }
 
 async function ax(pid: number, ...args: string[]): Promise<Record<string, unknown>> {
-  const { stdout } = await run(await binary(), [String(pid), ...args], { timeout: 30_000 });
-  const result = JSON.parse(stdout) as Record<string, unknown>;
+  // A native-fullscreen enter/exit moves the window between Spaces; for that animation AX can list no window at all
+  // (412bb3f493: the probe right after `fullscreen 1` failed, then every restore step). Wait it out, but a window count
+  // that never settles to one still fails, with what AX listed. expect.poll does not retry a throwing callback.
+  const deadline = Date.now() + 10_000;
+  let result: Record<string, unknown>;
+  for (;;) {
+    const { stdout } = await run(await binary(), [String(pid), ...args], { timeout: 30_000 });
+    result = JSON.parse(stdout) as Record<string, unknown>;
+    if (result.code !== 'window-count' || Date.now() >= deadline) break;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
   if (result.trusted === false) {
     throw new Error('UNVERIFIED: the real window resize, minimize, fullscreen and menu edges are only drivable through macOS Accessibility (Electron serves no CDP window bounds) — requires granting the packaged-test runner Accessibility in System Settings > Privacy & Security.');
   }
-  if (typeof result.error === 'string') throw new Error(`Accessibility probe failed: ${result.error}`);
+  if (typeof result.error === 'string') throw new Error(`Accessibility probe failed: ${result.error}${result.windows ? ` (AX windows: ${JSON.stringify(result.windows)})` : ''}`);
   return result;
 }
 

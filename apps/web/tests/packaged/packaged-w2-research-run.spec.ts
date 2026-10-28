@@ -8,7 +8,9 @@ import { FixtureObsidianMcp } from './helpers/w4-providers-obsidian-mcp';
 
 // ONE bounded paid Deep Research run (Quick budget, one researcher) on a disposable project covers three
 // inventory rows. The only evidence is a fixture statement inside the question; its source URL is on the
-// IANA-reserved example.com and is registered as a never-fetched ("failed" capture) curated source.
+// IANA-reserved example.com and is registered as a never-fetched ("failed" capture) curated source. Goals reach only
+// the plan/evidence prompts, so the question (the one text every stage sees) carries the no-fetch/"failed" rule too:
+// the synthesis may re-register the run's sources, and the run+url row keeps the last registration's status.
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
 const title = '[AI GAP:research-model-planning-budget] [AI GAP:research-magazine-artifact] [AI GAP:research-projects-and-magazine-artifacts] one bounded lead/researcher run records per-stage models, its budget ledger, synthesis, source and living magazine discussion @tier:paid-model';
 const QUICK = { maxPasses: 1, maxTokens: 2_000_000, maxCostUsd: 2, maxWallClockMs: 10 * 60_000 };
@@ -148,7 +150,7 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
   const nonce = randomUUID();
   const sourceUrl = `https://example.com/rhythm-smoke/${nonce}`;
   const name = `[smoke] w2 research ${nonce}`;
-  const question = `[smoke] ${nonce}: using only this fixture statement, what color is the smoke lantern? Fixture statement (source ${sourceUrl}): "The Rhythm smoke lantern for ${nonce} is teal."`;
+  const question = `[smoke] ${nonce}: using only this fixture statement, what color is the smoke lantern? Fixture statement (source ${sourceUrl}, a never-fetched fixture: do not fetch or archive it, and register it only with capture_status "failed"): "The Rhythm smoke lantern for ${nonce} is teal."`;
   const goals = [
     'Do not browse, search, fetch, or open any URL, page, or file. The fixture statement in the question is the only evidence.',
     `Do not write vault or memory files. Call rhythm_complete_research_pass with artifacts [] and sources [{"url":"${sourceUrl}","canonical_url":"${sourceUrl}","capture_status":"failed","failure":{"code":"SMOKE_FIXTURE","message":"fixture source is not fetched"}}].`,

@@ -15,6 +15,9 @@ const helperPath = localHelperPath;
 const helperSource = 'accepted local helper';
 const expectedBundledCandidate = '/trusted/Resources/dayflow-desktop/Dayflow.app';
 const expectedInstalledCandidate = '/trusted/home/Applications/Dayflow.app';
+const qualificationFixtureRoot = '/private/tmp/rhythm-ai-fixture-dayflow-host-hooks';
+const qualificationManifest = `${qualificationFixtureRoot}/manifest.json`;
+const qualificationInstalledCandidate = `${qualificationFixtureRoot}/home/Applications/Dayflow.app`;
 const tick = () => new Promise((resolveTick) => setImmediate(resolveTick));
 
 /** @param {unknown} value */
@@ -49,7 +52,9 @@ async function hostRuntime({
   installedApp = 'absent',
   invalidBundledArtifact = false,
   invalidInstalledArtifact = false,
+  qualificationActor = false,
 } = {}) {
+  const installedCandidate = qualificationActor ? qualificationInstalledCandidate : expectedInstalledCandidate;
   const handlers = new Map();
   const commandCalls = [];
   const presenceCalls = [];
@@ -69,14 +74,14 @@ async function hostRuntime({
   const accountsAuth = {
     getSnapshot: () => ({ authenticated }),
     invalidate: async () => { authenticated = false; },
-    signIn: async () => {},
+    signIn: async () => qualificationActor,
     restore: async () => {},
     documentChanged() {},
   };
   const validateArtifact = async ({ appRoot, targetArch, execute }) => {
     validationCalls.push({ appRoot, targetArch, execute });
     if ((appRoot === expectedBundledCandidate && invalidBundledArtifact)
-      || (appRoot === expectedInstalledCandidate && invalidInstalledArtifact)) {
+      || (appRoot === installedCandidate && invalidInstalledArtifact)) {
       throw new Error('synthetic invalid artifact');
     }
     return {
@@ -119,15 +124,19 @@ async function hostRuntime({
     }
   }
   const processBoundary = Object.assign(new EventEmitter(), {
-    argv: ['--interactive-smoke', '--allow-test-runtime-ports'],
-    env: { RHYTHM_SHELL_USER_DATA: '/private/tmp/dayflow-host-hooks-user-data' },
+    // A qualification actor refuses smoke modes, so it runs as an ordinary packaged launch.
+    argv: qualificationActor ? ['--allow-test-runtime-ports'] : ['--interactive-smoke', '--allow-test-runtime-ports'],
+    env: { RHYTHM_SHELL_USER_DATA: '/private/tmp/dayflow-host-hooks-user-data',
+      ...(qualificationActor ? { RHYTHM_QUALIFICATION_FIXTURE_MANIFEST: qualificationManifest } : {}) },
     resourcesPath: '/trusted/Resources',
     arch: 'arm64',
     platform,
     cwd: () => '/fixture',
     stderr: { write() {} },
   });
-  const context = createContext({ process: processBoundary, URL, Response, console });
+  // The actor's own fixture API identity; only main's qualification sign-in reads it.
+  const fetch = async () => Response.json({ user: { id: 1, email: 'owner@example.invalid' } });
+  const context = createContext({ process: processBoundary, URL, Response, console, ...(qualificationActor ? { fetch } : {}) });
   const helper = await loadOwnerHelper(context, validateArtifact);
   const mainPath = resolve(here, '../src/main.mjs');
   const main = new SourceTextModule(await readFile(mainPath, 'utf8'), {
@@ -167,7 +176,7 @@ async function hostRuntime({
       appendFileSync() {}, existsSync: () => true,
       lstatSync: (candidate) => {
         presenceCalls.push(candidate);
-        assert.equal(candidate, expectedInstalledCandidate, 'Dayflow discovery may inspect only the fixed user-local candidate path');
+        assert.equal(candidate, installedCandidate, 'Dayflow discovery may inspect only the fixed user-local candidate path');
         if (installedApp === 'absent' || installedApp === 'denied') {
           const error = new Error(installedApp === 'absent' ? 'synthetic missing app' : 'synthetic inaccessible app');
           error.code = installedApp === 'absent' ? 'ENOENT' : 'EACCES';
@@ -177,7 +186,8 @@ async function hostRuntime({
         return {};
       },
       mkdirSync() {}, mkdtempSync: () => '/private/tmp/dayflow-host-hooks-smoke',
-      readFileSync() { throw new Error('not exercised'); }, realpathSync: (value) => String(value), rmSync() {},
+      readFileSync(file) { if (qualificationActor && file === qualificationManifest) return '{}'; throw new Error('not exercised'); },
+      realpathSync: (value) => String(value), rmSync() {},
     };
     else if (name === 'node:fs/promises') values = {
       mkdir: async () => {},
@@ -187,14 +197,18 @@ async function hostRuntime({
     else if (name === 'node:os') values = { tmpdir: () => '/private/tmp', userInfo: () => ({ homedir: '/fixture/home' }) };
     else if (name === 'node:path') values = { dirname, isAbsolute, join, resolve };
     else if (name === 'node:url') values = { pathToFileURL };
-    else if (name === './agent-server.mjs') values = { AgentServerService: class {}, AGENT_SERVER_BASE_URL: 'http://127.0.0.1:4001', AGENT_SERVER_ENGINE_PORT: 4096, electronDbPath: () => '/fixture/electron.db', legacyFlutterDbPath: () => '/fixture/legacy.db' };
+    else if (name === './agent-server.mjs') values = { AgentServerService: class {
+        status = { status: 'starting' }; onStatusChange() {} async start() { return qualificationActor ? { status: 'ready', owned: true } : this.status; } reportStartupFailure() {} async stopForQuit() {} async restart() {}
+      }, AGENT_SERVER_BASE_URL: 'http://127.0.0.1:4001', AGENT_SERVER_ENGINE_PORT: 4096, electronDbPath: () => '/fixture/electron.db', legacyFlutterDbPath: () => '/fixture/legacy.db',
+      loadQualificationSyntheticActor: () => qualificationActor ? { token: 'a'.repeat(64), ownerUserId: 1, fixtureRoot: qualificationFixtureRoot } : null,
+      signInQualificationActor: async () => { throw new Error('not exercised'); } };
     else if (name === './artifact-frame-protocol.mjs') values = { injectArtifactFrameBridge: (value) => value, isAllowedArtifactFrameNavigation: () => false, parseArtifactFrameRequest: () => undefined };
     else if (name === './build-config.mjs') values = { GOOGLE_DESKTOP_CLIENT_ID: '', RHYTHM_AUTH_API_BASE: 'https://example.invalid' };
     else if (name === './desktop-google-oauth.mjs') values = { runDesktopGoogleOAuth: async () => { throw new Error('not exercised'); } };
     else if (name === './human-approval-main-signer.mjs') values = { capability: async () => '', signDecision: async () => ({}) };
     else if (name === './hermes-server.mjs') values = { createHermesSupervisor: () => ({ getStatus: () => ({ state: 'disabled' }), onStatus() {}, async start() {}, async stop() {} }) };
     else if (name === './qualification-hermes-runtime.mjs') values = { isolateQualificationKeychain() {}, qualificationHermesHostOptions: () => { throw new Error('not exercised'); } };
-    else if (name === './qualification-model-loan.mjs') values = { armQualificationModelLoanDeadline: () => { throw new Error('not exercised'); } };
+    else if (name === './qualification-model-loan.mjs') values = { armQualificationModelLoanDeadline: () => { if (!qualificationActor) throw new Error('not exercised'); } };
     else if (name === './policy.mjs') values = {
       createExternalOpenLimiter: () => () => true, deepLinkFromArgv: () => undefined, externalHttpUrl: (value) => typeof value === 'string' ? value : null,
       resolveAsset: () => undefined, validateRequest: () => false, webDist: '/fixture/web',
@@ -349,6 +363,20 @@ test('Dayflow host hooks fail closed when fixed user-local presence metadata is 
   });
   assert.deepEqual(runtime.presenceCalls, [expectedInstalledCandidate]);
   assert.deepEqual(runtime.validationCalls.map((call) => call.appRoot), [expectedInstalledCandidate]);
+  assert.deepEqual(runtime.commandCalls, []);
+});
+
+test('Dayflow host hooks look for the installed app only under a qualification actor fixture home, never the operator home', async () => {
+  // Regression caught: app.getPath('home') is NSHomeDirectory(), which ignores the fixture's HOME, so every
+  // packaged qualification run validated the operator's own ~/Applications/Dayflow.app (an auto-updated,
+  // unreviewed 2.7.5/139) and returned ARTIFACT_INVALID without ever reaching the bundled artifact.
+  const runtime = await hostRuntime({ qualificationActor: true });
+  assert.deepEqual(runtime.presenceCalls, [qualificationInstalledCandidate]);
+  const status = await runtime.handlers.get('dayflow-desktop:get-status')(runtime.event());
+  assert.deepEqual(statusFields(status), {
+    status: 'ready', version: '2.6.0', build: '133', identifier: 'teleportlabs.com.Dayflow', code: undefined,
+  });
+  assert.deepEqual(runtime.validationCalls.map((call) => call.appRoot), [expectedBundledCandidate]);
   assert.deepEqual(runtime.commandCalls, []);
 });
 

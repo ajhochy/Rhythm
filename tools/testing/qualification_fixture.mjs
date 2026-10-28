@@ -139,6 +139,12 @@ export function createQualificationFixture(sourceRevision, {
     secondaryActor: { ownerId: secondOwnerId, tokenPath: secondTokenPath, tokenSha256: createHash('sha256').update(secondToken).digest('hex'),
       publicUserSeed: { id: ownerUserId + 1, name: `[smoke] ${secondOwnerId}`, email: `${secondOwnerId}@qualification.invalid`,
         googleSub: `qualification-fixture:${secondOwnerId}`, timezone: 'UTC' } } };
+  // Test-only relay hop (packaged-w5-relay-uplink-hop.spec.ts): the app dials a loopback stub the spec starts on this port.
+  const relayPort = process.env.RHYTHM_QUALIFICATION_RELAY_LOOPBACK_PORT;
+  if (relayPort !== undefined) {
+    if (!/^\d{4,5}$/.test(relayPort) || Number(relayPort) < 1024 || Number(relayPort) > 65535) throw new Error('Invalid RHYTHM_QUALIFICATION_RELAY_LOOPBACK_PORT');
+    manifest.relayLoopback = { url: `ws://127.0.0.1:${relayPort}/relay/uplink`, bearer: randomBytes(32).toString('hex') };
+  }
   if (hermesRuntimeRoot) {
     const runtime = snapshotQualificationHermesRuntime(hermesRuntimeRoot);
     manifest.syntheticActor.hermesIntentSessions = seedQualificationHermesHistory(fixtureRoot, runtime);

@@ -108,6 +108,7 @@ test('[AI GAP:DAYFLOW-02] across a real window resize, minimize/restore and full
   companionFixture('Dayflow real window lifecycle');
   const pid = packaged.child.pid!;
   const original = (await axProbe(pid)).window;
+  let failed = true;
   try {
     await openAttached(page);
     await expectNativeOnHost(page, 'baseline native frame');
@@ -139,8 +140,13 @@ test('[AI GAP:DAYFLOW-02] across a real window resize, minimize/restore and full
     await axCommand(pid, 'fullscreen', '0');
     await expect.poll(async () => (await axProbe(pid)).fullscreen, { timeout: 15_000 }).toBe(false);
     await expectNativeOnHost(page, 'leaving fullscreen must move the native frame back with the host');
+    failed = false;
   } finally {
-    await restoreWindow(pid, original);
+    // A restore that fails after the test already failed must not hide that first failure.
+    await restoreWindow(pid, original).catch(error => {
+      if (!failed) throw error;
+      console.warn(`[dayflow-frame] window restore after a failure also failed: ${error instanceof Error ? error.message : String(error)}`);
+    });
     await page.goto(AWAY);
   }
   await expectNativeHidden(page, 'leaving the route must hide the native view');

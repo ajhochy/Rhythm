@@ -676,7 +676,15 @@ export function maybeMigrateLegacyManagedSkills(): ManagedSkillsMigrationResult 
  * handlers map it to 400; internal auto-apply callers already catch
  * `InvalidSkillNameError`-style errors and degrade to a skip).
  */
-export function writeManagedSkill(skill: ManagedSkillInput): string {
+export function writeManagedSkill(input: ManagedSkillInput): string {
+  // GET /opencode/skills/:name/content returns the whole SKILL.md and the web
+  // editor saves it back as the body. Drop this skill's OWN leading
+  // frontmatter so a rewrite never nests it under the fresh one (the engine
+  // strips only the first block and served the rest as skill text). Tags
+  // still carry forward from the file below.
+  const skill = parseSkillFrontmatter(input.body).name === input.name
+    ? { ...input, body: stripFrontmatterBlock(input.body).trimStart() }
+    : input;
   const scan = scanContextContent(skill.body, `skill "${skill.name}"`);
   if (scan.blocked) {
     throw new ContextInjectionBlockedError(scan.warning!);

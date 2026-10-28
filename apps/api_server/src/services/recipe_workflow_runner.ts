@@ -309,6 +309,12 @@ export class RecipeWorkflowRunner {
         const stageDef = stageDefs.get(row.stageId);
         if (!stageDef) continue;
         if (stageDef.kind === 'agent') {
+          // Every dispatch spends budget: re-check before each one, or a fan-out's pending children
+          // all dispatch in this one pass and overshoot maxStageExecutions/maxTokens/maxCostUsd.
+          if (budgetExceeded(this.repo.getRun(runId)!, def)) {
+            this.exhaustBudget(runId);
+            return;
+          }
           if (await this.processAgent(run, row, stageDef, dispatcher)) progressed = true;
           // The dispatch awaited a whole turn; a cancel/flag-off/budget fence may have landed meanwhile.
           // Every other row in this pass is a stale snapshot, so stop here.
@@ -656,6 +662,37 @@ function observedProviderModel(sessionId: string): { providerId: string; modelId
   return { providerId, modelId };
 }
 
+const usageNumber = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0);
+
+/**
+ * The stage session's engine-reported spend, summed over its assistant messages, so the run's
+ * maxCostUsd/maxTokens budgets see real usage (without it both stay 0 and never trip).
+ * ponytail: input+output+reasoning+cache when the engine gives no total; that may count reasoning
+ * twice on providers that fold it into output, which only makes a budget trip earlier.
+ */
+function observedUsage(sessionId: string): { costUsd: number; tokens: number } {
+  const rows = getDb()
+    .prepare(`SELECT info_json FROM agent_session_messages WHERE session_id = ? AND role = 'output' AND info_json IS NOT NULL`)
+    .all(sessionId) as { info_json: string }[];
+  let costUsd = 0;
+  let tokens = 0;
+  for (const row of rows) {
+    let info: Record<string, unknown>;
+    try {
+      info = JSON.parse(row.info_json) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    if (info.role !== 'assistant') continue;
+    costUsd += usageNumber(info.cost);
+    const t = (typeof info.tokens === 'object' && info.tokens !== null ? info.tokens : {}) as Record<string, unknown>;
+    const cache = (typeof t.cache === 'object' && t.cache !== null ? t.cache : {}) as Record<string, unknown>;
+    tokens += usageNumber(t.total) ||
+      usageNumber(t.input) + usageNumber(t.output) + usageNumber(t.reasoning) + usageNumber(cache.read) + usageNumber(cache.write);
+  }
+  return { costUsd, tokens };
+}
+
 /**
  * The real dispatcher: wires a recipe-workflow stage to AgentRunner through
  * the S2 dispatchAgentStage seam. `runner` is injectable (defaults to the
@@ -736,15 +773,17 @@ export function createAgentRunnerDispatcher(
     workflowRepo.commitSession(stageExecutionId, result.sessionId);
 
     const observed = observedProviderModel(result.sessionId);
+    const usage = observedUsage(result.sessionId);
     const requiresProvenProvider = Boolean(stage.provider || stage.differentProviderFromStageId);
     if (requiresProvenProvider && !observed) {
       // A pinned/cross-provider stage's whole point is a provable provider —
       // zero/mixed observed values fail the dispatch closed, not just the field.
-      return { status: 'failed' };
+      return { status: 'failed', ...usage };
     }
 
     return {
       status: 'succeeded',
+      ...usage,
       outputFields: parseStageOutputFields(result.result),
       observedProviderId: observed?.providerId ?? null,
       observedModelId: observed?.modelId ?? null,

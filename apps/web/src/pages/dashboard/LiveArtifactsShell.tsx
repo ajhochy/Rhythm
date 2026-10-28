@@ -11,6 +11,7 @@ import type { ResearchGateway } from '../../gateway/research';
 import { ARTIFACT_ID, ANCHOR } from '../../research/magazineArtifact';
 import { useResearchMagazine } from './ResearchMagazineTools';
 import { artifactBridgeIdentity } from './liveArtifactBridgeIdentity';
+import { closedArtifactHash } from '../../components/selection-hash';
 import './liveArtifacts.css';
 
 type TabStatus = 'loading' | 'ready' | 'unavailable' | 'deleted' | 'conflict' | 'error';
@@ -685,6 +686,10 @@ function LiveArtifactsWorkspace({
   function closeTab(id: string) {
     const index = order.indexOf(id);
     pendingFocusRef.current = order[index - 1] ?? 'dashboard';
+    // A tab opened from #/dashboard?artifactId=<id> must not be reopened (and re-saved) by the next
+    // reload replaying that link. replaceState emits no hashchange, so nothing reopens it now.
+    const consumed = closedArtifactHash(window.location.hash, id);
+    if (consumed) window.history.replaceState(window.history.state, '', consumed);
     setTabs((current) => {
       const next = current.filter((tab) => tab.id !== id);
       void persistTabIds(next.map((tab) => tab.id));

@@ -1,7 +1,7 @@
 // HERMES-01 / HERMES-04: an in-app account switch tears down the prior identity's Hermes child and backend, and
 // the next identity gets a fresh one with no carried credential access.
 import { test as unverified, type Page } from '@playwright/test';
-import { test, expect } from './feature-test';
+import { test, expect, expectHermesStartSupersededAtSignOut } from './feature-test';
 import { alive, hermesBackendPids, hermesDesktop, observeGuestErrors, waitForHermesUsable } from './helpers/w2-companions-fixture';
 import { identities, restoreIdentityA, switchIdentity } from './helpers/w4-identity-switch';
 
@@ -35,6 +35,9 @@ if (!process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST) {
     const first = await openHermes(page, rootPid);
     expect(await accounts(page)).toMatchObject({ availability: 'unavailable', childMayRetainCredential: false });
 
+    // Signing out while A's backend may still be starting cancels its dead renderer's boot calls (see the audit helper).
+    expect(first.desktop.isClosed(), 'the switch must sign out of a live Hermes child').toBe(false);
+    expectHermesStartSupersededAtSignOut();
     let live = await switchIdentity(packaged, 'B');
     guests.push(observeGuestErrors(live, HERMES_GUEST));
     await expect.poll(() => first.desktop.isClosed(), { timeout: 30_000, message: 'A\'s Hermes child must close at sign-out' }).toBe(true);
@@ -44,6 +47,7 @@ if (!process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST) {
     // A's backend is gone (above), so every live Hermes backend now is one started for B.
     const second = await openHermes(live, rootPid);
 
+    expect(second.desktop.isClosed(), 'the switch must sign out of a live Hermes child').toBe(false);
     live = await switchIdentity(packaged, 'A');
     guests.push(observeGuestErrors(live, HERMES_GUEST));
     await expect.poll(() => second.desktop.isClosed(), { timeout: 30_000, message: 'B\'s Hermes child must close at sign-out' }).toBe(true);

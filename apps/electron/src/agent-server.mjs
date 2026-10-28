@@ -220,6 +220,21 @@ export function electronDbPath() {
 }
 export function legacyFlutterDbPath() { return join(homedir(), 'Library/Application Support/Rhythm/rhythm.db'); }
 
+/**
+ * The qualification fixture's optional loopback relay stub (manifest.relayLoopback). Only an exact
+ * ws://127.0.0.1:<port>/relay/uplink URL with a 64-hex bearer is honored; anything else leaves the uplink off.
+ * @param {any} manifest
+ * @returns {{url: string, bearer: string} | null}
+ */
+export function qualificationRelayLoopback(manifest) {
+  const relay = manifest?.relayLoopback;
+  if (!relay || typeof relay.url !== 'string' || typeof relay.bearer !== 'string') return null;
+  const match = /^ws:\/\/127\.0\.0\.1:(\d{4,5})\/relay\/uplink$/.exec(relay.url);
+  const port = match ? Number(match[1]) : 0;
+  if (port < 1024 || port > 65535 || !/^[a-f0-9]{64}$/.test(relay.bearer)) return null;
+  return { url: relay.url, bearer: relay.bearer };
+}
+
 /** @param {unknown} value */
 export function relayUplinkUrlForProductionApiBase(value) {
   const base = new URL(normalizeRemoteProductionApiBase(value));
@@ -277,6 +292,8 @@ export function buildEnvironment({ baseEnv, port, enginePort, dbPathValue, human
     if(m.syntheticActor){
       env.HOME=join(m.fixtureRoot,'home');
       delete env.RHYTHM_RELAY_URLS;delete env.RHYTHM_RELAY_BEARER;
+      // Test-only relay hop: a fixture-declared loopback stub, never an inherited or production relay.
+      const relay=qualificationRelayLoopback(m);if(relay){env.RHYTHM_RELAY_URLS=relay.url;env.RHYTHM_RELAY_BEARER=relay.bearer;}
       delete env.RHYTHM_ELECTRON_MIGRATE_LEGACY;
       // A fixture must not inherit provider credentials or auth-file pointers from the operator shell.
       for(const key of Object.keys(env))if(/(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?|AUTH)(?:_|$)/.test(key) ||

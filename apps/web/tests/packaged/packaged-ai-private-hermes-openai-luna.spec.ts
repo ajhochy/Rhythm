@@ -14,7 +14,7 @@ const HERMES_PROVIDER = 'openai-api';
 const OFFICIAL_OPENAI_BASE_URL = 'https://api.openai.com/v1';
 const PROMPT = 'Reply with exactly the single character 2 and nothing else. Do not use tools.';
 const requireFromRhythmApi = createRequire(fileURLToPath(new URL('../../../api_server/package.json', import.meta.url)));
-const title = '[private Hermes actual turn] one authorized static OpenAI API Luna turn persists under the exact provider @tier:paid-model';
+const title = '[AI GAP:HERMES-01][HERMES-04] [private Hermes actual turn] one authorized static OpenAI API Luna turn persists under the exact provider @tier:paid-model';
 const explicitlyOptedIn = process.env.RHYTHM_FEATURE_MODEL === '1'
   && Boolean(process.env.RHYTHM_PACKAGED_APP)
   && process.env.RHYTHM_FEATURE_EXPECTED_REVISION === expectedRevision

@@ -530,12 +530,16 @@ export class ResearchProjectOrchestrator {
     const current = await this.repository.getProjectPassJob(job.id, input.ownerUserId);
     const currentRun = await this.repository.getProjectRun(input.run.id, input.ownerUserId);
     if (current?.status === 'cancelled' || currentRun?.status === 'cancelled') return current!;
-    return (await this.repository.updateProjectPassJob(job.id, input.ownerUserId, {
+    const finished = (await this.repository.updateProjectPassJob(job.id, input.ownerUserId, {
       status: result.status === 'done' && result.result.trim() ? 'done' : 'error',
       agentSessionId: result.sessionId || null,
       report: result.status === 'done' && result.result.trim() ? result.result : null,
       error: result.status === 'done' && result.result.trim() ? null : result.error ?? `${input.role} returned malformed empty output`,
     }))!;
+    // The synthesis registers its sources mid-turn; index before the caller marks the run terminal,
+    // since the bridge's idle-hook indexing can trail the prompt's return.
+    if (input.role === 'synthesis') await this.indexEvidence([finished]);
+    return finished;
   }
 
   async reconcileInterruptedStarts(ownerUserId: number): Promise<ResearchProjectRun[]> {

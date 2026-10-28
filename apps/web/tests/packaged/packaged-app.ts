@@ -179,9 +179,12 @@ async function attach(
         return await shellWindow(browser, output);
       } catch (error) {
         lastError = error;
-        console.warn(`[packaged-app] reconnect attempt ${attempt} failed; targets: ${JSON.stringify(await devToolsTargets(endpoint))}`);
+        console.warn(`[packaged-app] reconnect attempt ${attempt} failed; targets: ${JSON.stringify(await devToolsTargets(endpoint))}; `
+          + `renderer probes: ${JSON.stringify(await probeRenderers(endpoint))}`);
       }
     }
+    // The worker's restart truncates the app log, so keep main's output from the window that never attached.
+    console.warn(`[packaged-app] app log at reconnect failure:\n${output().slice(-6_000)}`);
     throw lastError;
   };
   return { app: { page, child, appPath, pageErrors, output, quit, restart, reconnect }, browser };
@@ -208,6 +211,24 @@ function devToolsTargets(endpoint: string): Promise<{ type: string; url: string 
     .then((r) => r.json() as Promise<{ type: string; url: string }[]>)
     .then((targets) => targets.map(({ type, url }) => ({ type, url })))
     .catch(() => []);
+}
+
+/** Ask each page target's own renderer to evaluate `1` over raw CDP: 'blocked' means it committed but never answers. */
+async function probeRenderers(endpoint: string): Promise<{ url: string; renderer: string }[]> {
+  const targets = await fetch(`http://127.0.0.1:${new URL(endpoint).port}/json/list`, { signal: AbortSignal.timeout(5_000) })
+    .then((r) => r.json() as Promise<{ type: string; url: string; webSocketDebuggerUrl?: string }[]>).catch(() => []);
+  return Promise.all(targets.filter((target) => target.type === 'page').map(async ({ url, webSocketDebuggerUrl }) => {
+    if (!webSocketDebuggerUrl) return { url, renderer: 'no debugger url (another client attached)' };
+    const renderer = await new Promise<string>((resolve) => {
+      const socket = new WebSocket(webSocketDebuggerUrl);
+      const done = (result: string) => { clearTimeout(timer); socket.close(); resolve(result); };
+      const timer = setTimeout(() => done('blocked: no Runtime.evaluate reply in 3s'), 3_000);
+      socket.onopen = () => socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: '1' } }));
+      socket.onmessage = (event) => { if (JSON.parse(String(event.data)).id === 1) done('answers'); };
+      socket.onerror = () => done('socket error');
+    });
+    return { url, renderer };
+  }));
 }
 
 async function waitForCommittedShell(endpoint: string, timeoutMs = 60_000) {

@@ -321,6 +321,41 @@ describe('issue #1289 acceptance contract', () => {
     env.researchProjectsEnabled = false;
   });
 
+  it('indexes a project pass completion the model reached through the deferred mcp_dispatch tool', async () => {
+    // Regression caught: deferred MCP loading is on for every provider, so the transcript holds only the outer
+    // `mcp_dispatch` part. Matching the bare tool name alone dropped every real completion (paid smoke: run.sources []).
+    const owner = Number(db.prepare("INSERT INTO users (name,email) VALUES ('Owner',?)").run(`${randomUUID()}@example.test`).lastInsertRowid);
+    const now = '2026-08-11T00:00:00.000Z';
+    db.prepare(`INSERT INTO agent_research_projects
+      (id,owner_user_id,name,question,created_at,updated_at) VALUES ('project-dispatch',?,'P','Q',?,?)`).run(owner, now, now);
+    db.prepare(`INSERT INTO agent_research_project_runs
+      (id,project_id,owner_user_id,trigger_type,config_snapshot_json,created_at)
+      VALUES ('run-dispatch','project-dispatch',?,'manual','{}',?)`).run(owner, now);
+    db.prepare(`INSERT INTO agent_research_jobs
+      (id,query,status,requested_by_user_id,project_id,project_run_id,pass_role,pass_ordinal,created_at,updated_at)
+      VALUES ('pass-dispatch','Q','gathering',?,'project-dispatch','run-dispatch','evidence',0,?,?)`).run(owner, now, now);
+    const url = 'https://example.com/rhythm-smoke/dispatch';
+    const args = (completionPart({ jobId: 'pass-dispatch', runId: 'run-dispatch', passId: 'pass-dispatch', sources: [{
+      url, canonical_url: url, capture_status: 'failed', failure: { code: 'SMOKE_FIXTURE', message: 'fixture source is not fetched' },
+    }] }).state as { input: unknown }).input;
+    const name = 'rhythm_rhythm_complete_research_pass';
+    session('dispatch-session', { profile: 'research', ownerUserId: owner });
+    output('dispatch-session', 'The lantern is teal.', [
+      { type: 'tool', tool: 'mcp_dispatch', state: { status: 'completed', input: { action: 'describe', name }, output: '{}' } },
+      { type: 'tool', tool: 'mcp_dispatch', state: { status: 'completed', input: { action: 'execute', name, arguments: args }, output: '{"accepted":true}' } },
+    ]);
+
+    env.researchProjectsEnabled = true;
+    try {
+      await indexResearchSession('dispatch-session');
+    } finally { env.researchProjectsEnabled = false; }
+
+    expect(indexedJob('dispatch-session')).toMatchObject({ id: 'pass-dispatch', project_run_id: 'run-dispatch' });
+    expect(rows(db, 'agent_research_curated_sources')).toEqual([
+      expect.objectContaining({ project_run_id: 'run-dispatch', job_id: 'pass-dispatch', canonical_url: url, capture_status: 'failed' }),
+    ]);
+  });
+
   it('issue-1289-c5: malformed payloads, duplicate completion, traversal, symlink escape, missing files, and legacy sessions are covered', async () => {
     // Regression caught: invalid modern evidence is silently treated as legacy,
     // while genuinely old sessions are dropped. The classification markers and

@@ -394,9 +394,12 @@ export class AgentSessionMessagesRepository {
       ).get(sessionId, sdkMessageId) as { id: number } | undefined;
 
       if (existing) {
+        // A null usage (AgentRunner's completion write) must not erase the tokens/cost the bridge's
+        // message.updated already recorded on this row; budgets and usage sum tokens_json.
         db.prepare(`
           UPDATE agent_session_messages
-          SET role = ?, raw_text = ?, stripped_text = ?, parts_json = ?, tokens_json = ?, cost = ?
+          SET role = ?, raw_text = ?, stripped_text = ?, parts_json = ?,
+              tokens_json = COALESCE(?, tokens_json), cost = COALESCE(?, cost)
           WHERE session_id = ? AND sdk_message_id = ?
         `).run(role, rawText, rawText, partsJson, tokensJson, cost, sessionId, sdkMessageId);
       } else {

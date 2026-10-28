@@ -108,9 +108,16 @@ test('[AI Hermes][HERMES-02] new-chat opens the exact unsent context in the actu
     expect(await hermesHistoryIds(desktop), 'new-chat must not create a persisted Hermes session before the user sends').toEqual(before);
     await expect(desktop.getByRole('textbox', { name: 'Search sessions', exact: true })).toBeVisible();
   } finally {
-    if (!desktop.isClosed() && (await composer.innerText().catch(() => '')) === context) {
-      await composer.fill('');
-      await expect(composer).toHaveText('');
+    if (!desktop.isClosed()) {
+      if ((await composer.innerText().catch(() => '')).trim() === context) {
+        await composer.fill('');
+        await expect(composer).toHaveText('');
+      }
+      // Clearing the DOM is not enough: the child persists composer drafts to its own localStorage 400 ms after the
+      // last edit. The next test's host reload disposes the child inside that window, so the '' write was lost and
+      // this draft resurfaced in every later Hermes spec. Wait until the persisted store no longer holds our nonce.
+      await expect.poll(() => desktop.evaluate(() => window.localStorage.getItem('hermes:composer-drafts:v3') ?? ''),
+        { timeout: 10_000, message: 'the cleared smoke draft must leave the Hermes persisted draft store' }).not.toContain(context);
     }
   }
 });

@@ -542,7 +542,10 @@ if (hasSingleInstanceLock) {
     };
     ipcMain.handle(channel, invoke);
   };
-  const installedDayflowDesktopPath = resolve(app.getPath('home'), 'Applications', 'Dayflow.app');
+  // app.getPath('home') is NSHomeDirectory(), which ignores HOME: under a qualification actor it would
+  // validate the operator's own installed Dayflow. Use the fixture home, as Colony and Hermes already do.
+  const installedDayflowDesktopPath = resolve(qualificationSyntheticActor ? join(qualificationSyntheticActor.fixtureRoot, 'home') : app.getPath('home'),
+    'Applications', 'Dayflow.app');
   /** @type {string | undefined} */
   let installedDayflowDesktopAppPath;
   try {
@@ -954,8 +957,9 @@ if (hasSingleInstanceLock) {
   // module loads persisted configuration. Read the validated current value from main instead of
   // assuming a later process.env mutation crosses that boundary.
   ipcMain.on('rhythm:production-api:get', (event, ...args) => {
-    if (!ownsDocument(event) || args.length) return;
-    event.returnValue = productionApiBase;
+    // A sync sender blocks its whole renderer until a reply: a denial that never assigned one left the
+    // preload frozen until main happened to garbage-collect the event. Always reply exactly once.
+    event.returnValue = ownsDocument(event) && !args.length ? productionApiBase : null;
   });
   // Only a verified, private qualification actor may route cloud-domain UI requests to its
   // disposable local API. The ordinary production origin policy remains remote HTTPS.

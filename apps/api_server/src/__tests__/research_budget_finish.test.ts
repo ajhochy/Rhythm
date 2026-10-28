@@ -181,4 +181,16 @@ describe('research budget defaults, finish-with-current-evidence, and source reg
     expect(result.status).toBe('budget_exhausted');
     expect(result.diagnostics).toMatchObject({ budgetExhausted: true, reasons: ['tokens'] });
   });
+
+  it('a completed run already carries the sources its synthesis registered (no reliance on the idle hook)', async () => {
+    const { db, vault, owner, repo, run } = await fixture({});
+    const runner = { run: vi.fn(async (options: { prompt: string }) => {
+      if (!/Code-owned synthesis stage/.test(options.prompt)) return { status: 'done', sessionId: '', result: 'Evidence or critic notes.' };
+      evidenceSession(db, vault, 'synth-registers', /Job ID: (\S+)/.exec(options.prompt)![1], run.id, 10, owner.id);
+      return { status: 'done', sessionId: 'synth-registers', result: '# Synthesis' };
+    }) };
+    const result = await new ResearchProjectOrchestrator(repo, runner as never).start(run.id, owner.id);
+    expect(result.status).toBe('complete');
+    expect(result.sources.map((source) => source.canonical_url)).toEqual([SOURCE_URL]);
+  });
 });

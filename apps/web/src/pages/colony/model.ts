@@ -39,12 +39,19 @@ export type ColonyRailRow = {
 
 const text = (thread: ColonyThread) => [thread.title, thread.preview, thread.projectName, thread.cwd, thread.gitBranch, thread.harness, thread.harnessName].filter(Boolean).join(' ').toLocaleLowerCase();
 const historical = (thread: ColonyThread) => thread.checkout?.missing === true || !thread.cwd?.trim();
+/**
+ * Whether the adapter reported turn evidence. `activity` is optional in the pinned Bot Crossing thread contract
+ * (its own scene treats only 'unknown' / a null `running` as unknown): Claude Code, Cursor, Antigravity and Kilo Code
+ * report `running` alone. The rail, the Status filter and the inspector must all use this one rule.
+ */
+export const colonyActivityKnown = (thread: ColonyThread) =>
+  thread.activity !== 'unknown' && typeof thread.running === 'boolean' && thread.stale !== true;
 const activity = (thread: ColonyThread, now = Date.now()) => {
   if (thread.hasError) return 'blocked';
   if (thread.running) return 'working';
   if (thread.prState === 'MERGED') return 'celebrating';
   if (thread.unread) return 'waiting';
-  if (thread.activity === 'unknown' || thread.running === null || thread.stale === true) return 'unknown';
+  if (!colonyActivityKnown(thread)) return 'unknown';
   if (thread.lastActivityAt && now - thread.lastActivityAt > 3 * 24 * 60 * 60 * 1000) return 'sleeping';
   return 'idle';
 };
@@ -59,7 +66,7 @@ export function buildColonyRailModel(threads: ColonyThread[], filters: ColonyFil
   const rows: ColonyRailRow[] = threads.map((thread) => {
     const isHistorical = historical(thread);
     const status = activity(thread);
-    const known = typeof thread.activity === 'string' && thread.activity !== 'unknown' && thread.running !== null && thread.stale !== true;
+    const known = colonyActivityKnown(thread);
     return {
       thread,
       historical: isHistorical,
