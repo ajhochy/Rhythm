@@ -1,3 +1,4 @@
+import { ENGINE_PORT } from './packaged-app';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
@@ -37,7 +38,7 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
   const claimed = modelConfig.match(/ccVersion:\s*"(\d+\.\d+\.\d+)"/)?.[1];
   expect(claimed, 'the bundled plugin must declare ccVersion').toEqual(expect.any(String));
   expect(atLeast(claimed!, '2.1.280'), `bundled ccVersion ${claimed} is older than current models require`).toBe(true);
-  const engineEnv = execFileSync('/bin/ps', ['-E', '-ww', '-o', 'command=', '-p', listeningPid(4096).split('\n')[0]], { encoding: 'utf8', timeout: 10_000 });
+  const engineEnv = execFileSync('/bin/ps', ['-E', '-ww', '-o', 'command=', '-p', listeningPid(ENGINE_PORT).split('\n')[0]], { encoding: 'utf8', timeout: 10_000 });
   expect(engineEnv.includes(' XDG_DATA_HOME='), 'UNVERIFIED unless ps exposes the engine environment').toBe(true);
   expect(/\sANTHROPIC_CLI_VERSION=/.test(engineEnv), 'a runtime override would bypass the vendored claim under test').toBe(false);
 

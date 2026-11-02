@@ -1,4 +1,5 @@
-// A synthetic paired device for the packaged mobile gateway (127.0.0.1:4002) — the exact surface the
+import { GATEWAY } from '../packaged-app';
+// A synthetic paired device for the packaged fixture mobile gateway — the exact surface the
 // relay uplink dispatches its rpc frames to (relay_uplink_client.ts dispatchBaseUrl). The gateway,
 // pairing service, engine and mirror are the real packaged ones; only the phone is synthetic.
 // ponytail: plain fetch/http clients in-worker; no listener is started on any port.
@@ -10,7 +11,7 @@ import type { Page } from '@playwright/test';
 import { API, ObservedApi, assertResponse, expect, localRows, responseFor, type OwnedRecords } from '../feature-test';
 import { openFixtureDb, requireDisposableFixture } from './w2-sessions-fixture';
 
-export const GATEWAY = 'http://127.0.0.1:4002';
+export { GATEWAY } from '../packaged-app';
 const GATEWAY_URL = new URL(GATEWAY);
 
 /**

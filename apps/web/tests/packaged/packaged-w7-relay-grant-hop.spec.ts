@@ -1,4 +1,4 @@
-// Wave-7 relay grant hop: a remote-desktop grant issued through the real relay hop rather than a direct 4002 call.
+// Wave-7 relay grant hop: a remote-desktop grant issued through the real relay hop rather than a direct gateway call.
 // The relay's POST /relay/mobile-environments/:id/connect (relay_gateway_routes.ts) forwards exactly one rpc frame over the
 // Mac's uplink — POST /mobile-gateway/bootstrap/connect, `authorization: Bearer <owner session>`, body {environmentId, deviceName}
 // — and only accepts a 201 whose hostId/userId match the enrollment; device routes are tunneled the same way with the phone's

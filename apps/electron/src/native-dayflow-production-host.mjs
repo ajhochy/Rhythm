@@ -42,7 +42,7 @@ function parseBounds(value) {
  *   loadModule: (wrapperPath: string) => any,
  *   loadAddon: (addonPath: string) => any,
  *   nativeRoot: string, appBundlePath: string, dataRoot: string,
- *   qualificationActor?: { fixtureRoot: string, ownerUserId: number, token: string },
+ *   qualificationActor?: { fixtureRoot: string, ownerUserId: number, token: string, sandboxPorts?: Readonly<{ api: number, engine: number, gateway: number, relay: number }> },
  *   identity: { bundleIdentifier: string, displayName: string, shortVersion: string, build: string | number },
  *   isSupported?: () => boolean,
  *   exists?: (path: string) => boolean,
@@ -124,6 +124,9 @@ export function registerNativeDayflowProductionHost(options) {
 
   /** Pure availability: no addon load. */
   const available = () => {
+    // Fixture namespaces do not isolate native Keychain, TCC or WebKit effects.
+    // Refuse coexisting sandbox qualification before loading the production wrapper.
+    if (options.qualificationActor?.sandboxPorts) return false;
     if (disposed || services === 'failed' || !isSupported()) return false;
     // The exact packaged identity is required BEFORE any module load or context publication.
     if (identity?.bundleIdentifier !== RHYTHM_BUNDLE_IDENTIFIER) return false;

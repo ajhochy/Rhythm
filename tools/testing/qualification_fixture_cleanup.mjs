@@ -4,8 +4,8 @@ import { createConnection, createServer } from 'node:net';
 import { basename, dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { readQualificationFixture } from './qualification_fixture.mjs';
+import { qualificationRuntimePorts } from '../../apps/shared/qualification-runtime-ports.mjs';
 
-const requiredPorts = [4001, 4096, 4002];
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const identity = file => {
   const s = lstatSync(file);
@@ -17,11 +17,14 @@ const same = (a, b) => Object.keys(a).every(key => a[key] === b[key]);
 /** This authority exists only in the invocation that created the fixture. */
 export function captureCreatedFixture(manifestPath, revision) {
   const { manifest } = readQualificationFixture(manifestPath, revision);
+  const runtime = qualificationRuntimePorts(manifest);
+  if (!runtime) throw new Error('Synthetic cleanup requires fixture-owned sandbox ports');
   const root = manifest.fixtureRoot;
   if (dirname(root) !== '/private/tmp' || !/^rhythm-ai-fixture-[A-Za-z0-9]+$/.test(basename(root))
     || resolve(root) !== root || realpathSync(root) !== root || manifestPath !== join(root, 'manifest.json'))
     throw new Error('Synthetic cleanup requires a canonical newly created fixture root');
   return Object.freeze({ root, manifestPath, revision, uid: process.getuid(),
+    ports: Object.freeze([runtime.api, runtime.engine, runtime.gateway, runtime.relay]),
     rootIdentity: identity(root), manifestIdentity: identity(manifestPath),
     manifestSha256: digest(readFileSync(manifestPath)) });
 }
@@ -60,11 +63,11 @@ function assertTreeOwned(root, uid, device) {
 
 /** A failed run retains its evidence. A successful run with uncertain authority fails loudly. */
 export async function cleanupCreatedFixture(authority, {
-  synthetic, status, signal, ports = requiredPorts, checkPorts = portIsFree,
+  synthetic, status, signal, ports = authority?.ports, checkPorts = portIsFree,
   drainMs = 10_000, pollMs = 250,
 } = {}) {
   if (!synthetic || status !== 0 || signal) return false;
-  if (!authority || authority.uid !== process.getuid() || dirname(authority.root) !== '/private/tmp'
+  if (!authority || !Array.isArray(ports) || authority.uid !== process.getuid() || dirname(authority.root) !== '/private/tmp'
     || !/^rhythm-ai-fixture-[A-Za-z0-9]+$/.test(basename(authority.root))
     || authority.manifestPath !== join(authority.root, 'manifest.json'))
     throw new Error('Synthetic fixture cleanup refused missing creator authority');

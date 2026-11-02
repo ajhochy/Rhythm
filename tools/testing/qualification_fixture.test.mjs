@@ -7,6 +7,33 @@ import { qualificationHermesHostOptions } from '../../apps/electron/src/qualific
 import { resolveHermesBackendArtifact } from '../../apps/electron/src/hermes-backend-artifact.mjs';
 import { profileKeyFor } from '../../apps/electron/src/colony-preferences.mjs';
 
+test('sandbox fixture declares approved runtime ports and scopes Colony to its API', (t) => {
+  // Bug: a new synthetic fixture still launches against or seeds a profile for the user's runtime.
+  const revision = 'a'.repeat(40);
+  const manifestPath = createQualificationFixture(revision, { hermesRuntimeRoot: null, hermesBackendArtifactRoot: null });
+  const root = dirname(manifestPath);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { manifest } = readQualificationFixture(manifestPath, revision);
+  assert.deepEqual(manifest.sandboxPorts, { api: 4098, engine: 4097, gateway: 4099, relay: 4100 });
+  const profile = join(root, 'electron-user-data', 'colony', 'profiles', profileKeyFor(`http://127.0.0.1:${manifest.sandboxPorts.api}`, '1'));
+  assert.equal(JSON.parse(readFileSync(join(profile, 'preferences.json'), 'utf8')).sources.rhythm.paths.database, manifest.dbPath);
+});
+
+test('sandbox fixture rejects redirected ports and a relay outside its approved slot', (t) => {
+  // Bug: a modified manifest silently redirects fixture traffic into an existing runtime.
+  const revision = 'a'.repeat(40);
+  const manifestPath = createQualificationFixture(revision, { hermesRuntimeRoot: null, hermesBackendArtifactRoot: null });
+  t.after(() => rmSync(dirname(manifestPath), { recursive: true, force: true }));
+  const original = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  for (const patch of [
+    { sandboxPorts: { api: 4098, engine: 4098, gateway: 4099, relay: 4100 } },
+    { relayLoopback: { url: 'ws://127.0.0.1:47123/relay/uplink', bearer: 'b'.repeat(64) } },
+  ]) {
+    writeFileSync(manifestPath, JSON.stringify({ ...original, ...patch }));
+    assert.throws(() => readQualificationFixture(manifestPath, revision), /port|relay/i);
+  }
+});
+
 test('fixture readback stays bound to private exact-build bytes on every read', (t) => {
   const revision = 'a'.repeat(40), manifestPath = createQualificationFixture(revision, {
     hermesRuntimeRoot: null, hermesBackendArtifactRoot: null,
@@ -16,7 +43,7 @@ test('fixture readback stays bound to private exact-build bytes on every read', 
   assert.equal(read().manifest.dbPath, join(root, 'rhythm.db'));
   // Regression caught: the keyless hosted `opencode` provider left enabled, so no-model chats sent title calls off-machine.
   assert.deepEqual(JSON.parse(readFileSync(join(root, 'xdg-config', 'opencode', 'opencode.json'), 'utf8')).disabled_providers, ['opencode']);
-  const colony = JSON.parse(readFileSync(join(root, 'electron-user-data', 'colony', 'profiles', profileKeyFor('http://127.0.0.1:4001', '1'), 'preferences.json'), 'utf8'));
+  const colony = JSON.parse(readFileSync(join(root, 'electron-user-data', 'colony', 'profiles', profileKeyFor(`http://127.0.0.1:${read().manifest.sandboxPorts.api}`, '1'), 'preferences.json'), 'utf8'));
   assert.deepEqual(colony, { v: 1, enabled: true, sources: { rhythm: { enabled: true, paths: { database: join(root, 'rhythm.db') } } } });
   assert.throws(() => readQualificationFixture(manifestPath, 'b'.repeat(40)), /binding/);
   const tokenPath = join(root, 'actor-token');

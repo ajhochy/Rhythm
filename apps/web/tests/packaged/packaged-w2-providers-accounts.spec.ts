@@ -1,3 +1,4 @@
+import { ENGINE_PORT } from './packaged-app';
 import { mkdtemp } from 'node:fs/promises';
 import { test as unverified, type Page } from '@playwright/test';
 import { test, expect, responseFor, assertResponse, reloadJsonFor, localRows, OwnedRecords, API, type Row } from './feature-test';
@@ -57,7 +58,7 @@ if (!manifestPath) {
     try {
       await records.open();
       records.directory = await mkdtemp('/private/tmp/rhythm-w2-providers-accounts-');
-      const enginePid = listeningPid(4096);
+      const enginePid = listeningPid(ENGINE_PORT);
       expect(enginePid, 'the packaged engine must be listening').not.toBe('');
       accounts.seed({ defaultStatus: 'ok' });
       const siblingBefore = withoutRouting(accounts.anthropic());
@@ -160,7 +161,7 @@ if (!manifestPath) {
       for (const session of [s1, s3]) expect(route(session.sdkSessionId), 'removed account left a dangling route').toEqual({ account: undefined, pinned: false });
       expect(route(s2.sdkSessionId)).toEqual({ account: b.id, pinned: true });
       expect(withoutRouting(accounts.anthropic()), 'the Anthropic sibling must survive every OpenAI account change').toEqual(siblingBefore);
-      expect(listeningPid(4096), 'account changes must apply without an engine restart').toBe(enginePid);
+      expect(listeningPid(ENGINE_PORT), 'account changes must apply without an engine restart').toBe(enginePid);
       const finalList = await openAccounts(page, `openai:${b.id}`);
       expect(finalList).toMatchObject({ defaultAccountId: b.id, accounts: [expect.objectContaining({ id: b.id, label: renamed, status: 'ok' })] });
       await expectNoSecrets(page, accounts, listed, anthropicListed, finalList, await records.api!.json('/opencode/auth/accounts'));
@@ -185,7 +186,7 @@ if (!manifestPath) {
     const { a, b } = accounts;
     const errors: string[] = [];
     try {
-      const enginePid = listeningPid(4096);
+      const enginePid = listeningPid(ENGINE_PORT);
       accounts.seed();
       const siblingBefore = accounts.anthropic();
       const openaiBefore = accounts.openai();
@@ -236,7 +237,7 @@ if (!manifestPath) {
       await expect(page.getByTestId(`agent-settings-openai-default-${a.id}`), 'the re-authorized account stays default').toHaveCount(0);
       expect(accounts.openai().accounts.find(row => row.id === b.id), 'the sibling OpenAI account is untouched').toEqual(openaiBefore.accounts.find(row => row.id === b.id));
       expect(accounts.anthropic(), 'the Anthropic sibling is untouched').toEqual(siblingBefore);
-      expect(listeningPid(4096), 'adopting fresh account credentials must not restart the engine').toBe(enginePid);
+      expect(listeningPid(ENGINE_PORT), 'adopting fresh account credentials must not restart the engine').toBe(enginePid);
       await expectNoSecrets(page, accounts, listed, relisted, await started.json());
     } finally {
       try { await page.goto('rhythm://app/index.html#/tasks'); } catch (error) { errors.push(`navigate: ${String(error)}`); }

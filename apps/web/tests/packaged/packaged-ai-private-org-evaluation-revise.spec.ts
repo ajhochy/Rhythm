@@ -103,9 +103,10 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
   const reviewerNote = `Re-evaluate only ${targetRef}. Repair the required exact ${desiredHeading} response from the recorded failures without broadening scope.`;
   const jobsBefore = new Set((await api.json<{ jobs: Job[] }>('/agent-org-proposals/evaluations')).jobs.map(job => job.id));
   const settingsBefore = await api.json<Settings>('/agent-org-proposals/evaluations/settings');
-  // Bug: 100,000 tokens cannot fund a full paid revision cycle.
   const productDefaultSettings: Settings = { tokenLimit: 1_500_000, candidateCount: 2, lookbackDays: 7 };
   expect(settingsBefore, 'fresh private fixtures must start at the product full-cycle default').toEqual(productDefaultSettings);
+  // Qualification stays within the approved cap; exhaustion remains an incomplete paid proof.
+  const qualificationSettings: Settings = { ...productDefaultSettings, tokenLimit: 100_000 };
   let settingsWritten = false;
   let createdProfile = false;
   let seededRows = false;
@@ -120,11 +121,11 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
 
   try {
     const settingsResponse = await api.fetch('/agent-org-proposals/evaluations/settings', {
-      method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(productDefaultSettings),
+      method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(qualificationSettings),
     });
-    expect(settingsResponse.status, 'the paid revision path must retain the product full-cycle budget').toBe(200);
+    expect(settingsResponse.status, 'the paid revision path must use the approved qualification budget').toBe(200);
     settingsWritten = true;
-    expect(await settingsResponse.json()).toEqual(productDefaultSettings);
+    expect(await settingsResponse.json()).toEqual(qualificationSettings);
 
     const created = await api.fetch('/agent-configs', {
       method: 'POST', headers: { 'content-type': 'application/json' },
@@ -377,7 +378,7 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
     expect(dispatch?.completed_at, 'the durable exact-target outcome must complete its request').toBeTruthy();
     expect(revisionRoot, 'the pending revision must create one bounded review cycle').toBeDefined();
     expect(revisionRoot!.status, 'the paid exact-target cycle must reach a terminal qualified outcome').toBe('qualified');
-    expect(revisionRoot!.max_tokens, 'the spawned revision cycle must retain the product full-cycle budget').toBe(1_500_000);
+    expect(revisionRoot!.max_tokens, 'the spawned revision cycle must use the approved qualification budget').toBe(qualificationSettings.tokenLimit);
     const trusted = contextForRevision(String(revisionRoot!.input_json), revisionRequestId!);
     expect(trusted, 'the exact request identity must remain in the bounded revision context').toMatchObject({
       id: revisionRequestId, proposalId, evaluationId: oldEvaluationId, targetRef,

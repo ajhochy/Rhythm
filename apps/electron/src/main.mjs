@@ -160,7 +160,7 @@ if (hasSingleInstanceLock) {
   const modalDialog = new Proxy(dialog, { get: (target, key) => (typeof target[/** @type {keyof Electron.Dialog} */ (key)] === 'function' ? (/** @type {unknown[]} */ ...args) => nativeDayflowHost.runModal(() => (/** @type {Function} */ (target[/** @type {keyof Electron.Dialog} */ (key)]))(...args)) : target[/** @type {keyof Electron.Dialog} */ (key)]) });
   // The UN delegate must be registered before launch finishes for cold-start taps; this loads no data,
   // storage, services or permission and never touches Electron's own notification delegate.
-  app.on('will-finish-launching', () => { nativeDayflowHost.startNotifications(); });
+  if (!qualificationSyntheticActor) app.on('will-finish-launching', () => { nativeDayflowHost.startNotifications(); });
   // #1374 — secondary-desktop continuation. The Device grant is a distinct secret from the
   // production session (auth-session.bin) and gets its own encrypted-at-rest file; it is cleared
   // whenever the production session itself is invalidated (see invalidateAuthentication below).
@@ -226,6 +226,8 @@ if (hasSingleInstanceLock) {
     reportAgentNotificationPermission();
   };
   const primeAgentNotificationPermission = () => {
+    // A fixture shares the signed app's OS identity; it must not trigger its notification permission.
+    if (qualificationSyntheticActor) return;
     if (agentNotificationPermissionPrimed) { reportAgentNotificationPermission(); return; }
     agentNotificationPermissionPrimed = true;
     try {
@@ -570,6 +572,8 @@ if (hasSingleInstanceLock) {
     },
     /** @param {string} command @param {string[]} args */
     execute: async (command, args) => {
+      // LaunchServices may reuse the operator's Dayflow even when given a fixture-owned bundle.
+      if (qualificationSyntheticActor && command === 'open') throw new Error('External Dayflow launch is unavailable in qualification mode');
       const { stdout, stderr } = await runDayflowDesktopCommand(command, args, { shell: false });
       return { stdout, stderr };
     },
@@ -631,6 +635,7 @@ if (hasSingleInstanceLock) {
 
   /** @param {unknown} payload */
   const syncNativeApprovalNotifications = (payload) => {
+    if (qualificationSyntheticActor) return;
     if (!Array.isArray(payload) || payload.length > 100) return;
     const approvals = payload.flatMap((value) => {
       if (!value || typeof value !== 'object') return [];
@@ -723,6 +728,7 @@ if (hasSingleInstanceLock) {
   };
   /** @param {AgentTarget} entry @param {string} title @param {string} body */
   const showAgentEntry = (entry, title, body) => {
+    if (qualificationSyntheticActor) return;
     if (!isAgentEntry(entry) || !mainWindow) return;
     try { if (!Notification.isSupported()) return; } catch { return; }
     if (entry.family && agentViewing.displayed && agentViewing.sessionId === entry.sessionId
@@ -762,6 +768,7 @@ if (hasSingleInstanceLock) {
   const presentedPushIds = new Map();
   /** @param {number} id @param {string} title @param {string} body */
   const showPushNotification = (id, title, body) => {
+    if (qualificationSyntheticActor) return;
     if (!mainWindow || mainWindow.isDestroyed() || presentedPushIds.has(id)) return;
     presentedPushIds.set(id, null);
     if (presentedPushIds.size > 200) presentedPushIds.delete(/** @type {number} */ (presentedPushIds.keys().next().value));

@@ -1,3 +1,4 @@
+import { ENGINE } from './packaged-app';
 import { statSync } from 'node:fs';
 import { test, expect, OwnedRecords, localRows } from './feature-test';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
@@ -39,7 +40,7 @@ if (!manifestPath) {
       const childNames: string[] = [];
       for (let index = 0; index < 3; index++) {
         const title = `${sessions.prefix} child ${index}`;
-        const response = await fetch(`http://127.0.0.1:4096/session?directory=${encodeURIComponent(sessions.directory!)}`, {
+        const response = await fetch(`${ENGINE}/session?directory=${encodeURIComponent(sessions.directory!)}`, {
           method: 'POST', headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ parentID: parentSdkId, title }), signal: AbortSignal.timeout(20_000),
         });
@@ -47,7 +48,7 @@ if (!manifestPath) {
         const child = await response.json() as EngineSession;
         expect(child).toMatchObject({ id: expect.any(String), parentID: parentSdkId,
           directory: sessions.directory, title, cost: 0 });
-        const engineRead = await fetch(`http://127.0.0.1:4096/session/${encodeURIComponent(child.id)}?directory=${encodeURIComponent(sessions.directory!)}`);
+        const engineRead = await fetch(`${ENGINE}/session/${encodeURIComponent(child.id)}?directory=${encodeURIComponent(sessions.directory!)}`);
         expect(engineRead.status, 'real engine child readback').toBe(200);
         expect(await engineRead.json()).toMatchObject({ id: child.id, parentID: parentSdkId, title });
         engineIds.push(child.id);
@@ -94,7 +95,7 @@ if (!manifestPath) {
     expect(localRows('SELECT id FROM agent_sessions WHERE id=? OR parent_session_id=?', parentId, parentId)).toEqual([]);
     expect(statSync(sessions.directory!).isDirectory(), 'engine absence must be checked in the original live cwd').toBe(true);
     for (const id of engineIds) {
-      const response = await fetch(`http://127.0.0.1:4096/session/${encodeURIComponent(id)}?directory=${encodeURIComponent(sessions.directory!)}`);
+      const response = await fetch(`${ENGINE}/session/${encodeURIComponent(id)}?directory=${encodeURIComponent(sessions.directory!)}`);
       expect(response.status, 'owned engine identity survived permanent cleanup').toBe(404);
     }
   } finally {

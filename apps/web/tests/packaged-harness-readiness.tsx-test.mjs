@@ -86,3 +86,14 @@ test('FH isolation: a qualification fixture overrides HOME without changing the 
   assert.equal(fixture.HOME, '/fixture/root/home');
   assert.equal(fixture.RHYTHM_SHELL_USER_DATA, '/fixture/profile');
 });
+
+for (const key of ['RHYTHM_HERMES_DESKTOP_ARTIFACT_DIR', 'RHYTHM_HERMES_DESKTOP_ALLOW_DIRTY_ARTIFACT']) {
+  test(`FH isolation: fixture launch removes inherited ${key}`, () => {
+    // Regression: an inherited development artifact bypasses the signed Hermes host before fixture options are passed.
+    const environment = { [key]: '/operator-override-unused', HOME: '/operator/home' };
+    const fixture = packagedLaunchEnvironment(environment, '/fixture/profile', '/fixture/root');
+    assert.equal(fixture[key], undefined);
+    assert.equal(environment[key], '/operator-override-unused', 'caller environment is not mutated');
+    assert.equal(packagedLaunchEnvironment(environment, '/ordinary/profile')[key], environment[key]);
+  });
+}

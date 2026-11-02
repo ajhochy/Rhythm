@@ -1,3 +1,4 @@
+import { API_PORT, ENGINE_PORT } from './packaged-app';
 // MCP Apps `readonly` mode on the real packaged app, relaunched with RHYTHM_MCP_APPS_MODE=readonly in its process
 // environment (packaged-app.ts spreads the worker env into the app; agent-server.mjs passes it to the API and the API
 // to the engine), against a hostile loopback MCP App server (helpers/w4-sessions-mcp-apps-hostile.ts) whose every
@@ -73,7 +74,7 @@ if (!manifestPath || !process.env.RHYTHM_PACKAGED_APP) {
       process.env.RHYTHM_MCP_APPS_MODE = 'readonly';
       overridden = true;
       const live = await relaunch(packaged);
-      for (const port of [4001, 4096]) expect(inheritedMode(port), `runtime on :${port} must inherit the exact mode`).toBe('RHYTHM_MCP_APPS_MODE=readonly');
+      for (const port of [API_PORT, ENGINE_PORT]) expect(inheritedMode(port), `runtime on :${port} must inherit the exact mode`).toBe('RHYTHM_MCP_APPS_MODE=readonly');
       await w2EnsureRhythmMcp(live, token);
 
       await stub.start();
@@ -240,7 +241,7 @@ if (!manifestPath || !process.env.RHYTHM_PACKAGED_APP) {
         delete process.env.RHYTHM_MCP_APPS_MODE;
         try {
           await relaunch(packaged);
-          for (const port of [4001, 4096]) expect(inheritedMode(port), `:${port} must run without the mode after restore`).toBeNull();
+          for (const port of [API_PORT, ENGINE_PORT]) expect(inheritedMode(port), `:${port} must run without the mode after restore`).toBeNull();
         } catch (error) { errors.push(`relaunch: ${String(error)}`); }
       }
       expect(errors).toEqual([]);

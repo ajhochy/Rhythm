@@ -15,6 +15,16 @@ function fixture(t) {
   return { root, manifestPath, authority: captureCreatedFixture(manifestPath, revision) };
 }
 
+test('sandbox cleanup checks only the captured fixture runtime ports', async (t) => {
+  // Bug: successful sandbox cleanup probes the user's live listeners and cannot release its own fixture.
+  const { root, authority } = fixture(t);
+  const checked = [];
+  await cleanupCreatedFixture(authority, { synthetic: true, status: 0, signal: null,
+    checkPorts: async port => { checked.push(port); return true; } });
+  assert.deepEqual(checked, [4098, 4097, 4099, 4100]);
+  assert.equal(existsSync(root), false);
+});
+
 test('deletes only a successful, invocation-created fixture after ports are free', async (t) => {
   const { root, authority } = fixture(t);
   await cleanupCreatedFixture(authority, { synthetic: true, status: 0, signal: null, ports: [], checkPorts: async () => true });
@@ -32,7 +42,7 @@ test('retains caller-owned, failed, signaled and busy fixtures', async (t) => {
     assert.equal(existsSync(root), true);
   }
   await assert.rejects(cleanupCreatedFixture(authority, { synthetic: true, status: 0, signal: null,
-    ports: [4001], checkPorts: async () => false, drainMs: 50, pollMs: 10 }), /port/i);
+    ports: [4098], checkPorts: async () => false, drainMs: 50, pollMs: 10 }), /port/i);
   assert.equal(existsSync(root), true);
 });
 

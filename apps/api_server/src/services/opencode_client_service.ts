@@ -4054,6 +4054,10 @@ function validFiniteExecutionPermissionRules(
   /** Validated attachment transport is independent of a spawned close handle. */
   private get serverUrl(): string {
     if (this.hasOwnedEngine) return this.attachedEngineUrl ?? this.server!.url;
+    if (process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST !== undefined ||
+        process.env.RHYTHM_QUALIFICATION_SANDBOX === '1') {
+      throw new Error('Qualification engine transport has no verified binding');
+    }
     if (process.env.RHYTHM_SANDBOX_ATTACH_ENGINE_PID !== undefined || process.env.RHYTHM_SANDBOX_DIR ||
         process.argv?.some(arg => arg.startsWith('--rhythm-sandbox='))) {
       throw new Error('Sandbox engine transport has no verified binding');

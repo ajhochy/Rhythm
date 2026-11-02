@@ -1,3 +1,4 @@
+import { ENGINE_PORT } from './packaged-app';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
@@ -143,7 +144,7 @@ if (!manifestPath) {
 
       // 4. Save: the key write bounces the owned engine through the API's auth watcher.
       await credentialWatcherArmed();
-      const enginePid = listeningPid(4096);
+      const enginePid = listeningPid(ENGINE_PORT);
       expect(enginePid).not.toBe('');
       expectOwnedEngineRestart();
       const saving = responseFor(page, 'PUT', '/opencode/providers');
@@ -254,7 +255,7 @@ if (!manifestPath) {
         const auth = JSON.parse(readFileSync(path.join(root, 'xdg-data', 'opencode', 'auth.json'), 'utf8')) as Record<string, { key?: string }>;
         if (auth[providerId]) {
           expect(auth[providerId].key, 'refuse to remove a key this test did not write').toBe(goodKey);
-          const pid = listeningPid(4096);
+          const pid = listeningPid(ENGINE_PORT);
           const removed = await fetch(`${ENGINE}/auth/${encodeURIComponent(providerId)}`, { method: 'DELETE', signal: AbortSignal.timeout(10_000) });
           expect(removed.status, 'the loopback provider key must be removed').toBe(200);
           await waitForAuthBounce(pid, 'custom provider key removal');

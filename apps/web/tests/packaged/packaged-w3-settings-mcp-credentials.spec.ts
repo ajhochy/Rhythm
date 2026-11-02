@@ -1,3 +1,4 @@
+import { API_PORT, ENGINE_PORT } from './packaged-app';
 // Credentialed (OAuth bearer) external MCP servers and the owned-runtime lifecycle, against a fixture-owned
 // loopback MCP server that refuses every request without a bearer it issued (helpers/w3-settings-mcp-oauth.ts).
 // The packaged API, engine and Settings UI run their real credential paths; no third-party account is used.
@@ -248,16 +249,16 @@ if (!manifestPath) {
 
       // A real owned-runtime restart through Settings → Runtime (API and engine processes replaced).
       expectOwnedEngineRestart();
-      const apiPid = listeningPid(4001);
-      const enginePid = listeningPid(4096);
+      const apiPid = listeningPid(API_PORT);
+      const enginePid = listeningPid(ENGINE_PORT);
       expect(apiPid, 'the owned API must be listening before restart').not.toBe('');
       await page.goto('rhythm://app/index.html#/tools/agent-settings?settingsSection=runtime');
       await page.getByRole('button', { name: 'Restart local runtime', exact: true }).click();
       await expect(page.getByText('Local runtime restarted.', { exact: true })).toBeVisible({ timeout: 180_000 });
       await waitForApiEngineReadiness(API, { timeoutMs: 150_000, requireBridge: true });
-      expect(listeningPid(4001), 'the API process must actually have been replaced').not.toBe(apiPid);
-      expect(listeningPid(4096), 'the engine process must actually have been replaced').not.toBe(enginePid);
-      expect(listeningPid(4096)).not.toBe('');
+      expect(listeningPid(API_PORT), 'the API process must actually have been replaced').not.toBe(apiPid);
+      expect(listeningPid(ENGINE_PORT), 'the engine process must actually have been replaced').not.toBe(enginePid);
+      expect(listeningPid(ENGINE_PORT)).not.toBe('');
       expect((await fetch(`${ENGINE}/global/health`, { signal: AbortSignal.timeout(20_000) })).status).toBe(200);
 
       // Restored from durable state, not from the previous process's memory.

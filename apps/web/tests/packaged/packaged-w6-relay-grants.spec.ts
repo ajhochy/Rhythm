@@ -1,4 +1,4 @@
-// Wave-6 relay device grants against the packaged mobile gateway (127.0.0.1:4002). A secondary desktop's grant is minted
+// Wave-6 relay device grants against the packaged fixture mobile gateway. A secondary desktop's grant is minted
 // by the relay forwarding POST /mobile-gateway/bootstrap/connect over the uplink to exactly this listener
 // (relay_gateway_routes.ts → uplink.sendRpc), so calling it here with the signed-in owner's bearer exercises the Mac half
 // of grant issuance, rotation and revocation; the paired-device code path is the other credential, and its pairing code

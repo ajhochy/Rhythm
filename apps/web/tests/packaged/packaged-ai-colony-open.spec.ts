@@ -1,3 +1,4 @@
+import { API } from './packaged-app';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -228,7 +229,7 @@ async function withHarnessStores(page: Page, manifest: QualificationManifest, ru
   const hermesHome = path.join(home, '.hermes');
   const openCodeRoot = path.join(home, '.local', 'share', 'opencode');
   const workspace = path.join(manifest.fixtureRoot, `colony-harness-workspace-${nonce}`);
-  const key = profileKeyFor('http://127.0.0.1:4001', String(manifest.ownerUserId));
+  const key = profileKeyFor(API, String(manifest.ownerUserId));
   if (!key) throw new Error('UNVERIFIED: Colony fixture owner cannot derive a profile key.');
   const preferencesPath = path.join(manifest.fixtureRoot, 'electron-user-data', 'colony', 'profiles', key, 'preferences.json');
   const originalPreferences = await readFile(preferencesPath);

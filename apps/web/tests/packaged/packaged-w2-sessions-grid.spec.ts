@@ -1,3 +1,4 @@
+import { API_PORT, ENGINE_PORT } from './packaged-app';
 // Grid routing policy: malformed input and a real owned-runtime restart against the fixture's router-grid.json.
 // The file is fixture-owned; each case restores its exact original bytes (or absence).
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -134,16 +135,16 @@ test('[AI GAP:router-grid-policy] a saved Grid edit survives a real owned-runtim
 
     // Deliberate owned-runtime restart: permits only the API's transient bridge-reattach lines.
     expectOwnedEngineRestart();
-    const apiPid = listeningPid(4001);
-    const enginePid = listeningPid(4096);
+    const apiPid = listeningPid(API_PORT);
+    const enginePid = listeningPid(ENGINE_PORT);
     expect(apiPid, 'the owned API must be listening before restart').not.toBe('');
     await page.goto('rhythm://app/index.html#/tools/agent-settings?settingsSection=runtime');
     await page.getByRole('button', { name: 'Restart local runtime', exact: true }).click();
     await expect(page.getByText('Local runtime restarted.', { exact: true })).toBeVisible({ timeout: 180_000 });
     await waitForApiEngineReadiness(API, { timeoutMs: 150_000, requireBridge: true });
-    expect(listeningPid(4001), 'the API process must actually have been replaced').not.toBe(apiPid);
-    expect(listeningPid(4001)).not.toBe('');
-    expect(listeningPid(4096), 'the engine process must actually have been replaced').not.toBe(enginePid);
+    expect(listeningPid(API_PORT), 'the API process must actually have been replaced').not.toBe(apiPid);
+    expect(listeningPid(API_PORT)).not.toBe('');
+    expect(listeningPid(ENGINE_PORT), 'the engine process must actually have been replaced').not.toBe(enginePid);
     const health = await fetch(`${ENGINE}/global/health`, { signal: AbortSignal.timeout(20_000) });
     expect(health.status).toBe(200);
 

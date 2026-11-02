@@ -1,3 +1,4 @@
+import { API } from './packaged-app';
 import { createRequire } from 'node:module';
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
@@ -24,7 +25,7 @@ async function observedMcp(page: Page, token: string) {
   const { response, body: servers } = await reloadJsonFor<Array<{ name: string; status: string; tools: string[] }>>(page, '/opencode/mcp');
   await assertResponse(response, 'GET', '/opencode/mcp', 200);
   const api = ObservedApi.from(response);
-  expect(api.origin).toBe('http://127.0.0.1:4001');
+  expect(api.origin).toBe(API);
   expect(response.request().headers()['authorization']).toBe(`Bearer ${token}`);
   expect(servers).toHaveLength(1);
   expect(servers[0]).toMatchObject({ name: 'rhythm', status: 'connected' });

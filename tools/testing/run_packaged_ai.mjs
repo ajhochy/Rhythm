@@ -1,14 +1,19 @@
 #!/usr/bin/env node
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createQualificationFixture } from './qualification_fixture.mjs';
+import { createQualificationFixture, readQualificationFixture } from './qualification_fixture.mjs';
+import { qualificationRuntimePorts } from '../../apps/shared/qualification-runtime-ports.mjs';
+import { runOwnedCommand } from './qualification_owned_command.mjs';
 import { captureCreatedFixture, cleanupCreatedFixture } from './qualification_fixture_cleanup.mjs';
 import { resolveOptionalHermesBackendArtifact } from '../../apps/electron/src/hermes-backend-artifact.mjs';
 
 const args = process.argv.slice(2);
 const diagnosticMode = process.env.RHYTHM_PACKAGED_NON_QUALIFYING === '1';
+const sandboxMode = process.env.RHYTHM_QUALIFICATION_SANDBOX === '1';
+if (sandboxMode && !args.includes('--synthetic') && !process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST)
+  throw new Error('PACKAGED_SANDBOX_FIXTURE_REQUIRED: use --synthetic or an explicit sandbox fixture');
 
 function selectedProjects(args) {
   const selected = [];
@@ -90,7 +95,7 @@ if (identity.schemaVersion !== 1 || !/^[a-f0-9]{40}$/.test(revision)) throw new 
 execFileSync('git', ['merge-base', '--is-ancestor', 'mega/2026-09-29-consolidation', revision], { cwd: root });
 // Tests/docs can advance without rebuilding unchanged product bits. Refuse source drift.
 const productPaths = [
-  'apps/api_server/src', 'apps/web/src', 'apps/electron/src',
+  'apps/api_server/src', 'apps/web/src', 'apps/electron/src', 'apps/shared',
   'apps/opencode_fork/packages/opencode/src', 'apps/mcp_server/src',
   'apps/api_server/package.json', 'apps/web/package.json', 'apps/electron/package.json',
   'apps/api_server/scripts', 'apps/api_server/opencode_plugins', 'apps/api_server/config_seeds',
@@ -127,8 +132,10 @@ if (syntheticIndex >= 0) {
   createdFixture = captureCreatedFixture(manifestPath, revision);
   console.log(`Private qualification fixture and evidence: ${path.dirname(manifestPath)}`);
 }
+if (sandboxMode && (!manifestPath || !qualificationRuntimePorts(readQualificationFixture(manifestPath, revision).manifest)))
+  throw new Error('PACKAGED_SANDBOX_PORTS_REQUIRED: fixture must declare the synthetic sandbox runtime');
 console.log(`AI behavior ${diagnosticMode ? 'diagnostic' : 'qualification'}: local bundle source ${revision}; model gate=${process.env.RHYTHM_FEATURE_MODEL ?? 'off'}`);
-const result = spawnSync(process.execPath, [
+const result = await runOwnedCommand(process.execPath, [
   path.join(root, 'apps/web/node_modules/@playwright/test/cli.js'),
   'test', '-c', 'tests/packaged/packaged-ai-playwright.config.ts', ...args,
 ], {

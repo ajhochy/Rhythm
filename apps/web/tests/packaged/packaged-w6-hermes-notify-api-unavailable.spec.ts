@@ -1,3 +1,4 @@
+import { API_PORT } from './packaged-app';
 // Wave-6 HERMES-03 API-unavailable edge: the durable Hermes notification inbox while the packaged Rhythm API goes away
 // and comes back through the user's own "Restart local runtime" control. A host (this worker plays it: no bundled Hermes
 // reads /hermes-notify, see packaged-w4-companions-hermes.spec.ts) holds the live notification stream and has ACKed one
@@ -98,7 +99,7 @@ test(title, async ({ page }) => {
 
     // The API becomes unavailable: the user restarts the local runtime from Agent Settings.
     expectOwnedEngineRestart();
-    const apiPid = listeningPid(4001);
+    const apiPid = listeningPid(API_PORT);
     expect(apiPid, 'the owned API must be listening before the outage').not.toBe('');
     await page.goto('rhythm://app/index.html#/tools/agent-settings?settingsSection=runtime');
     await page.getByRole('button', { name: 'Restart local runtime', exact: true }).click();
@@ -113,8 +114,8 @@ test(title, async ({ page }) => {
     expect(ours(stream.events), 'nothing at or before Last-Event-ID was streamed').toEqual([]);
     await expect(page.getByText('Local runtime restarted.', { exact: true })).toBeVisible({ timeout: 180_000 });
     await waitForApiEngineReadiness(API, { timeoutMs: 150_000, requireBridge: true });
-    expect(listeningPid(4001), 'the API process must actually have been replaced').not.toBe(apiPid);
-    expect(listeningPid(4001)).not.toBe('');
+    expect(listeningPid(API_PORT), 'the API process must actually have been replaced').not.toBe(apiPid);
+    expect(listeningPid(API_PORT)).not.toBe('');
 
     // Recovery: nothing lost, nothing shown twice.
     expect(await api.json('/hermes-notify/identity')).toEqual({ version: 1, ownerUserId: owner });

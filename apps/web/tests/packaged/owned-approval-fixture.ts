@@ -1,3 +1,4 @@
+import { API } from './packaged-app';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -27,7 +28,7 @@ export class OwnedPendingApprovalFixture {
 
   async bind(response: Response) {
     await assertResponse(response, 'GET', '/agent-approvals', 200);
-    expect(new URL(response.url()).origin).toBe('http://127.0.0.1:4001');
+    expect(new URL(response.url()).origin).toBe(API);
     expect(response.request().headers().authorization).toBe(`Bearer ${this.token}`);
     expect(response.request().headers()['x-rhythm-human-approval']).toEqual(expect.any(String));
     this.api = ObservedApi.from(response);

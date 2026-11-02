@@ -49,7 +49,7 @@ function installWindow(initialPins: string[]) {
 
 test('an unavailable host renders its persisted pin disabled while an available host can be pinned', async () => {
   const fixture = installWindow(['hermes']);
-  const vite = await createServer({ server: { middlewareMode: true }, appType: 'custom' });
+  const vite = await createServer({ envFile: false, server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' });
   try {
     const { AgentToolsCatalog } = await vite.ssrLoadModule('/src/components/tools/AgentToolsCatalog.tsx');
     const { toggleAgentToolPin } = await vite.ssrLoadModule('/src/agentTools/pins.ts');

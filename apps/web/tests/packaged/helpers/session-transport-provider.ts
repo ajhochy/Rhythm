@@ -1,3 +1,4 @@
+import { ENGINE_PORT } from '../packaged-app';
 // Deterministic loopback OpenAI-compatible LLM wire for packaged no-model session tests.
 // Only the model transport is scripted; the API, engine, WebSocket gateway and renderer are
 // the real packaged ones. It is registered through the real Settings custom-provider route.
@@ -60,15 +61,15 @@ export async function credentialWatcherArmed() {
 // engine process ("auth.json changed — bouncing engine to reload credentials"). Packaged engine
 // restarts took 16-58s+, so wait for the new process and its bridge before any further engine call.
 export async function waitForAuthBounce(previousPid: string, step: string) {
-  await expect.poll(() => { const pid = listeningPid(4096); return pid !== '' && pid !== previousPid; },
+  await expect.poll(() => { const pid = listeningPid(ENGINE_PORT); return pid !== '' && pid !== previousPid; },
     { timeout: 120_000, intervals: [250, 500, 1_000], message: `${step}: the auth-watcher engine bounce must finish` }).toBe(true);
   await waitForApiEngineReadiness(API, { timeoutMs: 120_000, requireBridge: true });
   // A key write can restart the engine twice (direct reload, then the credential watcher). Return only once the
   // process has held past the bridge's 10s health poll, so a late second bounce never lands in the next test.
   for (let attempt = 0; attempt < 4; attempt += 1) {
-    const pid = listeningPid(4096);
+    const pid = listeningPid(ENGINE_PORT);
     await new Promise(resolve => setTimeout(resolve, 15_000));
-    if (pid !== '' && listeningPid(4096) === pid) return;
+    if (pid !== '' && listeningPid(ENGINE_PORT) === pid) return;
     await waitForApiEngineReadiness(API, { timeoutMs: 120_000, requireBridge: true });
   }
   throw new Error(`${step}: the packaged engine kept restarting after the auth-watcher bounce`);
@@ -183,7 +184,7 @@ export class ScriptedSessionTransport {
     });
     const { port } = this.server.address() as AddressInfo;
     await credentialWatcherArmed();
-    const enginePid = listeningPid(4096);
+    const enginePid = listeningPid(ENGINE_PORT);
     expect(enginePid, 'the packaged engine must be listening before the provider is registered').not.toBe('');
     const saved = await this.api.fetch('/opencode/providers', {
       method: 'PUT',
@@ -245,7 +246,7 @@ export class ScriptedSessionTransport {
         });
         expect(patched.status, 'the loopback provider must be disabled').toBe(200);
         await expect.poll(() => providerState(this.providerId), { timeout: 60_000, message: 'the disabled provider must leave the engine catalog' }).toBe(false);
-        const enginePid = listeningPid(4096);
+        const enginePid = listeningPid(ENGINE_PORT);
         const unauthed = await fetch(`${ENGINE}/auth/${encodeURIComponent(this.providerId)}`, { method: 'DELETE', signal: AbortSignal.timeout(10_000) });
         expect(unauthed.status, 'the loopback provider key must be removed from the engine').toBe(200);
         await waitForAuthBounce(enginePid, 'provider key removal');

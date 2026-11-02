@@ -1,3 +1,4 @@
+import { ENGINE_PORT } from './packaged-app';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -159,7 +160,7 @@ if (!manifestPath) {
     await waitForApiEngineReadiness(API, { timeoutMs: 60_000, requireBridge: true });
     const before = await api.json<{ engine: { pid: number; bootId: string; status: string } }>('/opencode/runtime');
     expect(before.engine).toMatchObject({ status: 'ready', pid: expect.any(Number), bootId: expect.any(String) });
-    const enginePid = listeningPid(4096);
+    const enginePid = listeningPid(ENGINE_PORT);
     expect(enginePid, 'exactly one owned engine listener').toMatch(/^\d+$/);
     expect(String(before.engine.pid), 'the API reports the real listening engine').toBe(enginePid);
 
@@ -177,7 +178,7 @@ if (!manifestPath) {
     expect(descendsFrom(enginePid, packaged.child.pid!), 'refuse to stop an engine this packaged app does not own').toBe(true);
     expectOwnedEngineRestart();
     process.kill(Number(enginePid), 'SIGTERM');
-    await expect.poll(() => listeningPid(4096), { timeout: 15_000, message: 'the stopped engine must release :4096' }).toBe('');
+    await expect.poll(() => listeningPid(ENGINE_PORT), { timeout: 15_000, message: 'the stopped engine must release its fixture port' }).toBe('');
 
     // Honest status: the API's runtime view and the Settings inspector both report the engine gone.
     await expect.poll(async () => (await api.json<{ engine: { status: string; pid: number | null } }>('/opencode/runtime')).engine,
@@ -206,7 +207,7 @@ if (!manifestPath) {
     const restartBody = await restarted.json().catch(() => null) as { status?: string; bootId?: string } | null;
     await waitForApiEngineReadiness(API, { timeoutMs: 150_000, requireBridge: true });
     const after = await api.json<{ engine: { pid: number; bootId: string; status: string } }>('/opencode/runtime');
-    const newPid = listeningPid(4096);
+    const newPid = listeningPid(ENGINE_PORT);
     expect(newPid).toMatch(/^\d+$/);
     expect(newPid, 'a new engine process must be serving').not.toBe(enginePid);
     expect(descendsFrom(newPid, packaged.child.pid!), 'the recovered engine is owned by this packaged app').toBe(true);

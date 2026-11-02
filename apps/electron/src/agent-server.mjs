@@ -20,6 +20,7 @@ import { normalizeRemoteProductionApiBase } from '../../shared/production-api-ba
 import { capabilityMaterial } from './human-approval-main-signer.mjs';
 import { createQualificationApprovalSigner } from './qualification-approval-signer.mjs';
 import { assertQualificationModelLoan } from './qualification-model-loan.mjs';
+import { qualificationRuntimePorts } from '../../shared/qualification-runtime-ports.mjs';
 
 const run = promisify(execFile);
 const electronRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -49,8 +50,12 @@ export function linePrefixer(prefix) {
   };
 }
 
-export const AGENT_SERVER_PORT = 4001;
-export const AGENT_SERVER_ENGINE_PORT = 4096;
+// Validate the private exact-build authority before selecting any listener or probe.
+// An invalid sandbox manifest must never fall back to the operator's runtime.
+const qualificationPorts = qualificationRuntimePorts(readQualificationFixtureManifest()?.manifest);
+if (process.env.RHYTHM_QUALIFICATION_SANDBOX === '1' && !qualificationPorts) throw new Error('Qualification sandbox ports require explicit synthetic fixture authority');
+export const AGENT_SERVER_PORT = qualificationPorts?.api ?? 4001;
+export const AGENT_SERVER_ENGINE_PORT = qualificationPorts?.engine ?? 4096;
 export const AGENT_SERVER_BASE_URL = `http://127.0.0.1:${AGENT_SERVER_PORT}`;
 
 /** apps/desktop_flutter/lib/app/core/server/api_server_service.dart:487-501 — GUI apps on macOS
@@ -165,7 +170,9 @@ export function loadQualificationSyntheticActor(options = {}) {
       manifestPath:options.manifestPath ?? process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST ?? '',
       readAuthority:()=>readQualificationFixtureManifest(options),
     }) : undefined;
+  const sandboxPorts = qualificationRuntimePorts(fixture.manifest);
   return Object.freeze({token:fixture.token,ownerUserId:fixture.manifest.ownerUserId,fixtureRoot:fixture.manifest.fixtureRoot,
+    ...(sandboxPorts ? { sandboxPorts } : {}),
     ...(approvalSigner?{approvalSigner}:{}),...(fixture.secondary?{secondary:Object.freeze(fixture.secondary)}:{})});
 }
 
@@ -232,6 +239,8 @@ export function qualificationRelayLoopback(manifest) {
   const match = /^ws:\/\/127\.0\.0\.1:(\d{4,5})\/relay\/uplink$/.exec(relay.url);
   const port = match ? Number(match[1]) : 0;
   if (port < 1024 || port > 65535 || !/^[a-f0-9]{64}$/.test(relay.bearer)) return null;
+  const sandboxPorts = qualificationRuntimePorts(manifest);
+  if (sandboxPorts && port !== sandboxPorts.relay) throw new Error('Qualification relay port differs from sandbox authority');
   return { url: relay.url, bearer: relay.bearer };
 }
 
@@ -290,6 +299,19 @@ export function buildEnvironment({ baseEnv, port, enginePort, dbPathValue, human
     if(electronDbPath()!==dbPathValue)throw new Error('qualification database differs');
     env.DB_CLIENT='sqlite';
     if(m.syntheticActor){
+      // These explicit overrides take precedence over HOME/XDG or the signed bundle.
+      // Leaving them inherited defeats fixture data and executable custody.
+      for (const key of ['OPENCODE_DB', 'OPENCODE_CONFIG', 'OPENCODE_CONFIG_CONTENT',
+        'RHYTHM_OPENCODE_BIN', 'RHYTHM_OPENCODE_BIN_DIR', 'RHYTHM_MCP_SERVER_BIN', 'ANTHROPIC_CLI_VERSION',
+        'RHYTHM_ENGRAPH_MANAGER_CONFIG_FILE', 'RHYTHM_ENGRAPH_HOME_DIR']) delete env[key];
+      const ports = qualificationRuntimePorts(m);
+      if (ports) {
+        env.PORT = String(ports.api);
+        env.RHYTHM_OPENCODE_ENGINE_PORT = String(ports.engine);
+        env.RHYTHM_MOBILE_GATEWAY_PORT = String(ports.gateway);
+        const apiBase = `http://127.0.0.1:${ports.api}`;
+        for (const key of ['RHYTHM_AGENT_URL', 'RHYTHM_API_URL', 'RHYTHM_API_BASE', 'RHYTHM_PRODUCTION_API_URL', 'PROD_API_URL', 'RHYTHM_CLOUD_API_URL']) env[key] = apiBase;
+      }
       env.HOME=join(m.fixtureRoot,'home');
       delete env.RHYTHM_RELAY_URLS;delete env.RHYTHM_RELAY_BEARER;
       // Test-only relay hop: a fixture-declared loopback stub, never an inherited or production relay.
@@ -546,7 +568,7 @@ export class AgentServerService {
     const syntheticActor=Boolean(actor);
 
     const occupied = [];
-    for (const port of [AGENT_SERVER_PORT, AGENT_SERVER_ENGINE_PORT]) {
+    for (const port of [AGENT_SERVER_PORT, AGENT_SERVER_ENGINE_PORT, ...(qualificationPorts ? [qualificationPorts.gateway] : [])]) {
       if (!await this.#bounded(portAvailable(port), `checking port ${port}`)) occupied.push(port);
     }
     if (occupied.length) {

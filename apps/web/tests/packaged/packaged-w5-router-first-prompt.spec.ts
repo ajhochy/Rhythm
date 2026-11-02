@@ -1,3 +1,4 @@
+import { API_PORT, ENGINE_PORT } from './packaged-app';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import type { Page } from '@playwright/test';
@@ -102,15 +103,15 @@ if (!manifestPath) {
     expect(before[`${provider}_account_source`]).toBe('router');
 
     // A full quit and relaunch: new API and engine processes against the same fixture DB.
-    const apiPid = listeningPid(4001);
-    const enginePid = listeningPid(4096);
+    const apiPid = listeningPid(API_PORT);
+    const enginePid = listeningPid(ENGINE_PORT);
     expectOwnedEngineRestart();
     const next = await packaged.restart();
     await waitForSignedIn(next);
     await waitForApiEngineReadiness(API, { timeoutMs: 150_000, requireBridge: true });
-    expect(listeningPid(4001), 'the API process must be a new one').not.toBe(apiPid);
-    expect(listeningPid(4096), 'the engine process must be a new one').not.toBe(enginePid);
-    expect(listeningPid(4001)).not.toBe('');
+    expect(listeningPid(API_PORT), 'the API process must be a new one').not.toBe(apiPid);
+    expect(listeningPid(ENGINE_PORT), 'the engine process must be a new one').not.toBe(enginePid);
+    expect(listeningPid(API_PORT)).not.toBe('');
 
     await next.goto('rhythm://app/index.html#/agents');
     await next.getByTestId(`session-${row.id}`).click();

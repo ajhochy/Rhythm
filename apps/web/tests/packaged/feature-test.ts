@@ -3,16 +3,15 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Frame, Page, Request, Response } from '@playwright/test';
-import { test as packagedTest, expect, waitForSignedIn } from './packaged-app';
+import { test as packagedTest, expect, waitForSignedIn, API, ENGINE, PACKAGED_LOG_PATH } from './packaged-app';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
 
 export { expect } from '@playwright/test';
-export const API = 'http://127.0.0.1:4001';
-export const ENGINE = 'http://127.0.0.1:4096';
+export { API, ENGINE, GATEWAY, API_PORT, ENGINE_PORT, GATEWAY_PORT } from './packaged-app';
 // These precise 404s are the deletion proof, not a service outage. Never allow arbitrary ERROR lines.
 const deletedOwnSessions = new Set<string>();
 const deletedOwnTasks = new Map<string, number>();
@@ -337,6 +336,8 @@ type ReadonlyDb = { prepare(sql: string): { get(...args: unknown[]): Row | undef
 export function localRows(sql: string, ...args: unknown[]) {
   const Database = requireApi('better-sqlite3') as new (file: string, options: { readonly: true; fileMustExist: true }) => ReadonlyDb;
   const fixtureManifest = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
+  if (process.env.RHYTHM_QUALIFICATION_SANDBOX === '1' && !fixtureManifest)
+    throw new Error('Sandbox database reads require explicit fixture authority');
   const dbPath = fixtureManifest ? readQualificationFixture(fixtureManifest, expectedRevision).manifest.dbPath
     : path.join(homedir(), 'Library/Application Support/Rhythm Electron/rhythm.db');
   const db = new Database(dbPath, { readonly: true, fileMustExist: true });
@@ -471,7 +472,7 @@ export const test = packagedTest.extend<{ tasks: OwnedRecords; sessions: OwnedRe
     expect(await health.json()).toMatchObject({ healthy: true, version: `0.0.0-rhythm-${expectedRevision}` });
     await waitForApiEngineReadiness();
     await waitForSignedIn(page);
-    const log = path.join(tmpdir(), 'rhythm-packaged-smoke.log');
+    const log = PACKAGED_LOG_PATH;
     const offset = statSync(log).size;
     packaged.pageErrors.length = 0;
     deletedOwnSessions.clear();

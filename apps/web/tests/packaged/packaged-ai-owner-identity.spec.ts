@@ -1,3 +1,4 @@
+import { API } from './packaged-app';
 import { readFileSync } from 'node:fs';
 import { test, expect, expectedRevision } from './feature-test';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
@@ -12,7 +13,7 @@ if (!manifestPath) {
   const { manifest } = readQualificationFixture(manifestPath, expectedRevision);
   expect(manifest.syntheticActor).toBeDefined();
   const token = readFileSync(manifest.syntheticActor!.tokenPath, 'utf8');
-  const api = await fetch('http://127.0.0.1:4001/auth/me', {
+  const api = await fetch(`${API}/auth/me`, {
     headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000),
   });
   expect(api.status).toBe(200);

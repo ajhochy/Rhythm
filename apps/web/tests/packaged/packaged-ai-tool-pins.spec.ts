@@ -1,3 +1,4 @@
+import { API } from './packaged-app';
 import { readFileSync } from 'node:fs';
 import { test as unverified } from '@playwright/test';
 import { test, expect, expectedRevision } from './feature-test';
@@ -12,7 +13,7 @@ if (!manifestPath) {
   const { manifest } = readQualificationFixture(manifestPath, expectedRevision);
   expect(manifest.syntheticActor, 'pin writes require the private synthetic actor').toBeDefined();
   const token = readFileSync(manifest.syntheticActor.tokenPath, 'utf8');
-  const auth = await fetch('http://127.0.0.1:4001/auth/me', {
+  const auth = await fetch(`${API}/auth/me`, {
     headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000),
   });
   expect(auth.status).toBe(200);

@@ -1,6 +1,6 @@
 // Launch the real packaged Rhythm.app and attach Playwright over CDP.
 // ponytail: hardened fuses disable Node inspection, so `_electron.launch` cannot work;
-// the app owns its runtime (api_server :4001, engine :4096) exactly as a user launch does.
+// the app owns its runtime on the validated fixture's ports.
 import { test as base, chromium, type Browser, type Page } from '@playwright/test';
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync } from 'node:fs';
@@ -8,15 +8,23 @@ import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
+import { packagedRuntimeConfiguration } from './packaged-runtime.mjs';
 
-export const RUNTIME_PORTS = [4001, 4096, 4002];
 const appPath = process.env.RHYTHM_PACKAGED_APP ?? '';
-// Real HOME and the app's own profile: the Keychain-backed sign-in only persists under the
-// user's real HOME, so the smoke reuses the normal saved session. It touches real local data;
-// the port check below guarantees the installed app is not running alongside it.
-// RHYTHM_SMOKE_USER_DATA swaps in a separate profile (sign in once via test:packaged:login).
+// A qualification fixture supplies private HOME and Chromium profile authority. Only explicit
+// ordinary smoke/discovery mode retains the saved-profile fallback; sandbox mode rejects it.
 const fixtureManifest = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
 const fixture = fixtureManifest ? readQualificationFixture(fixtureManifest, process.env.RHYTHM_FEATURE_EXPECTED_REVISION) : undefined;
+const runtime = packagedRuntimeConfiguration(fixture?.manifest, process.env.RHYTHM_QUALIFICATION_SANDBOX === '1');
+export const API = runtime.api;
+export const ENGINE = runtime.engine;
+export const GATEWAY = runtime.gateway;
+export const API_PORT = runtime.apiPort;
+export const ENGINE_PORT = runtime.enginePort;
+export const GATEWAY_PORT = runtime.gatewayPort;
+export const RUNTIME_PORTS = [...runtime.runtimePorts];
+export const PACKAGED_LOG_PATH = fixture ? path.join(fixture.manifest.fixtureRoot, 'logs', 'packaged-app.log')
+  : path.join(tmpdir(), 'rhythm-packaged-smoke.log');
 if (fixture && process.env.RHYTHM_SMOKE_USER_DATA && process.env.RHYTHM_SMOKE_USER_DATA !== fixture.userDataPath)
   throw new Error('Qualification fixture Chromium profile differs');
 const userData = fixture?.userDataPath ?? process.env.RHYTHM_SMOKE_USER_DATA
@@ -24,25 +32,63 @@ const userData = fixture?.userDataPath ?? process.env.RHYTHM_SMOKE_USER_DATA
 export const loginMode = process.env.RHYTHM_SMOKE_LOGIN === '1';
 
 export function listeningPid(port: number): string {
+  let output: string;
   try {
-    return execFileSync('/usr/sbin/lsof', [`-tiTCP:${port}`, '-sTCP:LISTEN'], { encoding: 'utf8', timeout: 5_000 }).trim();
-  } catch { return ''; }
+    output = execFileSync('/usr/sbin/lsof', ['-w', '-nP', '-a', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'], { encoding: 'utf8', timeout: 5_000 }).trim();
+  } catch (error) {
+    const result = error as { status?: number; stdout?: unknown; stderr?: unknown };
+    if (result.status === 1 && !String(result.stdout ?? '').trim() && !String(result.stderr ?? '').trim()) return '';
+    throw new Error(`Cannot inspect listener ownership for port ${port}`, { cause: error });
+  }
+  if (output && !output.split('\n').every((pid) => /^\d+$/.test(pid) && Number.isSafeInteger(Number(pid)) && Number(pid) > 1))
+    throw new Error(`Invalid listener ownership output for port ${port}`);
+  return output;
+}
+
+type OwnedRuntimeProcess = { pid: string; identity: string };
+
+function processIdentity(pid: string): string | null {
+  try {
+    return execFileSync('/bin/ps', ['-p', pid, '-o', 'lstart=', '-o', 'comm='], { encoding: 'utf8', timeout: 5_000 }).trim() || null;
+  } catch (error) {
+    const result = error as { status?: number; stdout?: unknown; stderr?: unknown };
+    if (result.status === 1 && !String(result.stdout ?? '').trim() && !String(result.stderr ?? '').trim()) return null;
+    throw new Error(`Cannot inspect process identity for PID ${pid}`, { cause: error });
+  }
+}
+
+/** Capture start time + command only while the app's parent chain proves ownership. */
+export function captureOwnedListeners(ports: number[], root: number): OwnedRuntimeProcess[] {
+  const owned: OwnedRuntimeProcess[] = [];
+  const pids = new Set(ports.flatMap((port) => listeningPid(port).split('\n').filter(Boolean)));
+  for (const pid of pids) {
+    const identity = processIdentity(pid);
+    if (identity && descendsFrom(pid, root) && processIdentity(pid) === identity) owned.push({ pid, identity });
+  }
+  return owned;
 }
 
 /**
  * Wait until `ports` have no listener. A SIGKILLed shell orphans its api_server/engine, which
  * exit on their own parent watchdog (~2.5s observed); after `graceMs`, force only `owned` pids
- * (snapshotted while this run's app held the ports) so one failed test cannot cascade.
+ * whose start time and command still match the snapshot captured under this run's app.
  */
-export async function releasePorts(ports: number[], owned: Iterable<string>, { graceMs = 10_000, killWaitMs = 5_000 } = {}) {
+export async function releasePorts(ports: number[], owned: Iterable<OwnedRuntimeProcess>, { graceMs = 10_000, killWaitMs = 5_000 } = {}) {
   const busy = () => ports.filter((port) => listeningPid(port));
   const waitFree = async (ms: number) => {
     for (const deadline = Date.now() + ms; busy().length && Date.now() < deadline;) await delay(250);
   };
   await waitFree(graceMs);
   if (!busy().length) return;
-  for (const pid of owned) try { process.kill(Number(pid), 'SIGKILL'); } catch { /* already gone */ }
+  for (const { pid, identity } of owned) {
+    const listeners = new Set(ports.flatMap((port) => listeningPid(port).split('\n').filter(Boolean)));
+    if (!listeners.has(pid) || !identity || processIdentity(pid) !== identity) continue;
+    try { process.kill(Number(pid), 'SIGKILL'); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+  }
   await waitFree(killWaitMs);
+  const remaining = busy();
+  if (remaining.length) throw new Error(`Packaged runtime ports did not drain: ${remaining.join(', ')}`);
 }
 
 /** True when `pid` is `root` or one of its descendants (never adopt a foreign listener). */
@@ -85,11 +131,16 @@ export function packagedLaunchEnvironment(
   userDataPath: string,
   fixtureRoot?: string,
 ): NodeJS.ProcessEnv {
-  return {
+  const env: NodeJS.ProcessEnv = {
     ...environment,
     ...(fixtureRoot ? { HOME: path.join(fixtureRoot, 'home') } : {}),
     RHYTHM_SHELL_USER_DATA: userDataPath,
   };
+  if (fixtureRoot) {
+    delete env.RHYTHM_HERMES_DESKTOP_ARTIFACT_DIR;
+    delete env.RHYTHM_HERMES_DESKTOP_ALLOW_DIRTY_ARTIFACT;
+  }
+  return env;
 }
 
 async function launch(bundle = appPath): Promise<{ app: PackagedApp; browser: Browser }> {
@@ -111,15 +162,16 @@ async function launch(bundle = appPath): Promise<{ app: PackagedApp; browser: Br
     const engineVersion = execFileSync(path.join(bundle, 'Contents/Resources/opencode_bin/opencode'), ['--version'], { encoding: 'utf8', timeout: 30_000 }).trim();
     if (engineVersion !== `0.0.0-rhythm-${expectedRevision}`) throw new Error('UNVERIFIED: bundled engine does not match the mega revision');
   }
-  // A second instance would adopt a running Rhythm's runtime and its real data.
-  const busy = RUNTIME_PORTS.filter((port) => listeningPid(port));
-  if (busy.length) throw new Error(`Ports ${busy.join(', ')} are in use. Quit Rhythm (and any dev api_server/engine) before the packaged smoke.`);
+  // Never adopt an existing listener. Sandbox launches coexist only on their own reserved ports.
+  const busy = runtime.launchPorts.filter((port) => listeningPid(port));
+  if (busy.length) throw new Error(`Packaged runtime ports ${busy.join(', ')} are in use; refusing to launch.`);
 
   mkdirSync(userData, { recursive: true, mode: 0o700 });
   rmSync(path.join(userData, 'DevToolsActivePort'), { force: true });
 
   // Log to a file, not a pipe: the app must never write into a pipe this runner has closed.
-  const logPath = path.join(tmpdir(), 'rhythm-packaged-smoke.log');
+  const logPath = PACKAGED_LOG_PATH;
+  mkdirSync(path.dirname(logPath), { recursive: true, mode: 0o700 });
   const log = openSync(logPath, 'w');
   const child = spawn(path.join(bundle, 'Contents/MacOS/Rhythm'), ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0'], {
     env: packagedLaunchEnvironment(process.env, userData, fixture?.manifest.fixtureRoot),
@@ -129,8 +181,10 @@ async function launch(bundle = appPath): Promise<{ app: PackagedApp; browser: Br
   const running = () => child.exitCode === null && child.signalCode === null;
   const stop = async () => {
     // Snapshot this app's runtime listeners while the parent chain still proves ownership.
-    const owned = RUNTIME_PORTS.flatMap((port) => listeningPid(port).split('\n').filter(Boolean))
-      .filter((pid) => child.pid !== undefined && descendsFrom(pid, child.pid));
+    let owned: OwnedRuntimeProcess[] = [];
+    let custodyError: unknown;
+    try { if (child.pid !== undefined && running()) owned = captureOwnedListeners(RUNTIME_PORTS, child.pid); }
+    catch (error) { custodyError = error; } // Still stop the exact child we spawned if inspection fails.
     if (running()) {
       child.kill('SIGTERM');
       for (let i = 0; i < 150 && running(); i++) await delay(100);
@@ -138,6 +192,7 @@ async function launch(bundle = appPath): Promise<{ app: PackagedApp; browser: Br
       for (let i = 0; i < 50 && running(); i++) await delay(100);
     }
     await releasePorts(RUNTIME_PORTS, owned);
+    if (custodyError) throw custodyError;
     return { code: child.exitCode, signal: child.signalCode };
   };
   const output = () => { try { return readFileSync(logPath, 'utf8').slice(-65_536); } catch { return ''; } };

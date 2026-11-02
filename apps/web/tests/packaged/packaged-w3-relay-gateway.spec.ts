@@ -1,6 +1,6 @@
-// Wave-3 relay/mobile transport against the packaged app's real mobile gateway (127.0.0.1:4002).
+// Wave-3 relay/mobile transport against the packaged app's real fixture mobile gateway.
 // The relay uplink forwards every phone rpc frame to exactly this listener and returns its response
-// verbatim (relay_uplink_client.ts: dispatchBaseUrl = the 4002 gateway), so a synthetic paired device
+// verbatim (relay_uplink_client.ts: dispatchBaseUrl = the fixture gateway), so a synthetic paired device
 // here exercises the Mac half of relay delivery: pairing, revocation, allowlist, scoped reads, the
 // session event stream, idempotent accepted sends and the transcript/attachment bytes a relay carries.
 // Not exercised here (see the report): the relay hop itself and its outbox (the qualification fixture

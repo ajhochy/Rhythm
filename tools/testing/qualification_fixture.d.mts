@@ -40,6 +40,8 @@ export interface QualificationManifest {
     timezone: string;
   };
   syntheticActor: QualificationSyntheticActor;
+  sandboxPorts?: Readonly<{ api: number; engine: number; gateway: number; relay: number }>;
+  relayLoopback?: { url: string; bearer: string };
   [key: string]: unknown;
 }
 

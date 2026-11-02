@@ -1,3 +1,4 @@
+import { API } from '../packaged-app';
 // Shared, owned-only helpers for the packaged-w2-companions-* specs.
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -58,7 +59,7 @@ export async function storeHashes(stores: string[]) {
 }
 
 export function colonyProfileDir(fixture: CompanionManifest) {
-  const key = profileKeyFor('http://127.0.0.1:4001', String(fixture.ownerUserId));
+  const key = profileKeyFor(API, String(fixture.ownerUserId));
   if (!key) throw new Error('UNVERIFIED: the Colony fixture owner cannot derive a profile key.');
   return path.join(fixture.userDataPath, 'colony', 'profiles', key);
 }

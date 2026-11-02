@@ -1,3 +1,4 @@
+import { API_PORT, ENGINE_PORT } from './packaged-app';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -168,8 +169,8 @@ if (!manifestPath) {
     const errors: unknown[] = [];
     try {
       // Isolation: every path the packaged API and engine were launched with is inside this fixture.
-      const apiPid = listeningPid(4001).split('\n')[0];
-      const enginePidAtStart = listeningPid(4096).split('\n')[0];
+      const apiPid = listeningPid(API_PORT).split('\n')[0];
+      const enginePidAtStart = listeningPid(ENGINE_PORT).split('\n')[0];
       expect(apiPid && enginePidAtStart, 'the packaged API and engine must be listening').toBeTruthy();
       const environment = (pid: string) => execFileSync('/bin/ps', ['-E', '-ww', '-o', 'command=', '-p', pid], { encoding: 'utf8', timeout: 10_000 });
       const valueOf = (env: string, key: string) => env.match(new RegExp(`(?:^|\\s)${key}=(\\S+)`))?.[1];
@@ -233,19 +234,19 @@ if (!manifestPath) {
       expect(transport.rejected.length, 'a 401 must not be retried').toBe(rejectedCount);
 
       // The corrected key appears in the engine auth file after launch, written in place like a login would.
-      const engineBefore = await stablePid(4096);
+      const engineBefore = await stablePid(ENGINE_PORT);
       expectOwnedEngineRestart(); // the auth.json rewrite below deliberately bounces the engine
       const appPid = packaged.child.pid;
       const current = JSON.parse(readFileSync(authPath, 'utf8')) as Record<string, Record<string, unknown>>;
       expect(current[transport.providerId]).toMatchObject({ type: 'api', key: badKey });
       current[transport.providerId] = { ...current[transport.providerId], key: transport.goodKey };
       writeFileSync(authPath, JSON.stringify(current, null, 2));
-      await expect.poll(() => { const now = listeningPid(4096); return now !== '' && now !== engineBefore; },
+      await expect.poll(() => { const now = listeningPid(ENGINE_PORT); return now !== '' && now !== engineBefore; },
         { timeout: 60_000, intervals: [500], message: 'the credential watcher must bounce the engine onto the new key' }).toBe(true);
       await waitForApiEngineReadiness(API, { timeoutMs: 150_000, requireBridge: true });
       expect(packaged.child.pid, 'adoption must not need an app restart').toBe(appPid);
       expect(packaged.child.exitCode).toBeNull();
-      expect(listeningPid(4001).split('\n')[0], 'adoption must not need an API restart').toBe(apiPid);
+      expect(listeningPid(API_PORT).split('\n')[0], 'adoption must not need an API restart').toBe(apiPid);
 
       const prompt2 = `${sessions.prefix} CRED-2`;
       const turn2 = transport.turn(prompt2, { first: `C2 ${transport.nonce} accepted` }, { hold: false });
@@ -285,7 +286,7 @@ if (!manifestPath) {
       sessions.directory = await mkdtemp('/private/tmp/rhythm-w2-providers-curation-');
       const row = await transport.session(`${sessions.prefix} curation`, sessions.directory) as Row;
       sessions.remember(row);
-      const enginePid = await stablePid(4096);
+      const enginePid = await stablePid(ENGINE_PORT);
       const option = page.getByTestId('composer-model').locator(`option[value="${key}"]`);
       const picker = async (check: () => Promise<void>) => {
         await page.goto('rhythm://app/index.html#/agents');
@@ -360,7 +361,7 @@ if (!manifestPath) {
         await expect(option).not.toContainText('(unavailable)');
         await expect(option).toBeEnabled();
       });
-      expect(listeningPid(4096), 'curation must apply without an engine restart').toBe(enginePid);
+      expect(listeningPid(ENGINE_PORT), 'curation must apply without an engine restart').toBe(enginePid);
     } catch (error) { errors.push(error); } finally {
       if (routed) try { await page.unroute(catalogFull); } catch (error) { errors.push(error); }
       try { await page.goto('rhythm://app/index.html#/tasks'); } catch (error) { errors.push(error); }

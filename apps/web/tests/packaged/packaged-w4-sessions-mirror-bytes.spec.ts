@@ -1,5 +1,5 @@
 // Wave-4: the mirror-served transcript page a paired device (and so the relay, which forwards its rpc frames
-// to this same 127.0.0.1:4002 listener) reads for a session whose history holds pre-#1587 inline attachments.
+// to this same fixture gateway listener) reads for a session whose history holds pre-#1587 inline attachments.
 // The rows are seeded straight into the disposable fixture DB because only an old build wrote inline
 // base64 into parts_json; today's ingest hosts attachments as artifacts instead.
 import { randomUUID } from 'node:crypto';

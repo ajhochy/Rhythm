@@ -1,3 +1,4 @@
+import { ENGINE_PORT } from './packaged-app';
 // Wave-5 no-model skill discovery/rewrite cases for [AI GAP:agent-skill-allowlists-and-discovery]:
 // a cold engine process (app restart) discovers a managed skill, and a real web-UI rewrite keeps
 // category tags (top-level `tags`, `category`, Hermes `metadata.hermes.tags`, and their precedence).
@@ -129,14 +130,14 @@ if (!manifestPath) {
       await expect.poll(async () => (await engineSkill(name))?.content?.trim(), { timeout: 15_000 }).toBe(body);
       const bytes = lib.read(name);
       expect(bytes).toContain(body);
-      const warmEngine = listeningPid(4096);
+      const warmEngine = listeningPid(ENGINE_PORT);
       expect(warmEngine, 'the warm engine listener').toMatch(/^\d+$/);
 
       expectOwnedEngineRestart();
       const live = await packaged.restart();
       await waitForSignedIn(live);
       await waitForApiEngineReadiness(API, { timeoutMs: 150_000, requireBridge: true });
-      const coldEngine = listeningPid(4096);
+      const coldEngine = listeningPid(ENGINE_PORT);
       expect(coldEngine, 'a relaunched engine listens').toMatch(/^\d+$/);
       expect(coldEngine, 'the restart must replace the engine process, not reuse the warm one').not.toBe(warmEngine);
 

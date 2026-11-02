@@ -299,6 +299,7 @@ await Promise.all([
   }),
   cp(resolve(electronRoot, 'package.json'), resolve(packagedApp, 'package.json')),
   cp(resolve(electronRoot, '../shared/production-api-base.mjs'), resolve(packagedShared, 'production-api-base.mjs')),
+  cp(resolve(electronRoot, '../shared/qualification-runtime-ports.mjs'), resolve(packagedShared, 'qualification-runtime-ports.mjs')),
   cp(resolve(electronRoot, '../web/dist'), resolve(packagedApp, 'web/dist'), { recursive: true }),
   ...['dist', 'scripts', 'opencode_plugins', 'config_seeds', 'vendor', 'resources'].map((entry) =>
     cp(resolve(apiServerSource, entry), resolve(packagedApiServer, entry), { recursive: true })),

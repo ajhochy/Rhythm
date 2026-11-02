@@ -1,4 +1,4 @@
-// Wave-5 device stream reconnect against the packaged mobile gateway (127.0.0.1:4002), the listener every relay rpc
+// Wave-5 device stream reconnect against the packaged fixture mobile gateway, the listener every relay rpc
 // frame and relayed SSE stream is dispatched to. A paired device's live stream drops mid-turn; the turn finishes while
 // no stream is open; the device reconnects (sending Last-Event-ID like an EventSource would) and refetches the
 // transcript. What a reconnecting client must end up with: every message exactly once, the missed completion

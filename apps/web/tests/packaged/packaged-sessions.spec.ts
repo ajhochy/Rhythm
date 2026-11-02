@@ -1,3 +1,4 @@
+import { ENGINE } from './packaged-app';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -38,7 +39,7 @@ test('[P0] sessions: named session persists correct cwd/profile and deletes from
   expect((await sessions.api!.fetch(`/agent-sessions/${id}`)).status).toBe(404);
   expect(localRows('SELECT id FROM agent_sessions WHERE id=?', id)).toEqual([]);
   if (typeof row.sdkSessionId === 'string') {
-    const engine = await fetch(`http://127.0.0.1:4096/session/${row.sdkSessionId}?directory=${encodeURIComponent(sessions.directory!)}`);
+    const engine = await fetch(`${ENGINE}/session/${row.sdkSessionId}?directory=${encodeURIComponent(sessions.directory!)}`);
     expect(engine.status, 'engine session leaked after permanent deletion').toBe(404);
   }
 });

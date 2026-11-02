@@ -14,7 +14,7 @@ interface FixtureManifest {
 // Same product-source boundary as tools/testing/run_packaged_ai.mjs. Tests and
 // docs may advance after signing, but changed executable source needs a rebuild.
 const productPaths = [
-  'apps/api_server/src', 'apps/web/src', 'apps/electron/src',
+  'apps/api_server/src', 'apps/web/src', 'apps/electron/src', 'apps/shared',
   'apps/opencode_fork/packages/opencode/src', 'apps/mcp_server/src',
   'apps/api_server/package.json', 'apps/web/package.json', 'apps/electron/package.json',
   'apps/api_server/scripts', 'apps/api_server/opencode_plugins', 'apps/api_server/config_seeds',

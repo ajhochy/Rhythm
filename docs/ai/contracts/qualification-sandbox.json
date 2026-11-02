@@ -1,0 +1,529 @@
+{
+  "issue": null,
+  "task": "2026-11-02 sandbox qualification isolation",
+  "generated": "2026-11-02",
+  "criteria": [
+    {
+      "criterion_id": "sandbox-port-c1",
+      "text": "sandbox-port-c1: a synthetic fixture selects its isolated API port",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c1: a synthetic fixture selects its isolated API port",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c2",
+      "text": "sandbox-port-c2: a synthetic fixture selects its isolated engine port",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c2: a synthetic fixture selects its isolated engine port",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c3",
+      "text": "sandbox-port-c3: the host API base follows the synthetic fixture",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c3: the host API base follows the synthetic fixture",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c4",
+      "text": "sandbox-port-c4: the API child receives the isolated API and engine ports",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c4: the API child receives the isolated API and engine ports",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c5",
+      "text": "sandbox-port-c5: the mobile gateway follows the synthetic fixture",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c5: the mobile gateway follows the synthetic fixture",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c6",
+      "text": "sandbox-port-c6: RHYTHM_AGENT_URL cannot escape the synthetic API",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c6: RHYTHM_AGENT_URL cannot escape the synthetic API",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c7",
+      "text": "sandbox-port-c7: RHYTHM_API_URL cannot escape the synthetic API",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c7: RHYTHM_API_URL cannot escape the synthetic API",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c8",
+      "text": "sandbox-port-c8: RHYTHM_PRODUCTION_API_URL cannot escape the synthetic API",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c8: RHYTHM_PRODUCTION_API_URL cannot escape the synthetic API",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c9",
+      "text": "sandbox-port-c9: PROD_API_URL cannot escape the synthetic API",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c9: PROD_API_URL cannot escape the synthetic API",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c10",
+      "text": "sandbox-port-c10: an ordinary launch keeps the existing desktop ports",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c10: an ordinary launch keeps the existing desktop ports",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c11",
+      "text": "sandbox-port-c11: a non-synthetic manifest cannot activate sandbox ports",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c11: a non-synthetic manifest cannot activate sandbox ports",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c12",
+      "text": "sandbox-port-c12: duplicate listeners fails closed",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c12: duplicate listeners fails closed",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c13",
+      "text": "sandbox-port-c13: live API listener fails closed",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c13: live API listener fails closed",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c14",
+      "text": "sandbox-port-c14: live engine listener fails closed",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c14: live engine listener fails closed",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c15",
+      "text": "sandbox-port-c15: live gateway listener fails closed",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c15: live gateway listener fails closed",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c16",
+      "text": "sandbox-port-c16: live relay listener fails closed",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c16: live relay listener fails closed",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c17",
+      "text": "sandbox-port-c17: missing relay field fails closed",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c17: missing relay field fails closed",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c18",
+      "text": "sandbox-port-c18: missing API field fails closed",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c18: missing API field fails closed",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c19",
+      "text": "sandbox-port-c19: missing engine field fails closed",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c19: missing engine field fails closed",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c20",
+      "text": "sandbox-port-c20: missing gateway field fails closed",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c20: missing gateway field fails closed",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c21",
+      "text": "sandbox-port-c21: explicit legacy port arguments cannot escape the fixture",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c21: explicit legacy port arguments cannot escape the fixture",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c22",
+      "text": "sandbox-port-c22: inherited engine telemetry API base cannot reach the live runtime",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c22: inherited engine telemetry API base cannot reach the live runtime",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c23",
+      "text": "sandbox-port-c23: inherited cloud identity API base stays inside the fixture",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c23: inherited cloud identity API base stays inside the fixture",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c24",
+      "text": "sandbox-port-c24: inherited OPENCODE_DB cannot bypass fixture custody",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c24: inherited OPENCODE_DB cannot bypass fixture custody",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c25",
+      "text": "sandbox-port-c25: inherited OPENCODE_CONFIG cannot bypass fixture custody",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c25: inherited OPENCODE_CONFIG cannot bypass fixture custody",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c26",
+      "text": "sandbox-port-c26: inherited OPENCODE_CONFIG_CONTENT cannot bypass fixture custody",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c26: inherited OPENCODE_CONFIG_CONTENT cannot bypass fixture custody",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c27",
+      "text": "sandbox-port-c27: inherited RHYTHM_OPENCODE_BIN cannot bypass fixture custody",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c27: inherited RHYTHM_OPENCODE_BIN cannot bypass fixture custody",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c28",
+      "text": "sandbox-port-c28: inherited RHYTHM_OPENCODE_BIN_DIR cannot bypass fixture custody",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c28: inherited RHYTHM_OPENCODE_BIN_DIR cannot bypass fixture custody",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c29",
+      "text": "sandbox-port-c29: inherited RHYTHM_MCP_SERVER_BIN cannot bypass fixture custody",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c29: inherited RHYTHM_MCP_SERVER_BIN cannot bypass fixture custody",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c30",
+      "text": "sandbox-port-c30: inherited ANTHROPIC_CLI_VERSION cannot bypass fixture custody",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c30: inherited ANTHROPIC_CLI_VERSION cannot bypass fixture custody",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c31",
+      "text": "sandbox-port-c31: validated synthetic actor carries native coexistence authority",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c31: validated synthetic actor carries native coexistence authority",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c32",
+      "text": "sandbox-port-c32: inherited RHYTHM_ENGRAPH_MANAGER_CONFIG_FILE cannot escape fixture HOME",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c32: inherited RHYTHM_ENGRAPH_MANAGER_CONFIG_FILE cannot escape fixture HOME",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c33",
+      "text": "sandbox-port-c33: inherited RHYTHM_ENGRAPH_HOME_DIR cannot escape fixture HOME",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c33: inherited RHYTHM_ENGRAPH_HOME_DIR cannot escape fixture HOME",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "sandbox-port-c34",
+      "text": "sandbox-port-c34: ordinary launches preserve explicit Engraph configuration",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-sandbox-ports.test.mjs",
+      "test_id": "sandbox-port-c34: ordinary launches preserve explicit Engraph configuration",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "coexistence-c1",
+      "text": "qualification coexistence: fixture userData precedes the single-instance lock",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-coexistence.test.mjs",
+      "test_id": "qualification coexistence: fixture userData precedes the single-instance lock",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "coexistence-c2",
+      "text": "qualification coexistence: Electron safeStorage never reaches the real Keychain",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-coexistence.test.mjs",
+      "test_id": "qualification coexistence: Electron safeStorage never reaches the real Keychain",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "coexistence-c3",
+      "text": "qualification coexistence: arming a chat never prompts for OS notification permission",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-coexistence.test.mjs",
+      "test_id": "qualification coexistence: arming a chat never prompts for OS notification permission",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "coexistence-c4",
+      "text": "qualification coexistence: fixture push never displays an OS notification",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-coexistence.test.mjs",
+      "test_id": "qualification coexistence: fixture push never displays an OS notification",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "coexistence-c5",
+      "text": "qualification coexistence: pending fixture approval never displays an OS notification",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-coexistence.test.mjs",
+      "test_id": "qualification coexistence: pending fixture approval never displays an OS notification",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "coexistence-c6",
+      "text": "qualification coexistence: looked-up completion and permission asks never display OS notifications",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-coexistence.test.mjs",
+      "test_id": "qualification coexistence: looked-up completion and permission asks never display OS notifications",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "coexistence-c7",
+      "text": "qualification coexistence: startup does not register the native Dayflow notification bridge",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-coexistence.test.mjs",
+      "test_id": "qualification coexistence: startup does not register the native Dayflow notification bridge",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "coexistence-c8",
+      "text": "qualification coexistence: external Dayflow Open never invokes LaunchServices",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-coexistence.test.mjs",
+      "test_id": "qualification coexistence: external Dayflow Open never invokes LaunchServices",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "coexistence-c9",
+      "text": "qualification coexistence: ordinary launches retain notification and explicit external-Dayflow actions",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-coexistence.test.mjs",
+      "test_id": "qualification coexistence: ordinary launches retain notification and explicit external-Dayflow actions",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "native-boundary-c1",
+      "text": "native-boundary-c1: sandbox synthetic status is unavailable without loading the wrapper",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-native-dayflow-boundary.test.mjs",
+      "test_id": "native-boundary-c1: sandbox synthetic status is unavailable without loading the wrapper",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "native-boundary-c2",
+      "text": "native-boundary-c2: sandbox synthetic attach is unavailable without loading native services",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-native-dayflow-boundary.test.mjs",
+      "test_id": "native-boundary-c2: sandbox synthetic attach is unavailable without loading native services",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "native-boundary-c3",
+      "text": "native-boundary-c3: sandbox synthetic notification startup refuses before loading the wrapper",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-native-dayflow-boundary.test.mjs",
+      "test_id": "native-boundary-c3: sandbox synthetic notification startup refuses before loading the wrapper",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "native-boundary-c4",
+      "text": "native-boundary-c4: sandbox synthetic lifecycle and remaining IPC methods stay inert",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-native-dayflow-boundary.test.mjs",
+      "test_id": "native-boundary-c4: sandbox synthetic lifecycle and remaining IPC methods stay inert",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "native-boundary-c5",
+      "text": "native-boundary-c5: ordinary actors retain status, notification and attachment behavior",
+      "mode": "unit",
+      "test_file": "apps/electron/test/qualification-native-dayflow-boundary.test.mjs",
+      "test_id": "native-boundary-c5: ordinary actors retain status, notification and attachment behavior",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "qualification-transport-c1",
+      "text": "qualification fixture manifest refuses file transport when uninitialized",
+      "mode": "unit",
+      "test_file": "apps/api_server/src/services/opencode_client_service_qualification_transport.test.mjs",
+      "test_id": "qualification fixture manifest refuses file transport when uninitialized",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "qualification-transport-c2",
+      "text": "qualification fixture manifest refuses file transport when error",
+      "mode": "unit",
+      "test_file": "apps/api_server/src/services/opencode_client_service_qualification_transport.test.mjs",
+      "test_id": "qualification fixture manifest refuses file transport when error",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "qualification-transport-c3",
+      "text": "qualification fixture manifest refuses file transport when disposed",
+      "mode": "unit",
+      "test_file": "apps/api_server/src/services/opencode_client_service_qualification_transport.test.mjs",
+      "test_id": "qualification fixture manifest refuses file transport when disposed",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "qualification-transport-c4",
+      "text": "qualification fixture manifest preserves its owned spawned engine URL",
+      "mode": "unit",
+      "test_file": "apps/api_server/src/services/opencode_client_service_qualification_transport.test.mjs",
+      "test_id": "qualification fixture manifest preserves its owned spawned engine URL",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "qualification-transport-c5",
+      "text": "qualification fixture manifest preserves its owned attached engine URL",
+      "mode": "unit",
+      "test_file": "apps/api_server/src/services/opencode_client_service_qualification_transport.test.mjs",
+      "test_id": "qualification fixture manifest preserves its owned attached engine URL",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "qualification-transport-c6",
+      "text": "qualification sandbox flag refuses file transport when uninitialized",
+      "mode": "unit",
+      "test_file": "apps/api_server/src/services/opencode_client_service_qualification_transport.test.mjs",
+      "test_id": "qualification sandbox flag refuses file transport when uninitialized",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "qualification-transport-c7",
+      "text": "qualification sandbox flag refuses file transport when error",
+      "mode": "unit",
+      "test_file": "apps/api_server/src/services/opencode_client_service_qualification_transport.test.mjs",
+      "test_id": "qualification sandbox flag refuses file transport when error",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "qualification-transport-c8",
+      "text": "qualification sandbox flag refuses file transport when disposed",
+      "mode": "unit",
+      "test_file": "apps/api_server/src/services/opencode_client_service_qualification_transport.test.mjs",
+      "test_id": "qualification sandbox flag refuses file transport when disposed",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "qualification-transport-c9",
+      "text": "qualification sandbox flag preserves its owned spawned engine URL",
+      "mode": "unit",
+      "test_file": "apps/api_server/src/services/opencode_client_service_qualification_transport.test.mjs",
+      "test_id": "qualification sandbox flag preserves its owned spawned engine URL",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "qualification-transport-c10",
+      "text": "qualification sandbox flag preserves its owned attached engine URL",
+      "mode": "unit",
+      "test_file": "apps/api_server/src/services/opencode_client_service_qualification_transport.test.mjs",
+      "test_id": "qualification sandbox flag preserves its owned attached engine URL",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "qualification-transport-c11",
+      "text": "an empty qualification manifest marker still refuses unowned transport",
+      "mode": "unit",
+      "test_file": "apps/api_server/src/services/opencode_client_service_qualification_transport.test.mjs",
+      "test_id": "an empty qualification manifest marker still refuses unowned transport",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "qualification-transport-c12",
+      "text": "ordinary mode preserves the legacy fallback ({})",
+      "mode": "unit",
+      "test_file": "apps/api_server/src/services/opencode_client_service_qualification_transport.test.mjs",
+      "test_id": "ordinary mode preserves the legacy fallback ({})",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "qualification-transport-c13",
+      "text": "ordinary mode preserves the legacy fallback ({\"RHYTHM_QUALIFICATION_SANDBOX\":\"0\"})",
+      "mode": "unit",
+      "test_file": "apps/api_server/src/services/opencode_client_service_qualification_transport.test.mjs",
+      "test_id": "ordinary mode preserves the legacy fallback ({\"RHYTHM_QUALIFICATION_SANDBOX\":\"0\"})",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "qualification-transport-c14",
+      "text": "existing dev sandbox attach marker still refuses unowned transport",
+      "mode": "unit",
+      "test_file": "apps/api_server/src/services/opencode_client_service_qualification_transport.test.mjs",
+      "test_id": "existing dev sandbox attach marker still refuses unowned transport",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "qualification-transport-c15",
+      "text": "existing dev sandbox directory marker still refuses unowned transport",
+      "mode": "unit",
+      "test_file": "apps/api_server/src/services/opencode_client_service_qualification_transport.test.mjs",
+      "test_id": "existing dev sandbox directory marker still refuses unowned transport",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "qualification-transport-c16",
+      "text": "existing dev sandbox argument marker still refuses unowned transport",
+      "mode": "unit",
+      "test_file": "apps/api_server/src/services/opencode_client_service_qualification_transport.test.mjs",
+      "test_id": "existing dev sandbox argument marker still refuses unowned transport",
+      "status": "pass"
+    },
+    {
+      "criterion_id": "coexistence-packaged",
+      "text": "Run one no-model smoke spec and confirm the user's Rhythm on 4001 stays healthy throughout and its processes are untouched.",
+      "mode": "integration",
+      "test_file": "apps/web/tests/packaged/packaged-ai-owner-identity.spec.ts",
+      "test_id": "coexistence sentinel plus owner identity diagnostic",
+      "status": "pending"
+    }
+  ],
+  "stack": "typescript",
+  "not_tested": []
+}

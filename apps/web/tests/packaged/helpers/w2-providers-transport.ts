@@ -1,3 +1,4 @@
+import { ENGINE_PORT } from '../packaged-app';
 // Loopback OpenAI-compatible provider for no-model provider/settings qualification.
 // Same registration path as helpers/session-transport-provider.ts (real PUT /opencode/providers,
 // real engine, API, gateway and renderer), extended with what that helper cannot script:
@@ -166,7 +167,7 @@ export class ScriptedProviderTransport {
     });
     const { port } = this.server.address() as AddressInfo;
     await credentialWatcherArmed();
-    const enginePid = listeningPid(4096);
+    const enginePid = listeningPid(ENGINE_PORT);
     expect(enginePid, 'the packaged engine must be listening before the provider is registered').not.toBe('');
     const saved = await this.api.fetch('/opencode/providers', {
       method: 'PUT', headers: { 'content-type': 'application/json' },
@@ -251,7 +252,7 @@ export class ScriptedProviderTransport {
         });
         expect(patched.status, 'the loopback provider must be disabled').toBe(200);
         await expect.poll(() => providerState(this.providerId), { timeout: 60_000, message: 'the disabled provider must leave the engine catalog' }).toBe(false);
-        const enginePid = listeningPid(4096);
+        const enginePid = listeningPid(ENGINE_PORT);
         const unauthed = await fetch(`${ENGINE}/auth/${encodeURIComponent(this.providerId)}`, { method: 'DELETE', signal: AbortSignal.timeout(10_000) });
         expect(unauthed.status, 'the loopback provider key must be removed from the engine').toBe(200);
         await waitForAuthBounce(enginePid, 'provider key removal');

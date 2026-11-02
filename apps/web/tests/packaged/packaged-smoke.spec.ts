@@ -1,3 +1,4 @@
+import { API, ENGINE } from './packaged-app';
 // Whole-app smoke of a packaged Rhythm.app: runtime, every page, core flows, clean quit.
 // Runs as the smoke profile's real Google account against production; every write is
 // a "[smoke]" record deleted by the same test.
@@ -58,12 +59,12 @@ test('runtime: packaged app starts its own healthy runtime and signs in @tier:no
   await expect.poll(() => page.evaluate(() => (window as any).rhythmShell.agentServer.status()), { timeout: 60_000 })
     .toMatchObject({ status: 'ready', ownership: 'electron' });
   const gateway = await page.evaluate(() => ({ api: (window as any).rhythmShell.gateway.apiBase, engine: (window as any).rhythmShell.gateway.engineBase }));
-  expect(gateway).toEqual({ api: 'http://127.0.0.1:4001', engine: 'http://127.0.0.1:4096' });
+  expect(gateway).toEqual({ api: API, engine: ENGINE });
 
-  const api = await fetch('http://127.0.0.1:4001/health');
+  const api = await fetch(`${API}/health`);
   expect(api.status).toBe(200);
   expect(await api.json()).toMatchObject({ status: 'ok' });
-  const engine = await fetch('http://127.0.0.1:4096/global/health');
+  const engine = await fetch(`${ENGINE}/global/health`);
   expect(engine.status).toBe(200);
   expect(await engine.json()).toMatchObject({ healthy: true });
   expect(await page.evaluate(() => document.visibilityState)).toBe('visible');

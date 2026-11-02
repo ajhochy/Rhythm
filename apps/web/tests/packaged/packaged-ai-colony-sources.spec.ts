@@ -1,3 +1,4 @@
+import { API } from './packaged-app';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmod, lstat, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -53,7 +54,7 @@ async function requireDisposableFixture(): Promise<QualificationFixture> {
 }
 
 function colonyPreferencesPath(fixture: QualificationFixture) {
-  const key = profileKeyFor('http://127.0.0.1:4001', String(fixture.ownerUserId));
+  const key = profileKeyFor(API, String(fixture.ownerUserId));
   if (!key) throw new Error('UNVERIFIED: Colony fixture owner cannot derive a profile key.');
   return path.join(fixture.userDataPath, 'colony', 'profiles', key, 'preferences.json');
 }

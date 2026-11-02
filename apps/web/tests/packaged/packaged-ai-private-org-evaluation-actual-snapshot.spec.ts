@@ -448,7 +448,8 @@ if (sourceTestMode) {
     mapping.clone = row.cloneRevision;
   }
   const settings = await api.json<{ tokenLimit: number; candidateCount: 2 | 3; lookbackDays: 7 | 14 }>('/agent-org-proposals/evaluations/settings');
-  expect(settings.tokenLimit, 'The actual run must keep the shared default 1,500,000-token cap').toBe(1_500_000);
+  expect(settings.tokenLimit, 'Fresh private fixtures retain the shipped token-limit default').toBe(1_500_000);
+  const qualificationSettings = { ...settings, tokenLimit: 100_000, lookbackDays: 14 as const };
   const nonce = randomUUID().slice(0, 8);
   const taskName = `[smoke] Actual Org Reviewer ${nonce}`;
   const report: Record<string, unknown> = { sourceRevision: expectedRevision, snapshotSha256: snapshotSha,
@@ -476,17 +477,18 @@ if (sourceTestMode) {
     const settingsRegion = page.getByRole('region', { name: 'Evaluation settings' });
     await expect(settingsRegion).toBeVisible();
     await expect(settingsRegion.getByLabel('Review lookback')).toHaveValue(String(settings.lookbackDays));
-    if (settings.lookbackDays !== 14) {
+    if (settings.lookbackDays !== 14 || settings.tokenLimit !== qualificationSettings.tokenLimit) {
       await settingsRegion.getByLabel('Review lookback').selectOption('14');
+      await settingsRegion.getByLabel('Whole-run token limit').fill(String(qualificationSettings.tokenLimit));
       const saved = responseFor(page, 'PATCH', '/agent-org-proposals/evaluations/settings');
       settingsWriteAttempted = true;
       await settingsRegion.getByRole('button', { name: 'Save evaluation settings' }).click();
       const response = await saved;
       await assertResponse(response, 'PATCH', '/agent-org-proposals/evaluations/settings', 200);
-      expect(response.request().postDataJSON()).toEqual({ ...settings, lookbackDays: 14 });
+      expect(response.request().postDataJSON()).toEqual(qualificationSettings);
     }
-    expect(await api.json('/agent-org-proposals/evaluations/settings')).toEqual({ ...settings, lookbackDays: 14 });
-    report.evaluationSettings = { ...settings, lookbackDays: 14 };
+    expect(await api.json('/agent-org-proposals/evaluations/settings')).toEqual(qualificationSettings);
+    report.evaluationSettings = qualificationSettings;
     const controls = await api.json<Array<{ id: string; name: string; prompt: string; agentConfigId: string;
       agentKind: string; allowedMcpsJson: string | null; allowedSkillsJson: string | null }>>('/agent-schedules');
     const control = controls.find(row => row.name === 'Org Reviewer' && row.agentConfigId === 'org-reviewer');
@@ -539,8 +541,8 @@ if (sourceTestMode) {
     report.cycle = cycle;
     report.evaluationDetails = details;
     const root = details.find(detail => detail.job.id === cycle!.id)!;
-    expect(root.budget.maxTokens).toBe(1_500_000);
-    expect(root.budget.settledTokens + root.budget.outstandingTokens).toBeLessThanOrEqual(1_500_000);
+    expect(root.budget.maxTokens).toBe(qualificationSettings.tokenLimit);
+    expect(root.budget.settledTokens + root.budget.outstandingTokens).toBeLessThanOrEqual(qualificationSettings.tokenLimit);
     if (cycle!.status === 'qualified') {
       expect(root.budget.outstandingTokens).toBe(0);
       expect(root.budget.hasUnknownUsage).toBe(false);

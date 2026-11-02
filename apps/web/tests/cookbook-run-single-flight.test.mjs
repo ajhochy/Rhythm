@@ -8,7 +8,7 @@ const liveCookbook = source.slice(source.indexOf('function LiveCookbookTool'), s
 
 async function loadRunOnce() {
   // Middleware mode with no HMR/websocket: nothing listens on a port.
-  const vite = await createServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' });
+  const vite = await createServer({ envFile: false, server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' });
   try {
     return (await vite.ssrLoadModule('/src/components/ToolWorkspace.tsx')).runOnce;
   } finally {

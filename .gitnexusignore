@@ -1,2 +1,7 @@
 apps/mobile/ios/Pods/
 apps/mobile/dist-e2e/
+**/.env
+**/.env.*
+**/node_modules/
+**/dist/
+apps/api_server/src/__tests__/helpers/human_approval_test_credentials.ts

@@ -1,5 +1,9 @@
 # Current plan — AI feature repairs and local qualification
 
+## Active continuation — 2026-11-02
+
+Follow [sandbox qualification plan](plans/2026-11-02-sandbox-qualification.md) and the exact external handoff. The operator's Rhythm remains in use: all packaged launches are blocked until fixture-only ports and machine-global coexistence protections are proven. Prior default-port window authorizations below do not apply to this continuation. Work stays local in the qualification checkout; no push, merge, install, or live service control.
+
 - [x] Preserve b7d5 failures, separate product defects from test-authoring errors, and repair reload observers without weakening behavior assertions.
 - [x] Independently confirm b7d5 router19, checked Hermes1, natural Once1, and focused reload10 as separate scopes.
 - [x] Reproduce MCP readiness and background model eligibility failures with deterministic contracts; implement narrow candidates.

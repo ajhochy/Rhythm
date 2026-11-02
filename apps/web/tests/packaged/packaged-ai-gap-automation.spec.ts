@@ -80,7 +80,7 @@ if (!manifestPath) {
     // handleCommandFrame reports dispatch failures only as {type:'error'} frames.
     const errorFrames: Array<{ id?: string; message?: string }> = [];
     const observeOutgoing = (socket: WebSocket) => {
-      if (socket.url() !== 'ws://127.0.0.1:4001/ws/agents') return;
+      if (socket.url() !== `${API.replace('http:', 'ws:')}/ws/agents`) return;
       socket.on('framesent', (event) => {
         const frame = parseOutgoingFrame(event.payload);
         if (frame?.type === 'session.command' || frame?.type === 'session.input') sentFrames.push(frame);

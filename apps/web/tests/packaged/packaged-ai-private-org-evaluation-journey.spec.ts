@@ -20,7 +20,7 @@ type Detail = { job: Job; candidates: Candidate[];
 type Proposal = { id: string; status: string; kind: string; targetRef: string; changeJson: string;
   preReviewEvaluation: { evaluationId: string; originalHash: string; finalCandidateHash: string; status: string } | null };
 type Settings = { tokenLimit: number; candidateCount: 2 | 3; lookbackDays: 7 | 14 };
-const journeyTokenLimit = 200_000;
+const journeyTokenLimit = 100_000;
 const requireApi = createRequire(new URL('../../../api_server/package.json', import.meta.url));
 type WritableDb = { prepare(sql: string): { run(...args: unknown[]): unknown; all(...args: unknown[]): Array<Record<string, unknown>> };
   transaction<T>(fn: () => T): () => T; close(): void };

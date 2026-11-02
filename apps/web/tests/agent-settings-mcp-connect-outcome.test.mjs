@@ -8,7 +8,7 @@ const runMcpAction = source.slice(source.indexOf('const runMcpAction'), source.i
 
 async function loadOutcome() {
   // Middleware mode with no HMR/websocket: nothing listens on a port.
-  const vite = await createServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' });
+  const vite = await createServer({ envFile: false, server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' });
   try {
     return (await vite.ssrLoadModule('/src/components/tools/AgentSettingsTool.tsx')).mcpConnectOutcome;
   } finally {

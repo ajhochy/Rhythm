@@ -6,6 +6,7 @@ import { snapshotQualificationHermesRuntime } from '../../apps/electron/src/qual
 import { resolveHermesBackendArtifact } from '../../apps/electron/src/hermes-backend-artifact.mjs';
 import { seedQualificationHermesHistory } from './qualification_hermes_history.mjs';
 import { profileKeyFor } from '../../apps/electron/src/colony-preferences.mjs';
+import { QUALIFICATION_SANDBOX_PORTS, qualificationRuntimePorts } from '../../apps/shared/qualification-runtime-ports.mjs';
 import { assertQualificationModelLoan, provisionQualificationModelLoan,
   provisionQualificationAnthropicModelLoan } from '../../apps/electron/src/qualification-model-loan.mjs';
 
@@ -30,6 +31,10 @@ export function readQualificationFixture(manifestPath, expectedRevision) {
     || m.publicUserSeed.googleSub !== `qualification-fixture:${m.ownerId}`
     || m.syntheticActor?.tokenPath !== join(m.fixtureRoot, 'actor-token'))
     throw new Error('Qualification fixture authority binding invalid');
+  const ports = qualificationRuntimePorts(m);
+  if (ports && m.relayLoopback !== undefined && (m.relayLoopback?.url !== `ws://127.0.0.1:${ports.relay}/relay/uplink`
+    || !/^[a-f0-9]{64}$/.test(m.relayLoopback?.bearer)))
+    throw new Error('Qualification relay must use the sandbox relay port and a private fixture bearer');
   owned(m.fixtureRoot, 0o700, true);
   const userDataPath = join(m.fixtureRoot, 'electron-user-data');
   owned(userDataPath, 0o700, true);
@@ -93,6 +98,9 @@ export function createQualificationFixture(sourceRevision, {
 } = {}) {
   if (!/^[a-f0-9]{40}$/.test(sourceRevision)) throw new Error('Exact source revision required');
   if (hermesRuntimeRoot && hermesBackendArtifactRoot) throw new Error('Select one Hermes backend source for qualification');
+  const relayPort = process.env.RHYTHM_QUALIFICATION_RELAY_LOOPBACK_PORT;
+  if (relayPort !== undefined && relayPort !== String(QUALIFICATION_SANDBOX_PORTS.relay))
+    throw new Error('Qualification relay must use the approved sandbox port');
   const fixtureRoot = mkdtempSync('/private/tmp/rhythm-ai-fixture-');
   const ownerId = randomUUID();
   const ownerUserId = 1;
@@ -133,6 +141,7 @@ export function createQualificationFixture(sourceRevision, {
     privateKeySha256: createHash('sha256').update(privateKey).digest('hex'),
     capabilitySha256: createHash('sha256').update(capability).digest('hex') };
   const manifest = { schemaVersion: 1, sourceRevision, fixtureRoot, dbPath: join(fixtureRoot, 'rhythm.db'), ownerId, ownerUserId,
+    sandboxPorts: { ...QUALIFICATION_SANDBOX_PORTS },
     tokenSha256: createHash('sha256').update(token).digest('hex'), profileSeedPath,
     publicUserSeed: { id: ownerUserId, name: `[smoke] ${ownerId}`, email: `${ownerId}@qualification.invalid`, googleSub: `qualification-fixture:${ownerId}`, timezone: 'UTC' },
     syntheticActor: { tokenPath, expiresAt: new Date(Date.now() + 23 * 3_600_000).toISOString(), approvalSigner },
@@ -140,9 +149,7 @@ export function createQualificationFixture(sourceRevision, {
       publicUserSeed: { id: ownerUserId + 1, name: `[smoke] ${secondOwnerId}`, email: `${secondOwnerId}@qualification.invalid`,
         googleSub: `qualification-fixture:${secondOwnerId}`, timezone: 'UTC' } } };
   // Test-only relay hop (packaged-w5-relay-uplink-hop.spec.ts): the app dials a loopback stub the spec starts on this port.
-  const relayPort = process.env.RHYTHM_QUALIFICATION_RELAY_LOOPBACK_PORT;
   if (relayPort !== undefined) {
-    if (!/^\d{4,5}$/.test(relayPort) || Number(relayPort) < 1024 || Number(relayPort) > 65535) throw new Error('Invalid RHYTHM_QUALIFICATION_RELAY_LOOPBACK_PORT');
     manifest.relayLoopback = { url: `ws://127.0.0.1:${relayPort}/relay/uplink`, bearer: randomBytes(32).toString('hex') };
   }
   if (hermesRuntimeRoot) {
@@ -160,7 +167,7 @@ export function createQualificationFixture(sourceRevision, {
   const manifestPath = join(fixtureRoot, 'manifest.json');
   const colonyRoot = join(fixtureRoot, 'electron-user-data', 'colony');
   const colonyProfiles = join(colonyRoot, 'profiles');
-  const colonyProfile = join(colonyProfiles, profileKeyFor('http://127.0.0.1:4001', String(ownerUserId)));
+  const colonyProfile = join(colonyProfiles, profileKeyFor(`http://127.0.0.1:${manifest.sandboxPorts.api}`, String(ownerUserId)));
   for (const directory of [colonyRoot, colonyProfiles, colonyProfile]) mkdirSync(directory, { mode: 0o700 });
   const colonySources = { rhythm: { enabled: true, paths: { database: manifest.dbPath } } };
   if (hermesRuntimeRoot || hermesBackendArtifactRoot) colonySources.hermes = { enabled: true, paths: { home: join(fixtureRoot, 'hermes-home') } };
