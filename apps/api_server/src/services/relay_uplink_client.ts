@@ -601,6 +601,16 @@ export class RelayUplinkClient {
   }
 
   private handleResync(socket: WebSocket, frame: CtrlResyncFrame): void {
+    const requestId = frame.requestId;
+    if (requestId !== undefined) {
+      // Reject malformed correlation before changing the cursor or superseding a drain.
+      if (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(requestId) ||
+          !Number.isSafeInteger(frame.sinceSeq) || frame.sinceSeq < 0) return;
+      // This fence follows any already-sent live rows and precedes this replay's reset.
+      if (!this.sendFrameOn(socket, {
+        ch: 'ctrl', t: 'resync-start', requestId, sinceSeq: frame.sinceSeq,
+      })) return;
+    }
     this.lastSentSeq = frame.sinceSeq;
     // resync-done follows every replayed row, including any live tail written meanwhile.
     this.drainOutbox(socket, () => {
@@ -608,6 +618,7 @@ export class RelayUplinkClient {
         ch: 'ctrl',
         t: 'resync-done',
         throughSeq: this.lastSentSeq,
+        ...(requestId === undefined ? {} : { requestId }),
       });
     });
   }

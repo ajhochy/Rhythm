@@ -2,6 +2,7 @@ import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, ran
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { provisionQualificationPluginDependencies } from './qualification_plugin_dependencies.mjs';
 import { snapshotQualificationHermesRuntime } from '../../apps/electron/src/qualification-hermes-runtime.mjs';
 import { resolveHermesBackendArtifact } from '../../apps/electron/src/hermes-backend-artifact.mjs';
 import { seedQualificationHermesHistory } from './qualification_hermes_history.mjs';
@@ -112,6 +113,8 @@ export function createQualificationFixture(sourceRevision, {
   mkdirSync(join(fixtureRoot, 'xdg-config', 'opencode'), { recursive: true, mode: 0o700 });
   writeFileSync(join(fixtureRoot, 'xdg-config', 'opencode', 'opencode.json'),
     JSON.stringify({ $schema: 'https://opencode.ai/config.json', disabled_providers: ['opencode'] }, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+  // A reviewed public package payload is optional; failure leaves this fresh fixture unpublished.
+  const pluginDependencies = provisionQualificationPluginDependencies(fixtureRoot);
   const tokenPath = join(fixtureRoot, 'actor-token');
   writeFileSync(tokenPath, token, { mode: 0o600, flag: 'wx' });
   // A second synthetic identity B, signed in only through the in-app account chooser (never at launch).
@@ -142,6 +145,7 @@ export function createQualificationFixture(sourceRevision, {
     capabilitySha256: createHash('sha256').update(capability).digest('hex') };
   const manifest = { schemaVersion: 1, sourceRevision, fixtureRoot, dbPath: join(fixtureRoot, 'rhythm.db'), ownerId, ownerUserId,
     sandboxPorts: { ...QUALIFICATION_SANDBOX_PORTS },
+    ...(pluginDependencies ? { pluginDependencies } : {}),
     tokenSha256: createHash('sha256').update(token).digest('hex'), profileSeedPath,
     publicUserSeed: { id: ownerUserId, name: `[smoke] ${ownerId}`, email: `${ownerId}@qualification.invalid`, googleSub: `qualification-fixture:${ownerId}`, timezone: 'UTC' },
     syntheticActor: { tokenPath, expiresAt: new Date(Date.now() + 23 * 3_600_000).toISOString(), approvalSigner },

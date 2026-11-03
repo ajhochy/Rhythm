@@ -1,5 +1,5 @@
 import { test as unverified, type Page, type Request } from '@playwright/test';
-import { test, expect, assertResponse, localRows, responseFor, type ObservedApi } from './feature-test';
+import { test, expect, assertResponse, expectOwnedApiErrorLine, localRows, responseFor, type ObservedApi } from './feature-test';
 import { aiSurfaces, openAiSurface } from './ai-surfaces';
 import { manifestPathOrNull, privateActor, sha256, shortNonce, withFixtureDb, type Profile } from './helpers/w2-schedules-fixture';
 
@@ -175,5 +175,131 @@ if (!manifestPathOrNull()) {
       }
     } catch (error) { errors.push(`profile: ${String(error)}`); }
     expect(errors, 'strict nonce-owned cleanup').toEqual([]);
+  }
+});
+
+
+const conflictTitle = '[AI GAP:self-improvement-proposals-promotion] O8: Revert after a later human prompt edit returns a visible conflict, leaves the exact human profile and projection unchanged, and never terminalizes the active proposal @tier:no-model';
+
+if (!manifestPathOrNull()) {
+  unverified(conflictTitle, () => { throw new Error('UNVERIFIED: explicit disposable synthetic actor manifest required'); });
+} else test(conflictTitle, async function runReviewRevertConflict({ page }) {
+  // Regression caught: a successful apply does not authorize undo to overwrite a later human edit.
+  // The original case above retains the independent successful-Revert control unchanged.
+  // As above, only the owned monitoring event is settled to active; no model or clock hook is used.
+  test.setTimeout(180_000);
+  const { manifest, api } = await privateActor();
+  const nonce = shortNonce();
+  const profileId = `smoke-revert-conflict-${nonce}`;
+  const label = `[smoke] revert conflict target ${nonce}`;
+  const original = `[smoke] ${nonce} original prompt.`;
+  const applied = `[smoke] ${nonce} approved prompt.`;
+  const human = `[smoke] ${nonce} later human prompt; Revert must not replace it.`;
+  const proposalId = `smoke-revert-conflict-proposal-${nonce}`;
+  const targetRef = `agent_config:${profileId}`;
+  const decisions: string[] = [];
+  const onRequest = (request: Request) => {
+    const match = new URL(request.url()).pathname.match(/^\/agent-org-proposals\/([^/]+)\/(approve|reject|revert|revise)$/);
+    if (request.method() === 'POST' && match) decisions.push(`${match[2]} ${match[1]}`);
+  };
+  let createdProfile = false;
+  let seeded = false;
+  page.on('request', onRequest);
+  try {
+    const created = await api.fetch('/agent-configs', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: profileId, label, icon: 'science', modelProvider: 'openai', modelId: 'gpt-6-luna',
+        systemPrompt: original, allowedMcpsJson: '{}', allowedSkillsJson: '[]', corePermissionsJson: '{"*":"deny"}',
+        allowedDelegatesJson: '[]', isAgent: true, isManager: false, enabled: true }) });
+    expect(created.status).toBe(201);
+    createdProfile = true;
+    await projectedPrompt(api, manifest.fixtureRoot, profileId, prompt => prompt.includes(original),
+      'the engine must project the original conflict-control profile');
+    const now = new Date().toISOString();
+    withFixtureDb(manifest, db => db.prepare(`INSERT INTO agent_org_proposals (id,kind,risk,status,title,rationale,signal_ref,target_ref,change_json,
+      provenance_json,dedup_key,owner_user_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(proposalId, 'refine-config', 'low',
+      'proposed', `[smoke] revert conflict ${nonce}`, `[smoke] ${nonce} replace the owned prompt`, null, targetRef,
+      JSON.stringify({ configPatch: { agentConfigId: profileId, field: 'system_prompt', value: applied } }), null,
+      `smoke-revert-conflict:${nonce}`, manifest.ownerUserId, now, now));
+    seeded = true;
+    await openAiSurface(page, aiSurfaces.find(item => item.slug === 'review')!);
+    await page.getByTestId(`proposal-${proposalId}`).click();
+    const approving = responseFor(page, 'POST', `/agent-org-proposals/${proposalId}/approve`);
+    await page.getByTestId(`proposal-approve-${proposalId}`).click();
+    await page.getByTestId('proposal-confirm').click();
+    await assertResponse(await approving, 'POST', `/agent-org-proposals/${proposalId}/approve`, 200);
+    expect(decisions).toEqual([`approve ${proposalId}`]);
+    const deployed = await api.json<Profile>(`/agent-configs/${profileId}`);
+    expect(deployed.systemPrompt).toBe(applied);
+    const appliedRows = localRows('SELECT status,decided_by_user_id,before_snapshot_json FROM agent_org_proposals WHERE id=?', proposalId);
+    expect(appliedRows).toHaveLength(1);
+    expect(appliedRows[0]).toMatchObject({ status: 'measuring', decided_by_user_id: manifest.ownerUserId });
+    expect(JSON.parse(String(appliedRows[0].before_snapshot_json))).toMatchObject({
+      agentConfigId: profileId, field: 'system_prompt', priorValue: original, expectedAppliedValue: applied });
+    await projectedPrompt(api, manifest.fixtureRoot, profileId, prompt => prompt.includes(applied) && !prompt.includes(original),
+      'the applied prompt must reach the real engine before the human edit');
+    withFixtureDb(manifest, db => db.transaction(() => {
+      if (db.prepare("UPDATE agent_org_post_apply_events SET guardrail_status='clear', revert_status='not_needed', updated_at=? WHERE proposal_id=? AND guardrail_status='monitoring'")
+        .run(new Date().toISOString(), proposalId).changes !== 1) throw new Error('owned post-apply monitoring event missing');
+      if (db.prepare("UPDATE agent_org_proposals SET status='active', revision=revision+1, updated_at=? WHERE id=? AND status='measuring' AND owner_user_id=?")
+        .run(new Date().toISOString(), proposalId, manifest.ownerUserId).changes !== 1) throw new Error('owned proposal was not measuring');
+    })());
+    const edited = await api.fetch(`/agent-configs/${profileId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ expectedRevision: deployed.revision, systemPrompt: human }) });
+    expect(edited.status).toBe(200);
+    const afterEdit = await api.json<Profile>(`/agent-configs/${profileId}`);
+    expect(afterEdit.systemPrompt).toBe(human);
+    expect(afterEdit.revision).toBeGreaterThan(deployed.revision);
+    const humanProjection = await projectedPrompt(api, manifest.fixtureRoot, profileId,
+      prompt => prompt.includes(human) && !prompt.includes(applied) && !prompt.includes(original),
+      'the ordinary human edit must reach the real engine before Revert');
+    const profileRows = localRows('SELECT * FROM agent_configs WHERE id=?', profileId);
+    const proposalRows = localRows('SELECT * FROM agent_org_proposals WHERE id=?', proposalId);
+    const eventRows = localRows('SELECT * FROM agent_org_post_apply_events WHERE proposal_id=? ORDER BY id', proposalId);
+    expect(profileRows).toHaveLength(1); expect(proposalRows).toHaveLength(1); expect(eventRows).toHaveLength(1);
+    await reloadToStatus(page, 'active', proposalId);
+    const refusal = `Proposal ${proposalId} no longer matches its exact post-apply scope; no changes were made and operator reconciliation is required`;
+    expectOwnedApiErrorLine(`[api_server] [ERROR] Handled CONFLICT POST /agent-org-proposals/${proposalId}/revert — ${refusal} { authUserId: ${manifest.ownerUserId} }`);
+    const reverting = responseFor(page, 'POST', `/agent-org-proposals/${proposalId}/revert`);
+    await page.getByTestId(`proposal-revert-${proposalId}`).click();
+    await page.getByTestId('proposal-revert-confirm').click();
+    const refused = await reverting;
+    await assertResponse(refused, 'POST', `/agent-org-proposals/${proposalId}/revert`, 409);
+    expect(await refused.json()).toEqual({ error: { code: 'CONFLICT', message: refusal } });
+    await expect(page.getByTestId('review-action-error')).toHaveText('Proposal cannot be changed in its current state');
+    expect(decisions).toEqual([`approve ${proposalId}`, `revert ${proposalId}`]);
+    expect(await api.json<Profile>(`/agent-configs/${profileId}`)).toEqual(afterEdit);
+    expect(localRows('SELECT * FROM agent_configs WHERE id=?', profileId)).toEqual(profileRows);
+    expect(localRows('SELECT * FROM agent_org_proposals WHERE id=?', proposalId)).toEqual(proposalRows);
+    expect(localRows('SELECT * FROM agent_org_post_apply_events WHERE proposal_id=? ORDER BY id', proposalId)).toEqual(eventRows);
+    expect(await projectedPrompt(api, manifest.fixtureRoot, profileId, prompt => prompt === humanProjection,
+      'the refused Revert must preserve the exact served human projection')).toBe(humanProjection);
+    await reloadToStatus(page, 'active', proposalId);
+    await expect(page.getByTestId(`proposal-revert-${proposalId}`)).toBeVisible();
+    expect(decisions, 'reload must not retry the refused undo').toEqual([`approve ${proposalId}`, `revert ${proposalId}`]);
+    expect(localRows('SELECT * FROM agent_configs WHERE id=?', profileId)).toEqual(profileRows);
+    expect(localRows('SELECT * FROM agent_org_proposals WHERE id=?', proposalId)).toEqual(proposalRows);
+  } finally {
+    page.off('request', onRequest);
+    const errors: string[] = [];
+    try {
+      if (seeded) withFixtureDb(manifest, db => db.transaction(() => {
+        const row = db.prepare('SELECT target_ref,owner_user_id FROM agent_org_proposals WHERE id=?').get(proposalId);
+        if (row && (row.target_ref !== targetRef || row.owner_user_id !== manifest.ownerUserId)) throw new Error('foreign conflict proposal');
+        for (const table of db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all()) {
+          const columns = db.prepare(`PRAGMA table_info("${String(table.name)}")`).all().map(column => column.name);
+          if (columns.includes('proposal_id')) db.prepare(`DELETE FROM "${String(table.name)}" WHERE proposal_id=?`).run(proposalId);
+        }
+        db.prepare('DELETE FROM agent_org_proposals WHERE id=? AND target_ref=?').run(proposalId, targetRef);
+      })());
+    } catch (error) { errors.push(`proposal: ${String(error)}`); }
+    try {
+      if (createdProfile) {
+        const current = await api.json<Profile>(`/agent-configs/${profileId}`);
+        if (current.label !== label) throw new Error('conflict target label changed');
+        const removed = await api.fetch(`/agent-configs/${profileId}`, { method: 'DELETE' });
+        if (removed.status !== 204) throw new Error(`profile delete returned ${removed.status}`);
+      }
+    } catch (error) { errors.push(`profile: ${String(error)}`); }
+    expect(errors, 'strict nonce-owned conflict cleanup').toEqual([]);
   }
 });

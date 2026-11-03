@@ -44,12 +44,23 @@ export interface CtrlResyncFrame {
   t: 'resync';
   /** Relay's last applied repl seq; 0 on a fresh relay. */
   sinceSeq: number;
+  /** Optional bounded correlation for an observer that must separate replay from live pushes. */
+  requestId?: string;
+}
+
+export interface CtrlResyncStartFrame {
+  ch: 'ctrl';
+  t: 'resync-start';
+  requestId: string;
+  sinceSeq: number;
 }
 
 export interface CtrlResyncDoneFrame {
   ch: 'ctrl';
   t: 'resync-done';
   throughSeq: number;
+  /** Echoed only when the request supplied a valid correlation ID. */
+  requestId?: string;
 }
 
 export interface CtrlAckFrame {
@@ -139,6 +150,7 @@ export type UplinkFrame =
   | CtrlHelloFrame
   | CtrlHealthFrame
   | CtrlResyncFrame
+  | CtrlResyncStartFrame
   | CtrlResyncDoneFrame
   | CtrlAckFrame
   | ReplRowFrame

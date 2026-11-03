@@ -86,13 +86,33 @@ export class RelayConnection {
     return { status: res.status, headers: res.headers, text, body: parsed };
   }
 
-  /** Ask for the outbox tail after `sinceSeq`; returns the replayed repl rows and resync-done's throughSeq. */
+  /** Observe one ordered replay without mixing in live rows already in flight before the request. */
   async resync(sinceSeq: number) {
+    const requestId = randomUUID();
     const from = this.frames.length;
-    this.send({ ch: 'ctrl', t: 'resync', sinceSeq });
-    const done = await this.waitFor<UplinkFrame & { throughSeq: number }>(frame => frame.ch === 'ctrl' && frame.t === 'resync-done', 60_000, 'resync-done', from);
+    this.send({ ch: 'ctrl', t: 'resync', sinceSeq, requestId });
+    const done = await this.waitFor<UplinkFrame & { throughSeq: number }>(
+      frame => frame.ch === 'ctrl' && frame.t === 'resync-done' && frame.requestId === requestId,
+      60_000, 'matching resync-done', from);
     const end = this.frames.indexOf(done);
-    const rows = this.frames.slice(from, end).filter(frame => frame.ch === 'repl' && frame.t === 'row') as Array<UplinkFrame & ReplRow>;
+    const starts = this.frames.slice(from, end).filter(frame =>
+      frame.ch === 'ctrl' && frame.t === 'resync-start' && frame.requestId === requestId);
+    if (starts.length !== 1 || starts[0].sinceSeq !== sinceSeq) {
+      throw new Error('Relay replay is missing its exact request start fence');
+    }
+    const replay = this.frames.slice(this.frames.indexOf(starts[0]) + 1, end);
+    if (replay.some(frame => frame.ch === 'ctrl' && (frame.t === 'resync-start' || frame.t === 'resync-done'))) {
+      throw new Error('Relay replay was interleaved with another resync');
+    }
+    const rows = replay.filter(frame => frame.ch === 'repl' && frame.t === 'row') as Array<UplinkFrame & ReplRow>;
+    let throughSeq = sinceSeq;
+    for (const row of rows) {
+      if (!Number.isSafeInteger(row.seq) || row.seq <= throughSeq) {
+        throw new Error('Relay replay rows are not strictly increasing');
+      }
+      throughSeq = row.seq;
+    }
+    if (done.throughSeq !== throughSeq) throw new Error('Relay replay completion cursor does not match its rows');
     return { rows, throughSeq: done.throughSeq };
   }
 }

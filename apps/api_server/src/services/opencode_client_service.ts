@@ -2047,8 +2047,10 @@ export class OpencodeClientService {
     if (!this.client || !this.isReady) return [...connected];
 
     try {
-      const raw = await this.client.config.providers();
-      for (const provider of raw.data?.providers ?? []) {
+      // Use the same bounded, generation-checked read as the catalog. Its
+      // fallback must not retry a stalled engine through an unbounded request.
+      const snapshot = await this.providerSnapshot();
+      for (const provider of snapshot.providers) {
         if (KEYLESS_PROVIDER_IDS.has(provider.id)) {
           connected.add(provider.id);
         }
