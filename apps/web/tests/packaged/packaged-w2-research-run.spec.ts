@@ -150,11 +150,11 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
   const nonce = randomUUID();
   const sourceUrl = `https://example.com/rhythm-smoke/${nonce}`;
   const name = `[smoke] w2 research ${nonce}`;
-  const question = `[smoke] ${nonce}: using only this fixture statement, what color is the smoke lantern? Fixture statement (source ${sourceUrl}, a never-fetched fixture: do not fetch or archive it, and register it only with capture_status "failed"): "The Rhythm smoke lantern for ${nonce} is teal."`;
+  const question = `[smoke] ${nonce}: using only this fixture statement, what color is the smoke lantern? Fixture statement (source ${sourceUrl}, a never-fetched fixture: do not fetch or archive it, and register it only with capture_status "failed"): "The Rhythm smoke lantern for ${nonce} is teal." Begin the final synthesis with the Markdown heading "## Smoke lantern finding".`;
   const goals = [
     'Do not browse, search, fetch, or open any URL, page, or file. The fixture statement in the question is the only evidence.',
     `Do not write vault or memory files. Call rhythm_complete_research_pass with artifacts [] and sources [{"url":"${sourceUrl}","canonical_url":"${sourceUrl}","capture_status":"failed","failure":{"code":"SMOKE_FIXTURE","message":"fixture source is not fetched"}}].`,
-    `Answer in at most three sentences and cite ${sourceUrl}.`,
+    `Answer in at most three sentences and cite ${sourceUrl}. Begin the final synthesis with the Markdown heading "## Smoke lantern finding".`,
   ];
   const owned: { projectId?: string; name: string; question: string; deadline: number } = { name, question, deadline };
   const api = await observedResearchApi(page, token);
@@ -325,6 +325,105 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
       .toContain(`] ${sourceUrl} (failed)`);
     expect(String(localRows("SELECT raw_text FROM agent_session_messages WHERE session_id=? AND role='input' ORDER BY id LIMIT 1", sessionId)[0]!.raw_text))
       .toContain(`CANONICAL SYNTHESIS:\n${synthesis.report}`);
+
+    // Regression caught: selected-section Ask must reuse the frozen discussion, and returning via
+    // its real anchor must scroll the already-open magazine, not leave the cached frame at the top.
+    // Only edit the draft: the discussion's initial turn above is the sole discussion model call.
+    await waitIdle(api, sessionId, deadline);
+    const { session: discussionSession } = await api.json<{ session: { ownerUserId: number; sdkSessionId: string; cwd: string } }>(`/agent-sessions/${sessionId}`);
+    expect(discussionSession.ownerUserId).toBe(manifest.ownerUserId);
+    const beforeMessageIds = (await engineMessages(discussionSession.sdkSessionId, discussionSession.cwd)).map(message => message.info.id).sort();
+    const beforeArtifact = await api.json<Artifact>(`/live-artifacts/${artifactId}`);
+    const originalViewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+    const selectedAskWrites: string[] = [];
+    const recordSelectedAskWrite = (request: Request) => {
+      const pathname = new URL(request.url()).pathname;
+      if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method()) && (
+        pathname === `/live-artifacts/${artifactId}` || pathname.startsWith(`/live-artifacts/${artifactId}/`)
+        || pathname === `/agent-sessions/${sessionId}` || pathname.startsWith(`/agent-sessions/${sessionId}/`)
+        || pathname === `/agent-research/projects/${project.id}` || pathname.startsWith(`/agent-research/projects/${project.id}/`)
+      )) selectedAskWrites.push(`${request.method()} ${pathname}`);
+    };
+    page.on('request', recordSelectedAskWrite);
+    try {
+      // Set only this owned page's starting viewport; derive the scroll-control height below.
+      await page.setViewportSize({ width: 1100, height: 720 });
+      const magazineRoute = `#/dashboard?artifactId=${artifactId}`;
+      await page.evaluate(hash => { window.location.hash = hash; }, magazineRoute);
+      await expect(page).toHaveURL(`rhythm://app/index.html${magazineRoute}`);
+      await expect(frame.locator('header.hero h1')).toHaveText(name);
+      const heading = frame.locator('article > h2[id]').filter({ hasText: /^Smoke lantern finding$/ });
+      await expect(heading, 'the real synthesis must supply the requested article heading').toHaveCount(1);
+      await heading.scrollIntoViewIfNeeded();
+      const selected = await heading.evaluate(element => {
+        const selection = window.getSelection();
+        if (!selection) throw new Error('The real magazine frame has no DOM Selection');
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        return { anchor: element.id, quote: String(selection).trim().slice(0, 1000) };
+      });
+      expect(selected.anchor).toMatch(/^[A-Za-z0-9_-]{1,120}$/);
+      expect(selected.quote).toBe('Smoke lantern finding');
+      const selectionActions = frame.getByRole('toolbar', { name: 'Selection actions', exact: true });
+      await expect(selectionActions).toBeVisible();
+      await selectionActions.getByRole('button', { name: 'Ask about this', exact: true }).click();
+      await expect(page).toHaveURL(`rhythm://app/index.html#/agents?sessionId=${sessionId}`);
+      const composer = page.getByTestId('composer-input');
+      const expectedAnchorRoute = `${magazineRoute}&anchor=${selected.anchor}`;
+      await expect(composer).toHaveValue(
+        `${selected.quote.split('\n').map(line => `> ${line}`).join('\n')}\n\nMagazine section: [#${selected.anchor}](${expectedAnchorRoute})\n\n`);
+      const anchorRoute = (await composer.inputValue()).match(/Magazine section: \[#[A-Za-z0-9_-]+\]\((#\/dashboard\?artifactId=[^\s)]+)\)/)?.[1];
+      expect(anchorRoute).toBe(expectedAnchorRoute);
+      await composer.fill(''); // never submit another turn
+
+      // Negative control on the actual cached document: remove the selection and put the target
+      // strictly below its viewport before following the draft's real link through the app router.
+      // No reload, injected heading, application-state mutation, or post-navigation test scroll.
+      await page.evaluate(hash => { window.location.hash = hash; }, magazineRoute);
+      await expect(page).toHaveURL(`rhythm://app/index.html${magazineRoute}`);
+      await expect(frame.locator('header.hero h1')).toHaveText(name);
+      const geometry = await heading.evaluate(element => {
+        const rect = element.getBoundingClientRect();
+        return { documentY: rect.top + scrollY, headingHeight: rect.height, frameHeight: innerHeight };
+      });
+      const targetFrameHeight = Math.floor(geometry.documentY / 2);
+      expect(targetFrameHeight, 'the real article must allow a below-fold control and a fully visible heading').toBeGreaterThan(geometry.headingHeight + 1);
+      const pageHeight = await page.evaluate(() => innerHeight);
+      await page.setViewportSize({ width: 1100, height: Math.min(pageHeight, Math.floor(pageHeight - geometry.frameHeight + targetFrameHeight)) });
+      await heading.evaluate(() => {
+        window.getSelection()?.removeAllRanges();
+        window.scrollTo(0, 0);
+      });
+      await expect.poll(() => heading.evaluate(element => {
+        const rect = element.getBoundingClientRect();
+        return innerHeight > 0 && scrollY === 0 && rect.top > innerHeight;
+      }), { message: 'anchor target must start outside the real magazine viewport' }).toBe(true);
+      await page.evaluate(hash => { window.location.hash = hash; }, `#/agents?sessionId=${sessionId}`);
+      await expect(page).toHaveURL(`rhythm://app/index.html#/agents?sessionId=${sessionId}`);
+      // The link is in an unsent draft; follow its captured href without paying to render a turn.
+      await page.evaluate(hash => { window.location.hash = hash; }, anchorRoute!);
+      await expect(page).toHaveURL(`rhythm://app/index.html${expectedAnchorRoute}`);
+      await expect.poll(() => heading.evaluate(element => {
+        const rect = element.getBoundingClientRect();
+        return scrollY > 1 && rect.top >= -1 && rect.bottom <= innerHeight;
+      }), { timeout: 30_000, message: 'returning through the anchor must move the cached magazine to the selected section' }).toBe(true);
+
+      const returnedArtifact = await api.json<Artifact>(`/live-artifacts/${artifactId}`);
+      expect(returnedArtifact.currentBundleRevision).toBe(beforeArtifact.currentBundleRevision);
+      expect(returnedArtifact.currentStateRevision).toBe(beforeArtifact.currentStateRevision);
+      expect(returnedArtifact.state).toEqual(beforeArtifact.state);
+      expect(returnedArtifact.state.discussionSessionId).toBe(sessionId);
+      expect(await api.json(`/agent-research/sessions/${sessionId}/magazine`)).toEqual({ projectId: project.id, runId, artifactId });
+      expect(localRows('SELECT project_run_id,owner_user_id,agent_session_id,context_snapshot_json FROM agent_research_qa_links WHERE project_id=?', project.id)).toEqual(links);
+      expect((await engineMessages(discussionSession.sdkSessionId, discussionSession.cwd)).map(message => message.info.id).sort()).toEqual(beforeMessageIds);
+      expect(selectedAskWrites, 'selected Ask and anchor focus must neither create another discussion/turn nor write artifact state').toEqual([]);
+    } finally {
+      page.off('request', recordSelectedAskWrite);
+      await page.setViewportSize(originalViewport);
+    }
   } finally {
     try { await cleanupResearch(page, api, manifest, owned); } finally { await obsidian.cleanup(); }
   }

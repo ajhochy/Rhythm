@@ -172,3 +172,90 @@ test('[AI GAP:DAYFLOW-01] explicit Open asks the OS to launch exactly the valida
     if (errors.length && failure === undefined) throw new AggregateError(errors, 'Dayflow explicit-launch cleanup failed');
   }
 });
+
+test('[AI GAP:DAYFLOW-01] status and Settings refuse a vanished fixture-owned installed Dayflow without bundled fallback, then recover when the same clone returns; no Open action is requested @tier:no-model', async ({ packaged }) => {
+  // Bug: main forgets the installed candidate after it vanishes and silently validates the bundled copy,
+  // or a fresh Settings mount still promises Ready after status has rejected the recorded installed path.
+  // This is status/disappearance coverage only; the separate positive Open case above remains unchanged.
+  test.setTimeout(420_000);
+  const fixture = companionFixture('Dayflow installed-candidate disappearance');
+  const { lstat } = await import('node:fs/promises');
+  const applications = path.join(fixture.fixtureRoot, 'home', 'Applications');
+  const installed = path.join(applications, 'Dayflow.app');
+  await assertAbsent(installed);
+  const bundled = path.join(packaged.appPath, 'Contents/Resources/dayflow-desktop/Dayflow.app');
+  if (!(await lstat(bundled)).isDirectory()) throw new Error('UNVERIFIED: the signed candidate has no real bundled Dayflow.app directory to clone');
+  const scratch = await mkdtemp(path.join(fixture.fixtureRoot, 'w6-dayflow-disappearance-'));
+  const scratchIdentity = await lstat(scratch);
+  const staged = path.join(scratch, 'Dayflow.app');
+  const vanished = path.join(scratch, 'vanished', 'Dayflow.app');
+  let createdApplications = false;
+  let planted = false;
+  let current: string | undefined;
+  let cloneIdentity: { dev: number; ino: number } | undefined;
+  let failure: unknown;
+  const assertOwnedClone = async (target: string) => {
+    expect([installed, staged, vanished], 'only this test\'s three clone locations are owned').toContain(target);
+    const info = await lstat(target);
+    expect(info.isDirectory() && !info.isSymbolicLink(), 'the owned clone must stay a real directory').toBe(true);
+    expect({ dev: info.dev, ino: info.ino }, 'never move or remove a replacement directory').toEqual(cloneIdentity);
+  };
+  expectOwnedEngineRestart(); // capture the planted path, then restore the original candidate selection
+  try {
+    await chmod(scratch, 0o700);
+    await mkdir(path.dirname(vanished), { mode: 0o700 });
+    const appDirectory = await lstat(applications).catch(error => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    });
+    if (appDirectory) expect(appDirectory.isDirectory() && !appDirectory.isSymbolicLink()).toBe(true);
+    else { await mkdir(applications, { mode: 0o700 }); createdApplications = true; }
+    execFileSync('/bin/cp', ['-Rpc', bundled, staged]);
+    current = staged;
+    const copied = await lstat(staged);
+    cloneIdentity = { dev: copied.dev, ino: copied.ino };
+    await assertOwnedClone(staged);
+    await assertAbsent(installed);
+    await rename(staged, installed);
+    current = installed;
+    planted = true;
+    const before = dayflowPids(); // observation only: never signal any discovered process
+    const page = await relaunch(packaged);
+
+    // The real validator must accept this exact installed clone before disappearance is meaningful.
+    expect(await page.evaluate(STATUS), 'untouched installed clone must validate in this signed candidate').toEqual(READY);
+    await expect(await settingsReadiness(page)).toHaveText('Native app ready');
+    await assertOwnedClone(installed);
+    await rename(installed, vanished);
+    current = vanished;
+    await assertAbsent(installed);
+    expect(await page.evaluate(STATUS), 'the recorded installed path is invalid; the valid bundle is not a fallback').toEqual(INVALID);
+    await expect(await settingsReadiness(page), 'a fresh Settings mount must expose the rejected installed path').toHaveText('Native app unavailable');
+
+    // Return the very same inode as a recovery control; no Open IPC, button click or PATH shim is used.
+    await assertOwnedClone(vanished);
+    await assertAbsent(installed);
+    await rename(vanished, installed);
+    current = installed;
+    expect(await page.evaluate(STATUS), 'restoring the unchanged clone must recover validation').toEqual(READY);
+    await expect(await settingsReadiness(page)).toHaveText('Native app ready');
+    expect(dayflowPids().filter(pid => !before.includes(pid)), 'no new Dayflow process was observed during status-only checks').toEqual([]);
+  } catch (error) {
+    failure = error;
+  } finally {
+    const errors: unknown[] = [];
+    const attempt = async (step: () => Promise<unknown>) => { try { await step(); } catch (error) { errors.push(error); } };
+    if (current) await attempt(async () => { await assertOwnedClone(current!); await rm(current!, { recursive: true }); });
+    // Preserve uncertain state on ownership failure; never delete an unproved replacement tree.
+    if (errors.length === 0) await attempt(async () => {
+      const info = await lstat(scratch);
+      expect(info.isDirectory() && !info.isSymbolicLink()).toBe(true);
+      expect({ dev: info.dev, ino: info.ino }).toEqual({ dev: scratchIdentity.dev, ino: scratchIdentity.ino });
+      await rm(scratch, { recursive: true });
+    });
+    if (createdApplications && errors.length === 0) await attempt(() => rmdir(applications));
+    if (planted && errors.length === 0) await attempt(() => relaunch(packaged));
+    if (errors.length) throw new AggregateError(failure === undefined ? errors : [failure, ...errors], 'Dayflow status-only clone cleanup failed');
+    if (failure !== undefined) throw failure;
+  }
+});

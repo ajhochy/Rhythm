@@ -1,9 +1,8 @@
 // Owned-only readers/writers of the Colony state through the actual pinned scene's preload (never the file).
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import type { Page } from '@playwright/test';
+import { PACKAGED_LOG_PATH } from '../packaged-app';
 
 export type ColonyState = Record<string, unknown> & {
   updatedAt: number; archived: string[]; viewedAt: Record<string, number>; projectOverrides: Record<string, string>;
@@ -68,5 +67,5 @@ export function appLogSince(offset: number) {
   return bytes.subarray(bytes.length < offset ? 0 : offset).toString('utf8');
 }
 
-export function appLogPath() { return path.join(tmpdir(), 'rhythm-packaged-smoke.log'); }
+export function appLogPath() { return PACKAGED_LOG_PATH; }
 export function appLogOffset() { return statSync(appLogPath()).size; }

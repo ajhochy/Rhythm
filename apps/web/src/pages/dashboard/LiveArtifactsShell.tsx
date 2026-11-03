@@ -638,9 +638,15 @@ function LiveArtifactsWorkspace({
     }
   }
 
-  async function openArtifact(id: string, title: string) {
+  async function openArtifact(id: string, title: string, refreshDocument = false) {
     setPickerOpen(false);
-    if (tabs.some((tab) => tab.id === id)) { selectTab(id); return; }
+    if (tabs.some((tab) => tab.id === id)) {
+      // A magazine document asks for research.focus only at startup. Reuse Reload's bounded
+      // remount for a section link, so an already-open document receives the new anchor too.
+      if (refreshDocument) { setSelected(id); await loadTab(id); }
+      else selectTab(id);
+      return;
+    }
     const nextTabs = [...tabs, { id, title, status: 'loading' as TabStatus, detail: null, html: null, frameUrl: null, errorMessage: null }];
     setTabs(nextTabs);
     setSelected(id);
@@ -650,7 +656,7 @@ function LiveArtifactsWorkspace({
 
   // #/dashboard?artifactId=<uuid>[&anchor=<section>] opens (or selects) that artifact's tab — the
   // target of the research page's Magazine button and of magazine section links in transcripts.
-  const [focusAnchors, setFocusAnchors] = useState<Record<string, string>>({});
+  const [focusAnchors, setFocusAnchors] = useState<Record<string, string | null>>({});
   const openArtifactRef = useRef(openArtifact);
   openArtifactRef.current = openArtifact;
   useEffect(() => {
@@ -662,8 +668,9 @@ function LiveArtifactsWorkspace({
       const id = params.get('artifactId');
       if (!id || !ARTIFACT_ID.test(id)) return;
       const anchor = params.get('anchor');
-      if (anchor && ANCHOR.test(anchor)) setFocusAnchors((current) => ({ ...current, [id]: anchor }));
-      void openArtifactRef.current(id, 'Research magazine');
+      const focusAnchor = anchor && ANCHOR.test(anchor) ? anchor : null;
+      setFocusAnchors((current) => ({ ...current, [id]: focusAnchor }));
+      void openArtifactRef.current(id, 'Research magazine', focusAnchor !== null);
     };
     openFromHash();
     window.addEventListener('hashchange', openFromHash);

@@ -7,8 +7,8 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { chmod, lstat, mkdtemp, readFile, readdir } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { PACKAGED_LOG_PATH } from './packaged-app';
 import { test, expect, expectedRevision, localRows, OwnedRecords, type Row } from './feature-test';
 import { ScriptedSessionTransport } from './helpers/session-transport-provider';
 import { engineMessages, requireDisposableFixture } from './helpers/w2-sessions-fixture';
@@ -155,7 +155,7 @@ test(title, async ({ page }, testInfo) => {
   }
 
   // Scanned after cleanup so delete paths are covered too. Findings name the file and the needle label, never the text.
-  const appLog = path.join(tmpdir(), 'rhythm-packaged-smoke.log');
+  const appLog = PACKAGED_LOG_PATH;
   const fixtureLogs = await logFiles(fixture.fixtureRoot);
   // Bug (harness): a scan that silently reads nothing proves nothing; the API log is written by every packaged launch.
   expect(fixtureLogs, 'the fixture API log must be among the scanned logs').toContain(path.join(fixture.fixtureRoot, 'logs', 'api_server.log'));

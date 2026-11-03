@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, lstat, mkdir, mkdtemp, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Page } from '@playwright/test';
-import { expect, OwnedRecords, test } from './feature-test';
-import { companionFixture, storeHashes } from './helpers/w2-companions-fixture';
+import { API, expect, expectOwnedEngineRestart, OwnedRecords, test, waitForApiEngineReadiness } from './feature-test';
+import { waitForSignedIn } from './packaged-app';
+import { assertAbsent, companionFixture, storeHashes } from './helpers/w2-companions-fixture';
+import { assertOwnedPath } from './helpers/w2-research-owned';
 import { addDayflowCards, fixtureDayflowJournal, removeDayflowCards } from './helpers/w3-companions-dayflow-transport';
 
 /** Pids of any running Dayflow.app main executable (the operator's own copy included, so only a NEW pid counts). */
@@ -21,26 +23,84 @@ async function openDayflowSettings(page: Page) {
   await expect(page.getByTestId('dayflow-native-settings')).toBeVisible({ timeout: 30_000 });
 }
 
-test('[AI GAP:DAYFLOW-01] a Dayflow artifact that fails validation is shown unavailable and Open never launches it @tier:no-model', async ({ page }) => {
+test('[AI GAP:DAYFLOW-01] a Dayflow artifact that fails validation is shown unavailable and Open never launches it @tier:no-model', async ({ packaged }) => {
   // Bug: an invalid (unsigned, unnotarized or altered) Dayflow bundle is still launched by Open, or the
   // settings row promises a ready app that the main-process validator rejected.
-  companionFixture('Dayflow invalid artifact');
-  const status = await page.evaluate(async () => (window as any).rhythmShell.dayflowDesktop.getDayflowDesktopStatus());
-  if (status?.status === 'ready') {
-    throw new Error('UNVERIFIED: this candidate\'s Dayflow artifact validated, so the invalid-artifact path cannot be observed without altering a signed bundle — requires a candidate whose bundled Dayflow fails codesign/spctl validation');
+  test.setTimeout(420_000);
+  const fixture = companionFixture('Dayflow invalid artifact');
+  const home = path.join(fixture.fixtureRoot, 'home');
+  const applications = path.join(home, 'Applications');
+  const installed = path.join(applications, 'Dayflow.app');
+  assertOwnedPath(home, fixture.fixtureRoot, 'directory');
+  await assertAbsent(installed);
+  const bundled = path.join(packaged.appPath, 'Contents/Resources/dayflow-desktop/Dayflow.app');
+  expect((await lstat(bundled)).isDirectory(), 'the signed candidate must supply the Dayflow clone').toBe(true);
+  const scratch = await mkdtemp(path.join(fixture.fixtureRoot, 'w2-dayflow-invalid-'));
+  const clone = path.join(scratch, 'Dayflow.app');
+  let createdApplications = false;
+  let planted = false;
+  let cloneIdentity: Awaited<ReturnType<typeof lstat>> | undefined;
+  const errors: unknown[] = [];
+  expectOwnedEngineRestart(); // discover the private installed candidate, then restore the original candidate set
+  try {
+    try { await mkdir(applications, { mode: 0o700 }); createdApplications = true; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    assertOwnedPath(applications, fixture.fixtureRoot, 'directory');
+    assertOwnedPath(scratch, fixture.fixtureRoot, 'directory');
+    // APFS clone preserves the reviewed artifact's bytes; only this private copy is ever altered.
+    execFileSync('/bin/cp', ['-Rpc', bundled, clone]);
+    assertOwnedPath(clone, scratch, 'directory');
+    cloneIdentity = await lstat(clone);
+    await assertAbsent(installed);
+    await rename(clone, installed);
+    planted = true;
+    const page = await packaged.restart();
+    await waitForSignedIn(page);
+    await waitForApiEngineReadiness(API, { timeoutMs: 150_000, requireBridge: true });
+    // Positive control: an environmental validation failure must not masquerade as this defect's refusal.
+    expect(await page.evaluate(async () => (window as any).rhythmShell.dayflowDesktop.getDayflowDesktopStatus()))
+      .toEqual({ status: 'ready', version: '2.6.0', build: '133', identifier: 'teleportlabs.com.Dayflow' });
+    const resource = path.join(installed, 'Contents/Resources/AnalyticsEventDictionary.md');
+    assertOwnedPath(resource, installed, 'file');
+    await appendFile(resource, '\n'); // one sealed resource changed: codesign must now reject the private clone
+
+    const status = await page.evaluate(async () => (window as any).rhythmShell.dayflowDesktop.getDayflowDesktopStatus());
+    expect(status, 'a rejected artifact must be reported as invalid, not missing or ready').toEqual({ status: 'unavailable', code: 'ARTIFACT_INVALID' });
+    const before = dayflowPids();
+    await openDayflowSettings(page);
+    const readiness = page.getByTestId('dayflow-native-readiness');
+    await expect(readiness).toHaveText('Native app unavailable', { timeout: 60_000 });
+    await page.getByTestId('dayflow-open-native').click();
+    await expect(page.getByTestId('dayflow-open-native')).toHaveText('Open Dayflow', { timeout: 60_000 });
+    await expect(readiness).toHaveText('Native app unavailable');
+    expect(await page.evaluate(async () => (window as any).rhythmShell.dayflowDesktop.openDayflowDesktop()), 'Open must revalidate and refuse the invalid artifact')
+      .toEqual({ status: 'unavailable', code: 'ARTIFACT_INVALID' });
+    await page.waitForTimeout(3_000);
+    expect(dayflowPids().filter(pid => !before.includes(pid)), 'Open must never launch a rejected Dayflow artifact').toEqual([]);
+  } catch (error) { errors.push(error); } finally {
+    try {
+      if (planted) {
+        assertOwnedPath(installed, fixture.fixtureRoot, 'directory');
+        const current = await lstat(installed);
+        expect([current.dev, current.ino], 'delete only the exact private clone this test installed')
+          .toEqual([cloneIdentity!.dev, cloneIdentity!.ino]);
+        await rm(installed, { recursive: true });
+      }
+      if (createdApplications) {
+        assertOwnedPath(applications, fixture.fixtureRoot, 'directory');
+        await rmdir(applications);
+      }
+      assertOwnedPath(scratch, fixture.fixtureRoot, 'directory');
+      await rm(scratch, { recursive: true });
+    } catch (error) { errors.push(error); }
+    // main records installed-candidate presence at launch; later cases must rediscover the normal bundle.
+    if (planted) try {
+      const page = await packaged.restart();
+      await waitForSignedIn(page);
+      await waitForApiEngineReadiness(API, { timeoutMs: 150_000, requireBridge: true });
+    } catch (error) { errors.push(error); }
   }
-  expect(status, 'a rejected artifact must be reported as invalid, not missing or ready').toEqual({ status: 'unavailable', code: 'ARTIFACT_INVALID' });
-  const before = dayflowPids();
-  await openDayflowSettings(page);
-  const readiness = page.getByTestId('dayflow-native-readiness');
-  await expect(readiness).toHaveText('Native app unavailable', { timeout: 60_000 });
-  await page.getByTestId('dayflow-open-native').click();
-  await expect(page.getByTestId('dayflow-open-native')).toHaveText('Open Dayflow', { timeout: 60_000 });
-  await expect(readiness).toHaveText('Native app unavailable');
-  expect(await page.evaluate(async () => (window as any).rhythmShell.dayflowDesktop.openDayflowDesktop()), 'Open must revalidate and refuse the invalid artifact')
-    .toEqual({ status: 'unavailable', code: 'ARTIFACT_INVALID' });
-  await page.waitForTimeout(3_000);
-  expect(dayflowPids().filter(pid => !before.includes(pid)), 'Open must never launch a rejected Dayflow artifact').toEqual([]);
+  if (errors.length) throw errors.length === 1 ? errors[0] : new AggregateError(errors, 'Dayflow invalid-artifact qualification failed');
 });
 
 const DATE = '2026-10-01';

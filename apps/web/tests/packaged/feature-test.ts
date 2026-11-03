@@ -1,11 +1,12 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, statSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync, statSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import type { Frame, Page, Request, Response } from '@playwright/test';
 import { test as packagedTest, expect, waitForSignedIn, API, ENGINE, PACKAGED_LOG_PATH } from './packaged-app';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
@@ -26,6 +27,9 @@ const colonyOwnershipDenials = new Set<string>();
 const ownedApiErrorLines = new Map<string, number>();
 let ownedEngineRestart = false;
 let hermesStartSupersededAtSignOut = false;
+type HermesAuditLog = { bytes: Buffer; dev: number; ino: number };
+type HermesSignOutSpan = { dev: number; ino: number; start: number; end: number; digest: string; block: Buffer };
+const hermesSignOutSpans: HermesSignOutSpan[] = [];
 // Electron's own log of a Hermes Desktop boot call cancelled because sign-out disposed its host mid-start.
 const HERMES_SIGN_OUT_SUPERSEDED = /^Error occurred in handler for 'hermes:(connection|api)': Error: Hermes backend start was superseded by a newer connection attempt\.$/;
 // Exactly what the API logs while an engine it owns restarts and its bridge reattaches.
@@ -432,6 +436,65 @@ export function expectHermesStartSupersededAtSignOut() {
   hermesStartSupersededAtSignOut = true;
 }
 
+/** Read one file descriptor so replacement cannot mix the identity and bytes of different logs. */
+function readHermesAuditLog(): HermesAuditLog {
+  const fd = openSync(PACKAGED_LOG_PATH, 'r');
+  try {
+    const before = fstatSync(fd);
+    const bytes = readFileSync(fd);
+    const after = fstatSync(fd);
+    const current = statSync(PACKAGED_LOG_PATH);
+    if (!before.isFile() || before.dev !== after.dev || before.ino !== after.ino || after.size < bytes.length
+      || current.dev !== after.dev || current.ino !== after.ino)
+      throw new Error('Hermes sign-out log identity changed during read');
+    return { bytes, dev: after.dev, ino: after.ino };
+  } finally { closeSync(fd); }
+}
+
+/** Seal only the intentional sign-out interval, after these exact old Pages close and before reconnect/sign-in. */
+export function beginHermesSignOutAudit(appPath: string, shell: Page, guests: readonly Page[]): () => void {
+  const captured = [...guests];
+  if (shell.isClosed() || captured.some(guest => guest.isClosed()))
+    throw new Error('Hermes sign-out requires the live old shell and captured guests');
+  const start = readHermesAuditLog();
+  const prefix = createHash('sha256').update(start.bytes).digest('hex');
+  let sealed = false;
+  return () => {
+    if (sealed || !shell.isClosed() || captured.some(guest => !guest.isClosed()))
+      throw new Error('Hermes sign-out requires confirmed old shell and Hermes guest closure');
+    const end = readHermesAuditLog();
+    if (start.dev !== end.dev || start.ino !== end.ino || end.bytes.length < start.bytes.length
+      || createHash('sha256').update(end.bytes.subarray(0, start.bytes.length)).digest('hex') !== prefix)
+      throw new Error('Hermes sign-out log identity or prefix changed');
+    sealed = true;
+    // With no captured guest there is no evidence that this error belongs to an old Hermes host.
+    if (!captured.length) return;
+    const host = pathToFileURL(path.join(appPath, 'Contents/Resources/hermes-desktop/electron/embedded-host.mjs')).href;
+    // Exact stack from pinned Hermes 2ad39a4cd. The identically worded connect2 throw is NOT a cancellation.
+    const block = Buffer.from(`Error occurred in handler for 'hermes:api': Error: Embedded Hermes host is disposed.\n`
+      + `    at prepareNativeOwnedAttempt (${host}:29145:11)\n`
+      + `    at Object.prepare (${host}:29651:27)\n`
+      + `    at ${host}:25637:86\n`);
+    hermesSignOutSpans.push({ dev: end.dev, ino: end.ino, start: start.bytes.length, end: end.bytes.length,
+      digest: createHash('sha256').update(end.bytes).digest('hex'), block });
+  };
+}
+
+function hermesSignOutErrorOffsets(log: HermesAuditLog): Set<number> {
+  const accepted = new Set<number>();
+  for (const span of hermesSignOutSpans) {
+    if (span.dev !== log.dev || span.ino !== log.ino || log.bytes.length < span.end
+      || createHash('sha256').update(log.bytes.subarray(0, span.end)).digest('hex') !== span.digest)
+      throw new Error('Hermes sign-out log identity or prefix changed after closure proof');
+    let at = log.bytes.indexOf(span.block, span.start);
+    while (at >= 0 && at + span.block.length <= span.end) {
+      if (at === 0 || log.bytes[at - 1] === 10) accepted.add(at);
+      at = log.bytes.indexOf(span.block, at + span.block.length);
+    }
+  }
+  return accepted;
+}
+
 /** Permit one exact handled-API error line a nonce-owned negative case deliberately triggers (consumed once). */
 export function expectOwnedApiErrorLine(line: string) {
   expect(line).toMatch(/^\[api_server\] \[ERROR\] Handled [A-Za-z_]+ (GET|POST|PATCH|PUT|DELETE) \/\S+ — [^{}]+ \{ authUserId: (\d+|null) \}$/);
@@ -488,16 +551,25 @@ export const test = packagedTest.extend<{ tasks: OwnedRecords; sessions: OwnedRe
     ownedApiErrorLines.clear();
     ownedEngineRestart = false;
     hermesStartSupersededAtSignOut = false;
+    hermesSignOutSpans.length = 0;
     try { await use(); } finally {
       // After packaged.restart() the test-scoped page is closed; unroute the live one.
       await packaged.page.unrouteAll({ behavior: 'wait' });
       // Private per-case evidence survives the next worker truncating the shared app log.
       // A relaunch truncates the log; then every line in it belongs to this test.
-      const bytes = readFileSync(log);
-      const fresh = bytes.subarray(bytes.length < offset ? 0 : offset).toString('utf8');
+      const capturedLog = readHermesAuditLog();
+      const bytes = capturedLog.bytes;
+      const freshStart = bytes.length < offset ? 0 : offset;
+      const fresh = bytes.subarray(freshStart).toString('utf8');
       await info.attach('runtime-output', { body: fresh, contentType: 'text/plain' });
       expect(packaged.pageErrors, 'uncaught renderer errors during this test').toEqual([]);
-      const unexpected = fresh.split('\n').filter(line => /\[ERROR\]|^Error occurred in handler for /.test(line)).filter(line => ![...deletedOwnSessions].some(id =>
+      const signOutErrors = hermesSignOutErrorOffsets(capturedLog);
+      let lineOffset = freshStart;
+      const unexpected = fresh.split('\n').filter(line => {
+        const at = lineOffset;
+        lineOffset += Buffer.byteLength(line, 'utf8') + 1;
+        return /\[ERROR\]|^Error occurred in handler for /.test(line) && !signOutErrors.has(at);
+      }).filter(line => ![...deletedOwnSessions].some(id =>
         line.includes(`Handled NOT_FOUND GET /agent-sessions/${id} — AgentSession not found`)
         || line.includes(`Handled NOT_FOUND GET /agent-sessions/${id}?transcriptLimit=50 — AgentSession not found`)
         || line.includes(`Handled NOT_FOUND GET /agent-sessions/${id}/pending-permissions — AgentSession not found`)

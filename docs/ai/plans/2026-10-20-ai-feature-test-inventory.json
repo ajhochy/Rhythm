@@ -342,7 +342,7 @@
         "apps/web/tests/contract/issue-1580-model-curation.spec.ts",
         "apps/web/tests/contract/issue-1580-provider-connect-card.test.mjs"
       ],
-      "coverage": "CONFIRMED SCOPED: API/fork synthetic first-boot gate and exact4fda native semantic case return live authorized configured GPT-6 rows before any profile PATCH or restart. Private normal-API opt-in exposes reviewed6Luna/6Sol/6.1Sol; actual main route serves6Sol and separate2b8 route served6Luna. This does not establish every provider entitlement or UI failure recovery.",
+      "coverage": "CONFIRMED SCOPED: API/fork synthetic first-boot gate and exact4fda native semantic case return live authorized configured GPT-6 rows before any profile PATCH or restart. Private normal-API opt-in exposes reviewed6Luna/6Sol/6.1Sol; actual main route serves6Sol and separate2b8 route served6Luna. This does not establish every provider entitlement or UI failure recovery. CURRENT d570442378 (2026-11-02 sandbox no-model): Selected catalog/profile UI checks passed; packaged-w2-providers-scripted.spec.ts:269 failed, so its failure/retry/hide/show flow gains no current credit. Real OAuth and account entitlement-to-execution remain unproved.",
       "gapReason": "The real API/fork cold-start catalog is covered, but it does not establish current packaged native UI refresh, GPT-6 authorization/entitlement, or actual model execution.",
       "requires": [
         "Packaged app and real API model catalog; provider auth optional for read-only catalog case."
@@ -393,7 +393,7 @@
         "apps/web/tests/agent-settings-accounts-playwright.config.ts",
         "apps/web/tests/packaged/packaged-model-router.spec.ts"
       ],
-      "coverage": "REDO: bridge/scoped browser coverage and router sampled account only; no complete packaged Accounts lifecycle.",
+      "coverage": "REDO: bridge/scoped browser coverage and router sampled account only; no complete packaged Accounts lifecycle. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w2-providers-accounts.spec.ts:44,178,249 passed synthetic CRUD/pins/sibling preservation, pending/forged/adopted reauthorization and per-account usage cache/unavailable controls. packaged-w2-providers-scripted.spec.ts:61 failed. No raw provider used_percent comparison, real OAuth, two-account bearer/failover or provider context proof.",
       "gapReason": "No packaged account CRUD, real usage panel and failover/pin matrix.",
       "requires": [
         "Authorized provider account(s), disposable profile and packaged API/engine."
@@ -437,7 +437,7 @@
         "apps/web/tests/agent-settings-accounts-playwright.config.ts",
         "apps/web/tests/ai-accounts-bridge.test.mjs"
       ],
-      "coverage": "ABSENT packaged real auth; existing tests are scoped/browser bridge.",
+      "coverage": "ABSENT packaged real auth; existing tests are scoped/browser bridge. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w2-providers-accounts.spec.ts:178 passed controlled pending/forged/adopted reauthorization. Controlled adopted credentials do not establish real authorization-code exchange.",
       "gapReason": "No packaged credential lifecycle run or sibling-state readback.",
       "requires": [
         "Explicitly authorized test credentials and disposable packaged user profile."
@@ -603,7 +603,7 @@
         "apps/web/tests/pages/agent-tools-list-inspector.spec.ts",
         "apps/web/tests/post-m1-phase-7-memory.redspec.ts"
       ],
-      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: 51 unique owned vault notes yielded 50+1 API/UI pages, selected last-page detail, normal delete, disappearance of deleted content after refresh, and exact vault/SQLite cleanup; existing kind/filter/reload checks also passed. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, no-model): packaged-ai-private-memory-metadata.spec.ts:14 matched Source and Created/Updated datetimes across API, SQLite, vault file and the selected Details inspector; packaged-ai-gap-memory.spec.ts:21 deleted an owned memory and reopened its bookmarked deep link to an empty inspector with no Source/Created/Updated or content; packaged-ai-catalogs.spec.ts:18 [brain] showed an unavailable backend and recovered on reload.",
+      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: 51 unique owned vault notes yielded 50+1 API/UI pages, selected last-page detail, normal delete, disappearance of deleted content after refresh, and exact vault/SQLite cleanup; existing kind/filter/reload checks also passed. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, no-model): packaged-ai-private-memory-metadata.spec.ts:14 matched Source and Created/Updated datetimes across API, SQLite, vault file and the selected Details inspector; packaged-ai-gap-memory.spec.ts:21 deleted an owned memory and reopened its bookmarked deep link to an empty inspector with no Source/Created/Updated or content; packaged-ai-catalogs.spec.ts:18 [brain] showed an unavailable backend and recovered on reload. CURRENT d570442378 (2026-11-02 sandbox no-model): Owned long/full-body/search/deep-link and source/date/paging cases passed. packaged-w2-memory-inspector.spec.ts:12 remains an explicit Linux boundary failure; macOS APFS is not Linux fallback proof.",
       "gapReason": "Packaged owned paging and deletion are proven; source/date mapping, other error edges, and real model-context injection remain separate.",
       "requires": [
         "Disposable owned memory fixture; verify exact owned cleanup."
@@ -761,7 +761,7 @@
         "apps/web/tests/tools.spec.ts",
         "apps/web/tests/agent-settings-accounts-playwright.config.ts"
       ],
-      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: rendered private MCP inspector advertised the actual bundled catalog, and the packaged stdio server returned 114 unique tools plus a successful ping. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun): no-model packaged-ai-mcp-stdio.spec.ts:40/:54 and packaged-ai-settings.spec.ts:8 passed for the inspector and bundled stdio list/ping; paid-model packaged-ai-private-mcp-profile-scope.spec.ts:90 (1/1) required one actual SDK mcp_dispatch execution per UI turn: inherited and selected profiles completed rhythm_list_tasks with the owned task, while selected-deny and None-explicit-empty returned the allowlist denial without leaking task data.",
+      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: rendered private MCP inspector advertised the actual bundled catalog, and the packaged stdio server returned 114 unique tools plus a successful ping. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun): no-model packaged-ai-mcp-stdio.spec.ts:40/:54 and packaged-ai-settings.spec.ts:8 passed for the inspector and bundled stdio list/ping; paid-model packaged-ai-private-mcp-profile-scope.spec.ts:90 (1/1) required one actual SDK mcp_dispatch execution per UI turn: inherited and selected profiles completed rhythm_list_tasks with the owned task, while selected-deny and None-explicit-empty returned the allowlist denial without leaking task data. CURRENT d570442378 (2026-11-02 sandbox no-model): Bundled stdio/inspector cases and packaged-w3-settings-mcp-credentials.spec.ts:120 passed controlled credentialed OAuth/DCR/PKCE add/connect/remove. The controlled OAuth server does not establish third-party account consent.",
       "gapReason": "Packaged inspector and bundled stdio catalog/ping passed; runtime invocation, scoping, and credentialed external servers still require separate proof.",
       "requires": [
         "Exact packaged build and safe bundled MCP launch; assert current list without exposing private server configuration."
@@ -922,7 +922,7 @@
         "apps/web/tests/issue-1566-usage-budget.spec.ts",
         "apps/web/tests/contract/issue-1566-usage-budget.test.mjs"
       ],
-      "coverage": "REDO: fixture-backed live-parity browser test exists; not packaged against the actual provider usage endpoint and real session context window.",
+      "coverage": "REDO: fixture-backed live-parity browser test exists; not packaged against the actual provider usage endpoint and real session context window. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w2-providers-accounts.spec.ts:249 passed per-account cache/unavailable usage controls; packaged-w2-providers-scripted.spec.ts:61 failed reasoning/priced-footer/context assertions. No real OpenRouter credit or raw provider usage semantics credit.",
       "gapReason": "No packaged actual-account provider budget/context gauge response and refresh assertion.",
       "requires": [
         "Packaged app plus read-only authenticated provider budget fetch; avoid mutating account defaults."
@@ -1014,7 +1014,7 @@
         "apps/web/tests/open-design-tools-playwright.config.ts",
         "apps/web/tests/open-design-tools-fixture.tsx"
       ],
-      "coverage": "REDO: source fixture tests only; does not launch actual OpenDesign service or packaged Rhythm host.",
+      "coverage": "REDO: source fixture tests only; does not launch actual OpenDesign service or packaged Rhythm host. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w3-companions-opendesign.spec.ts:15 passed unavailable/forged runtime identity attach refusal. Positive external attach remains unrun; packaged-ai-gap-tools.spec.ts:3 was skipped, not passed.",
       "gapReason": "No packaged/live OpenDesign MCP/workspace attach proof, service readiness check, or real interaction evidence.",
       "requires": [
         "Packaged Rhythm and actual OpenDesign host service with safe disposable workspace."
@@ -1086,7 +1086,7 @@
         "apps/web/tests/research-budget-finish.spec.ts",
         "apps/web/tests/post-m1-phase-7-research-gallery.redspec.ts"
       ],
-      "coverage": "REDO: budget-finish spec uses fixture API; no packaged real-model research project/run qualification.",
+      "coverage": "REDO: budget-finish spec uses fixture API; no packaged real-model research project/run qualification. CURRENT d570442378 (2026-11-02 sandbox no-model): Catalog/empty-inspector controls are narrower than model-stage execution. packaged-w5-research-budget.spec.ts:21 failed; no current controlled-budget recovery or distinct real per-stage model/token proof.",
       "gapReason": "No packaged end-to-end run verifies actual provider/model per stage, budget ledger and synthesis behavior.",
       "requires": [
         "Disposable research project with bounded authorized model budget and safe fixture sources."
@@ -1124,7 +1124,7 @@
         "apps/web/tests/research-magazine-artifact.spec.ts",
         "apps/web/tests/research-budget-finish.spec.ts"
       ],
-      "coverage": "REDO: mock-backed UI/API test exists; no packaged actual artifact publication from real research synthesis.",
+      "coverage": "REDO: mock-backed UI/API test exists; no packaged actual artifact publication from real research synthesis. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w3-quality-research-magazine.spec.ts:60,173 passed seeded version/diff/history/comment-guidance and forward-only cases; packaged-w5-research-html-export.spec.ts:18 passed exact script-free HTML export with export-time seeded duplicate collapse. Paid canonical discussion/selected-section Ask and native save remain unproved; subsequent repairs are unrun.",
       "gapReason": "No packaged live artifact write/read/version and exact discussion integration proof.",
       "requires": [
         "Disposable research project, artifact workspace and source fixture; exact artifact cleanup."
@@ -1359,7 +1359,7 @@
         "apps/electron/test/hermes-desktop-ownership-live.test.mjs",
         "apps/web/tests/packaged/packaged-app.ts"
       ],
-      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: actual pinned Hermes child opened saved history, retained an unsent draft through tab switches, and recovered its workspace after a notification overlay and hidden backend interval. Later private native Hermes probe saved an authorized key but the 13-model picker lacked Luna, so no chat was sent. Local Hermes source2ad39a4cdb repairs GPT-6 slug/label curation; immutable contract RED2/4 to GREEN42/42, sealed Desktop404-file/backend19387-file artifacts built and isolated bundled health/history returned200/200 with one row. Rhythm full signed app remains old5dff/235; updated source pin is not committed or natively confirmed.",
+      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: actual pinned Hermes child opened saved history, retained an unsent draft through tab switches, and recovered its workspace after a notification overlay and hidden backend interval. Later private native Hermes probe saved an authorized key but the 13-model picker lacked Luna, so no chat was sent. Local Hermes source2ad39a4cdb repairs GPT-6 slug/label curation; immutable contract RED2/4 to GREEN42/42, sealed Desktop404-file/backend19387-file artifacts built and isolated bundled health/history returned200/200 with one row. Rhythm full signed app remains old5dff/235; updated source pin is not committed or natively confirmed. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w2-companions-hermes.spec.ts:21,98,150 passed owned crash recovery/logout/drain and forged-update refusal with bundled fallback; private history/draft controls also passed. No current authenticated child chat, provider use or served-model proof.",
       "gapReason": "hermes-desktop-native.test.mjs is an env-gated real Electron/CDP Playwright test and observes the actual Hermes child. The general packaged Playwright helper does not yet encode this companion assertion. Native test requires parent-owned candidate PID/userData and RHYTHM_LIVE_E2E=1; results are not inferred from its presence.",
       "requires": [
         "real packaged Rhythm candidate",
@@ -1458,7 +1458,7 @@
         "apps/electron/test/hermes-desktop-ownership-live.test.mjs",
         "apps/api_server/src/services/hermes_notify_service.ts"
       ],
-      "coverage": "KEEP boundary/unit tests; ABSENT packaged user-visible approval journey",
+      "coverage": "KEEP boundary/unit tests; ABSENT packaged user-visible approval journey CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w4-companions-hermes.spec.ts:32 and packaged-w6-hermes-notify-api-unavailable.spec.ts:49 passed durable inbox scope/read/ACK and API-outage redelivery/reconnect. Rhythm-side decisions and transport ACKs do not establish child approval display/decision or host notification presentation.",
       "gapReason": "Unit and service checks do not show the actual embedded Hermes approval and notification outcome in packaged Rhythm.",
       "requires": [
         "actual packaged apps",
@@ -1508,7 +1508,7 @@
         "apps/electron/test/hermes-accounts-memory.test.mjs",
         "apps/electron/test/hermes-accounts-wiring-contract.test.mjs"
       ],
-      "coverage": "KEEP unit/security checks; ABSENT packaged consent/account-switch E2E Private Hermes normal UI saved an authorized OpenAI key, but no chat/provider turn occurred because Luna was absent from the picker; key persistence alone does not establish credential use or privacy. The local model-list fix is source/artifact evidence, not rebuilt Rhythm-native or provider proof.",
+      "coverage": "KEEP unit/security checks; ABSENT packaged consent/account-switch E2E Private Hermes normal UI saved an authorized OpenAI key, but no chat/provider turn occurred because Luna was absent from the picker; key persistence alone does not establish credential use or privacy. The local model-list fix is source/artifact evidence, not rebuilt Rhythm-native or provider proof. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w4-companions-hermes.spec.ts:213 and packaged-w4-identity-hermes.spec.ts:26 passed owner-only memory/reset custody and identity-switch disposal. packaged-w3-companions-hermes.spec.ts:157 failed; no fresh redaction-case, positive broker/consent or provider-use proof.",
       "gapReason": "Current security tests cover policy and bridge contracts but not packaged renderer-visible privacy transitions.",
       "requires": [
         "synthetic credential and owner",
@@ -1557,7 +1557,7 @@
         "apps/electron/test/hermes-desktop-manifest-signing.test.mjs",
         "apps/web/tests/pages/hermes.spec.ts"
       ],
-      "coverage": "KEEP synthetic/signature contract checks; ABSENT packaged UI install/update",
+      "coverage": "KEEP synthetic/signature contract checks; ABSENT packaged UI install/update CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w2-companions-hermes.spec.ts:150 and packaged-w4-companions-hermes.spec.ts:252 passed forged/unwritable update refusal with bundled fallback. Neither proves trusted signed update installation or native chooser edges.",
       "gapReason": "No current packaged Playwright assertion observes the real embedded update flow.",
       "requires": [
         "signed disposable fixture artifact",
@@ -1622,7 +1622,7 @@
         "apps/electron/test/colony-desktop-artifact.test.mjs",
         "apps/electron/test/colony-installed/run.mjs"
       ],
-      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: pinned Bot Crossing scene read real paged local inventory, retained one child across tab switches, and recovered populated rows after no-match search.",
+      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: pinned Bot Crossing scene read real paged local inventory, retained one child across tab switches, and recovered populated rows after no-match search. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w6-colony-corrupted-artifact.spec.ts:86 passed positive attach plus corrupted/incomplete/unsealed refusal, Retry/revalidation and asset custody; packaged-w2-companions-colony.spec.ts:295 passed inert-name/forged-message control. packaged-w4-companions-colony-frames.spec.ts:24,67 failed, so sibling/replacement scene-channel claims gain no current credit. Intel and notarized installed release remain unproved.",
       "gapReason": "Actual local packaged happy-path behavior is confirmed. Hostile-frame and corrupted-artifact packaged cases remain fixture-only; source/fixture checks are separate from the signed local candidate.",
       "requires": [
         "actual packaged Rhythm",
@@ -1633,7 +1633,7 @@
       "trackingStatus": "open; the quoted planning-status clause is stale relative to this mega tree, where implementation commits exist; release qualification remains separate",
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Corrupted colony-desktop artifact refused (pending fix: packaged-w6-colony-corrupted-artifact.spec.ts:71 failed at 120ff97d53); Intel boundary (not automatable here: needs Intel Mac hardware); installed/release boundary (not automatable here: needs an installed notarized release build)",
+      "remaining": "Intel boundary (not automatable here: needs Intel Mac hardware); installed/release boundary (not automatable here: needs an installed notarized release build)",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-companions.spec.ts"
       ],
@@ -1723,7 +1723,7 @@
         "apps/electron/test/colony-installed/verify.test.mjs",
         "apps/web/tests/pages/colony.spec.ts"
       ],
-      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: Bot Crossing host/scene paged inventory and retained child agreed under real native attachment. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, no-model): packaged-ai-colony-sources.spec.ts:120 enabled a disposable healthy Hermes state.db and a malformed Codex home; the list UI showed the honest \"Some sources could not be read: Codex\" alert while the healthy Hermes row stayed visible, inventory/warnings readback agreed, and SHA-256 of both stores and the workspace was unchanged.",
+      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: Bot Crossing host/scene paged inventory and retained child agreed under real native attachment. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, no-model): packaged-ai-colony-sources.spec.ts:120 enabled a disposable healthy Hermes state.db and a malformed Codex home; the list UI showed the honest \"Some sources could not be read: Codex\" alert while the healthy Hermes row stayed visible, inventory/warnings readback agreed, and SHA-256 of both stores and the workspace was unchanged. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w2-companions-colony.spec.ts:266 and packaged-w3-companions-colony.spec.ts:167 failed at missing named OpenCode/Claude warnings; schema-less and wrong-type clauses remain open. Narrow healthy/missing-store/non-SQLite Hermes/provenance/activity and untouched-store controls passed at w3:107,137; w2:140,227; packaged-w5-colony-activity.spec.ts:207.",
       "gapReason": "Existing UI tests synthesize the bridge/inventory; native tests use fixtures. No Playwright assertion proves packaged source discovery and read-only behavior together.",
       "requires": [
         "read-only sanitized harness fixture",
@@ -1798,7 +1798,7 @@
         "apps/electron/test/colony-actions-contract.test.mjs",
         "apps/electron/test/colony-protocol-parity.test.mjs"
       ],
-      "coverage": "KEEP action contracts; REDO actual owner/session visible result PARTIAL at d3041bd4a3 (evidence-d3041bd4a3-rerun, no-model): packaged-ai-colony-open.spec.ts:66 refused a missing rhythm: record without touching source bytes, opened the exact target (not the decoy) from the real Colony list into the selected Rhythm session with the composer enabled, denied the revoked document's later open, and kept the source store hashes unchanged.",
+      "coverage": "KEEP action contracts; REDO actual owner/session visible result PARTIAL at d3041bd4a3 (evidence-d3041bd4a3-rerun, no-model): packaged-ai-colony-open.spec.ts:66 refused a missing rhythm: record without touching source bytes, opened the exact target (not the decoy) from the real Colony list into the selected Rhythm session with the composer enabled, denied the revoked document's later open, and kept the source store hashes unchanged. CURRENT d570442378 (2026-11-02 sandbox no-model): Owned Rhythm/Hermes/OpenCode opening and invalid-ID/stale-parent controls passed, including packaged-w3-companions-colony.spec.ts:190. No Codex/Claude positive LaunchServices open or global-handler-unavailable proof.",
       "gapReason": "Only the current Rhythm owner-open is proven. Stale/ref-mismatch denial before route selection and Hermes/OpenCode owning-harness opens remain deliberate UNVERIFIED failures (packaged-ai-colony-open.spec.ts:137/:142/:147); Codex and Claude Code owner opens, owner-app-unavailable and wrong parent/child edges have no packaged assertion.",
       "requires": [
         "synthetic owned session receivers",
@@ -1968,7 +1968,7 @@
         "apps/electron/test/verify-packaged-dayflow.test.mjs",
         "apps/electron/test/native-dayflow-production-host.test.mjs"
       ],
-      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: the original signed Dayflow application artifact passed validator/readiness and the advertised native workspace actually attached.",
+      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: the original signed Dayflow application artifact passed validator/readiness and the advertised native workspace actually attached. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w5-dayflow-artifact.spec.ts:75 passed installed-candidate Ready plus bad-signature/bundle-ID/architecture refusals, no fallback and forged renderer input denial; original artifact readiness also passed. packaged-w2-companions-dayflow.spec.ts:24 was an explicit UNVERIFIED failure. packaged-w6-dayflow-open.spec.ts:61 failed before its later disappearance assertions. Positive external Open, disappearance and non-mac fallback remain unproved; later test repairs receive no credit.",
       "gapReason": "Readiness and native attach passed in the exact signed private candidate; platform fallback and permission/recording journeys are not covered.",
       "requires": [
         "disposable valid signed Dayflow fixture or test app",
@@ -2013,7 +2013,7 @@
         "apps/electron/test/native-dayflow-viewport-contract.test.mjs",
         "apps/electron/test/dayflow-host-hooks.test.mjs"
       ],
-      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: advertised Dayflow workspace attached as a real native companion, supplementing earlier signed C9 visual evidence.",
+      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: advertised Dayflow workspace attached as a real native companion, supplementing earlier signed C9 visual evidence. CURRENT d570442378 (2026-11-02 sandbox no-model): Basic attach, bounds/resize/minimize/fullscreen/restore, logout and scroll cases failed under the intentional sandbox actor native refusal. No loaded native-view proof in this window; earlier native evidence remains historical and unsupported-platform coverage stays open.",
       "gapReason": "Reproducible packaged native attachment now passed; short-viewport bounds and late resize/attach still require current-build evidence.",
       "requires": [
         "actual packaged Rhythm",
@@ -2066,7 +2066,7 @@
         "apps/api_server/src/__tests__/dayflow_coordinator_server_composition_contract.test.ts",
         "apps/api_server/src/__tests__/live_e2e_1213_scheduler_local_routing.test.ts"
       ],
-      "coverage": "KEEP API focused real SQLite/sandbox evidence; REDO page mock for packaged route only if UI acceptance required",
+      "coverage": "KEEP API focused real SQLite/sandbox evidence; REDO page mock for packaged route only if UI acceptance required CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w5-dayflow-import-refusals.spec.ts:81 and packaged-w2-companions-dayflow.spec.ts:71 passed manual preview/redaction/import; no mount read; consent/revocation/config/source-change holds; wrong-schema refusal; fresh-consent completion; duplicate skip; forgetting/disable; unchanged source bytes. packaged-w3-companions-dayflow-import.spec.ts:52 failed, so provider-input integration gains no current credit. Manual import after selecting Automatic is not automatic cadence with unbound/ambiguous histories.",
       "gapReason": "UI test runs E40 harness with fake bridge. API has real synthetic SQLite and env-gated live tests; Dayflow scheduled qualification has recorded partial/held paths and must not be represented as all green.",
       "requires": [
         "operator-sanitized read-only Dayflow fixture",
@@ -2077,7 +2077,7 @@
       "trackingStatus": "No issue number assigned in this ledger; #1605 tracks native viewport only and remains open.",
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "no source access on mount (pending fix: packaged-w5-dayflow-import-refusals.spec.ts:81 failed at 120ff97d53); import held without consent, after a revoke, and when the consent is stale (pending fix: packaged-w5-dayflow-import-refusals.spec.ts:81 failed at 120ff97d53); import held after the journal changed since preview (pending fix: packaged-w5-dayflow-import-refusals.spec.ts:81 failed at 120ff97d53); wrong-schema SQLite journal refused (pending fix: packaged-w5-dayflow-import-refusals.spec.ts:81 failed at 120ff97d53); duplicate import skipped (pending fix: packaged-w5-dayflow-import-refusals.spec.ts:81 failed at 120ff97d53); scheduled/automatic import with an unbound chat or ambiguous history completes or holds visibly (no test yet)",
+      "remaining": "scheduled/automatic import with an unbound chat or ambiguous history completes or holds visibly (no test yet)",
       "newTests": [],
       "priority": "P1",
       "backendProofRequired": "Actual signed artifact/native module and viewport receipts; selected-source import agrees with owned API context and consent, without extra recording authority. No source access on mount; dated preview; only selected records commit after consent; stale/revoked/mismatched authority holds safely."
@@ -2212,7 +2212,7 @@
         "apps/api_server/src/__tests__/coordinator_workflow_runs_live.test.ts",
         "apps/web/tests/electron/issue-1579-notifications.spec.ts"
       ],
-      "coverage": "ABSENT for current packaged Coordinator behavior; REDO for generic notifications. Notification test is source-string assertion; issue-1579/native notification specs use a renderer bridge harness, not OS notification delivery. Oct. 12 run record says web bell/Stop was live in sandbox but macOS banner was not exercised.",
+      "coverage": "ABSENT for current packaged Coordinator behavior; REDO for generic notifications. Notification test is source-string assertion; issue-1579/native notification specs use a renderer bridge harness, not OS notification delivery. Oct. 12 run record says web bell/Stop was live in sandbox but macOS banner was not exercised. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w4-sessions-run-notices.spec.ts:211 passed terminal Stop preservation and :144 passed malformed/hostile/replayed publication control. packaged-w2-questions-coordinator.spec.ts:182 and notices:37,280 failed needs-you/waiting/restart cases. Neither failed behavior nor actual OS banner is newly proven.",
       "gapReason": "Packaged run cases explicitly UNVERIFIED; no disposable pending-run fixture or owned runtime-restart harness. Existing native notification browser tests cannot prove an Electron/macOS banner was raised or clicked.",
       "requires": [
         "disposable Coordinator run fixture",
@@ -2482,7 +2482,7 @@
         "apps/api_server/src/__tests__/issue_739_scheduler_agent_runner.test.ts",
         "apps/api_server/src/__tests__/agent_schedules_trigger_now_contract.test.ts"
       ],
-      "coverage": "CONFIRMED SCOPED: exact194 create/edit/reload preserves disabled state and owner with zero runs; exact4fda separately confirms UI Cancel makeszeroDELETE and retains the nonce schedule, Confirm returns authorized204 and removes UI/API/SQLite state afterreload, zero runhistory. API storage/owner contracts and real API/fork owner gate are separate passing receipts. No actual schedule is executed. Current signed 5dff native 60-case selection passed the private timing spec: it created future Once, Daily, Weekly, Monthly, and Cron schedules, verified owner and API/SQLite fields, reloaded all five, and edited/read back Once and Daily. Enabled blank Once produced no POST; disabled blank Once remained saveable; inspector Enable on the blank row sent no PATCH. All owned rows remained disabled with zero run-history/session roots, and exact cleanup passed. Exact signed5dff natural Once private Recon passed1/1: due04:36:00Z, started00.475, completed02.304 as completed_no_op; linked real Luna SDK answer19, zero tools, matching UI run/root; disabled twin inert; exact cleanup and app hash/CDHash equality. Two checked attempts failed before schedule/model work from test-only error handling and old-document response capture. The new-document-bound signed5dff checked case then passed1/1: one natural completed_no_op run, linked Luna SDK/local/UI answer19, zero tools/manual triggers, disabled twin zero runs/roots, exact cleanup and unchanged signed bundle hashes. Signed5dff completed-Once warning Recon passed1/1, then strengthened checked native contract failed1/1 only because the consumed successful Once still displayed the invalid-timing warning; actual natural run/SDK/UI, disabled twin, cleanup and signed hashes remained correct. Narrow UI candidate helper6/6, rendered8/8 and TS pass; rebuilt native GREEN pending.",
+      "coverage": "CONFIRMED SCOPED: exact194 create/edit/reload preserves disabled state and owner with zero runs; exact4fda separately confirms UI Cancel makeszeroDELETE and retains the nonce schedule, Confirm returns authorized204 and removes UI/API/SQLite state afterreload, zero runhistory. API storage/owner contracts and real API/fork owner gate are separate passing receipts. No actual schedule is executed. Current signed 5dff native 60-case selection passed the private timing spec: it created future Once, Daily, Weekly, Monthly, and Cron schedules, verified owner and API/SQLite fields, reloaded all five, and edited/read back Once and Daily. Enabled blank Once produced no POST; disabled blank Once remained saveable; inspector Enable on the blank row sent no PATCH. All owned rows remained disabled with zero run-history/session roots, and exact cleanup passed. Exact signed5dff natural Once private Recon passed1/1: due04:36:00Z, started00.475, completed02.304 as completed_no_op; linked real Luna SDK answer19, zero tools, matching UI run/root; disabled twin inert; exact cleanup and app hash/CDHash equality. Two checked attempts failed before schedule/model work from test-only error handling and old-document response capture. The new-document-bound signed5dff checked case then passed1/1: one natural completed_no_op run, linked Luna SDK/local/UI answer19, zero tools/manual triggers, disabled twin zero runs/roots, exact cleanup and unchanged signed bundle hashes. Signed5dff completed-Once warning Recon passed1/1, then strengthened checked native contract failed1/1 only because the consumed successful Once still displayed the invalid-timing warning; actual natural run/SDK/UI, disabled twin, cleanup and signed hashes remained correct. Narrow UI candidate helper6/6, rendered8/8 and TS pass; rebuilt native GREEN pending. CURRENT d570442378 (2026-11-02 sandbox no-model): Inert CRUD/timing/delete and packaged-w2-schedules-restart.spec.ts:14 interrupted queued/running recovery passed. packaged-w3-sessions-schedule-recurrence.spec.ts:33 and packaged-w5-schedules-once-repair.spec.ts:13 failed. No fresh successful natural recurrence/Once repair, actual sleep/wake or hosted quarantine proof.",
       "gapReason": "Create/edit and disabled-state persistence plus one natural Once scheduler-to-agent result are checked in the signed packaged UI with owner/API/SQLite/SDK readback. Manual trigger and recurrence/recovery remain separate execution claims.",
       "requires": [
         "disposable scheduled task and profile",
@@ -2538,7 +2538,7 @@
         "apps/web/tests/pages/agent-tools-list-inspector.spec.ts:60-72",
         "apps/api_server/src/__tests__/agent_schedules_delegation_guard.test.ts"
       ],
-      "coverage": "KEEP for form preservation only; fixture-only mocked endpoints. REDO/ABSENT for real webhook-triggered AI handoff. Closed issue #1491 described queued webhook with no configured target or payload conveyed; the editor spec does not validate that execution path.",
+      "coverage": "KEEP for form preservation only; fixture-only mocked endpoints. REDO/ABSENT for real webhook-triggered AI handoff. Closed issue #1491 described queued webhook with no configured target or payload conveyed; the editor spec does not validate that execution path. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w3-quality-automation-rules.spec.ts:28 passed auto_schedule action/CRUD and packaged-w2-automation-webhook.spec.ts:16 passed signed delivery queue/dedupe/refusal. Queued target/payload is not agent dispatch; the Electron consumer remains absent.",
       "gapReason": "Rule CRUD and actual event receipt/agent dispatch are different claims; UI spec stubs all backend requests.",
       "requires": [
         "HMAC-signed disposable webhook",
@@ -2625,7 +2625,7 @@
         "apps/web/tests/research-magazine-artifact.spec.ts",
         "apps/web/tests/pages/dashboard.spec.ts"
       ],
-      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: an owned Research project was created through the UI, showed a truthful empty inspector and zero runs, archived with API/SQLite owner readback, and recovered from one catalog 503.",
+      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: an owned Research project was created through the UI, showed a truthful empty inspector and zero runs, archived with API/SQLite owner readback, and recovered from one catalog 503. CURRENT d570442378 (2026-11-02 sandbox no-model): Catalog/empty-inspector controls remain narrower than a real research run. packaged-w5-research-budget.spec.ts:21 failed. No paid canonical-run discussion/context or exact selected-section Ask evidence from this no-model window.",
       "gapReason": "Owned empty-project CRUD/archive and catalog recovery passed; actual research output to durable artifact and discussion remains unproven.",
       "requires": [
         "disposable research project",
@@ -2678,7 +2678,7 @@
         "apps/api_server/src/__tests__/issue_1387_relay_prompt_convergence_live.test.ts",
         "apps/mobile/tests/e2e/flows.spec.mjs (if present in app/mobile; not Playwright web)"
       ],
-      "coverage": "REDO for real phone/relay behavior. remote-sessions-gateway.spec uses fakeBridge and does not connect to relay. Post-M1 mobile continuity spec stubs API and browser bridge. Sept. 19 connected-phone run is prior physical-device proof, predates this month's changes and does not validate them. No apps/web packaged Playwright can establish physical iOS behavior.",
+      "coverage": "REDO for real phone/relay behavior. remote-sessions-gateway.spec uses fakeBridge and does not connect to relay. Post-M1 mobile continuity spec stubs API and browser bridge. Sept. 19 connected-phone run is prior physical-device proof, predates this month's changes and does not validate them. No apps/web packaged Playwright can establish physical iOS behavior. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w3-relay-gateway.spec.ts:189 failed dropped-link prompt/attachment; packaged-w5-relay-uplink-hop.spec.ts:28 failed explicitly for missing relayLoopback. No current hop/outbox/ACK/resync proof; physical/mobile/web rendering, microphone permissions, hosted relay, oversized attachment and owned restart remain distinct.",
       "gapReason": "Mobile UI/device, remote desktop custody and web remote-session gateway are distinct runtime surfaces; browser fake bridge cannot establish relay delivery, accepted send durability or physical notification behavior.",
       "requires": [
         "current mobile build on device/simulator",
@@ -2725,7 +2725,7 @@
         "apps/api_server/src/__tests__/mobile_canonical_notification.test.ts",
         "apps/api_server/src/__tests__/hermes_coordinator_notify_live.test.ts"
       ],
-      "coverage": "REDO for end-to-end native notification claim. Web source-string test checks implementation text; browser tests exercise synthetic bridge events. They cannot prove OS notification was shown/clicked or that mobile push reaches a device. API/event tests are not renderer/native proof.",
+      "coverage": "REDO for end-to-end native notification claim. Web source-string test checks implementation text; browser tests exercise synthetic bridge events. They cannot prove OS notification was shown/clicked or that mobile push reaches a device. API/event tests are not renderer/native proof. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w4-sessions-run-notices.spec.ts:144 passed malformed/hostile/replayed publication and :211 terminal Stop; waiting native asks/restart cases :37,280 failed. A native request is not a displayed/clicked OS banner or APNs receipt.",
       "gapReason": "No repeatable current packaged app + OS-level notification test; Oct. 12 run explicitly states native macOS banner was not exercised.",
       "requires": [
         "packaged Electron app",
@@ -2814,7 +2814,7 @@
         "apps/web/tests/issue-1374-remote-attach.spec.ts",
         "apps/web/tests/gateway/live.spec.ts"
       ],
-      "coverage": "REDO for actual remote custody/relay. Gateway spec's fakeBridge returns static data and no-op subscription; contract tests verify mapping only. API live relay tests are separate and not packaged browser proof.",
+      "coverage": "REDO for actual remote custody/relay. Gateway spec's fakeBridge returns static data and no-op subscription; contract tests verify mapping only. API live relay tests are separate and not packaged browser proof. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w3-relay-gateway.spec.ts:48 and packaged-w6-relay-grants.spec.ts:23 passed direct device pairing/access/revocation and verifier/grant rotation. Gateway:189 and packaged-w5-relay-stream-reconnect.spec.ts:56 failed; packaged-w7-relay-grant-hop.spec.ts:33 failed explicitly for missing relayLoopback. Direct gateway controls are not relay-hop, hosted auth, encrypted custody or second-Mac proof.",
       "gapReason": "Current test does not exercise encrypted grants, device pairing/revocation, SSE bridge or actual remote host.",
       "requires": [
         "two disposable desktop identities",
@@ -3010,7 +3010,7 @@
         "apps/web/tests/e1-approval-queue-live.spec.ts",
         "apps/web/tests/electron/issue-1579-notifications.spec.ts"
       ],
-      "coverage": "KEEP for exact signed private build 28bcc2aa44 inert approval evidence: native Reject and controlled stale Approve denial retained correct pending/history state; signed snapshot/refresh also passed.",
+      "coverage": "KEEP for exact signed private build 28bcc2aa44 inert approval evidence: native Reject and controlled stale Approve denial retained correct pending/history state; signed snapshot/refresh also passed. CURRENT d570442378 (2026-11-02 sandbox no-model): Private Reject/stale-card refusal cases passed; packaged-w2-questions-permissions.spec.ts:15 failed actual engine question/permission reply/reconnect. No current full interaction/reconnect or OS Notification Center proof.",
       "gapReason": "Inert owned approval cards do not prove real engine-generated question/permission, reconnect, real side-effect prevention, elapsed one-hour TTL, or native OS banner presentation.",
       "requires": [
         "nonce-owned real session and engine question/permission",
@@ -3097,7 +3097,7 @@
         "apps/web/tests/pages/agent-tools-list-inspector.spec.ts",
         "apps/web/tests/packaged/packaged-ai-recon.spec.ts:4 (does not observe these surfaces)"
       ],
-      "coverage": "KEEP for gateway request construction and state normalization only; fixture/bridge tests do not prove production proposal ownership, actual deployed status, or downstream promotion result. No packaged user-flow qualification found.",
+      "coverage": "KEEP for gateway request construction and state normalization only; fixture/bridge tests do not prove production proposal ownership, actual deployed status, or downstream promotion result. No packaged user-flow qualification found. CURRENT d570442378 (2026-11-02 sandbox no-model): Five no-model cases passed: packaged-ai-private-org-evaluation.spec.ts:11 settings persistence/honest empty activity; packaged-w3-quality-review-revert.spec.ts O3 apply-once/O8 exact revert/reload recovery; packaged-w5-review-evaluated-proofs.spec.ts:22 seeded O2/malformed refusal/deterministic O6; packaged-w5-review-measurement.spec.ts:67 O5 sweep/guardrails; packaged-w5-review-skill-stale.spec.ts:15 O7 stale-edit refusal. No paid journey/revision/measurement, eight private-engine cases, new refine-skill pair or actual-owner snapshot ran at this revision. Seeded proofs do not establish generated diagnosis; reload recovery is not O9 self-approval authority. Product default tokenLimit 1500000 is not spending authorization; qualification cap remains 100000.",
       "gapReason": "Current test calls the gateway with mocked fetch and static state; product controls can look correct while remote/local state is rejected or deployment remains pending.",
       "requires": [
         "disposable owner proposal and live local/cloud boundaries",
@@ -3110,7 +3110,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "O1 real reviewer scan, whose only test packaged-ai-private-org-evaluation-journey.spec.ts:36 (paid) was not run at 120ff97d53 (no test yet); O9 reviewer self-approval refusal (no test yet)",
+      "remaining": "O1 real Reviewer scan and positive improvement: paid synthetic journey packaged-ai-private-org-evaluation-journey.spec.ts:30 and actual-owner snapshot are unrun at d570442378; exact scan cardinality, already-fixed/injection controls, signed reads of both source sessions, unrelated-target immutability and canonical ownerless-seed execution remain unproved. O9 reviewer self-approval authority/refusal remains a user policy decision with no behavioral proof; reload recovery does not decide it. O10 new-skill/executable-test generation is outside implemented Org Reviewer scope.",
       "newTests": [],
       "priority": "P0",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Review decisions map to exact selected proposal/run; write/enable mutation requires explicit confirmation; malformed or unsupported verdicts fail closed; deployment status is visible and not inferred from accepted request."
@@ -3193,7 +3193,7 @@
         "apps/web/tests/contract/issue-1562.spec.ts",
         "apps/web/tests/packaged/packaged-model-router.spec.ts"
       ],
-      "coverage": "KEEP source tests plus new real packaged read-only checks; remaining mutation/execution boundaries stay explicit.",
+      "coverage": "KEEP source tests plus new real packaged read-only checks; remaining mutation/execution boundaries stay explicit. CURRENT d570442378 (2026-11-02 sandbox no-model): Selected catalog/profile checks passed, but packaged-w2-providers-scripted.spec.ts:269 failure/retry/hide/show failed and the owned-engine stop/restart Settings case also failed. No current full runtime recovery, real OAuth or differing-account entitlement-to-execution proof.",
       "gapReason": "Settings correctness crosses renderer, credential bridge/native lifecycle, API catalog and engine picker; fixture browser results don't prove installed provider auth or real engine model availability.",
       "requires": [
         "synthetic provider account fixtures with no secrets",
@@ -3242,7 +3242,7 @@
         "apps/web/tests/coordinator-conversations.test.mjs",
         "apps/web/tests/packaged/packaged-ai-recon.spec.ts:4 (does not observe memory)"
       ],
-      "coverage": "REDO for actual prompt inclusion/consent. Web memory row specs and post-M1 redspec use controlled local harnesses; API tests cover owner/service contracts. No packaged real-engine assertion found that inspected requested prompt outcome changes with injected memory and is absent after revocation.",
+      "coverage": "REDO for actual prompt inclusion/consent. Web memory row specs and post-M1 redspec use controlled local harnesses; API tests cover owner/service contracts. No packaged real-engine assertion found that inspected requested prompt outcome changes with injected memory and is absent after revocation. CURRENT d570442378 (2026-11-02 sandbox no-model): No fresh positive native grant/revoke-next-turn assertion is supplied. Retrieval/UI controls do not establish authorized confirmation followed by owned restart and real turn.",
       "gapReason": "A successful memory search or UI row does not prove the expected text reaches the model or that consent revocation takes effect on the next turn.",
       "requires": [
         "synthetic isolated vault and memory entries",
@@ -3508,7 +3508,7 @@
         "apps/mobile/tests/chat/transcript-streaming.test.ts (component/provider tests)",
         "apps/mobile/tests/relay-transport-contract.test.ts (contract fixture)"
       ],
-      "coverage": "KEEP source/unit tests; durable delivery and device audio end-to-end REDO/ABSENT.",
+      "coverage": "KEEP source/unit tests; durable delivery and device audio end-to-end REDO/ABSENT. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w3-relay-gateway.spec.ts:189 failed and packaged-w5-relay-uplink-hop.spec.ts:28 was a missing-relayLoopback boundary failure. No new outbox/coalescing/ordered resync proof; physical voice and microphone-permission boundaries remain separate.",
       "gapReason": "Outbox/repository and transcript fixture tests do not establish paired-device relay retries or native audio behavior.",
       "requires": [
         "paired test device/build",
@@ -3623,7 +3623,7 @@
       "existingTests": [
         "apps/web/tests/tools.spec.ts"
       ],
-      "coverage": "REDO: live page explicitly says no live webhook gateway is registered",
+      "coverage": "REDO: live page explicitly says no live webhook gateway is registered CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w2-automation-webhook.spec.ts:16 passed signed queue/dedupe/refusal, with auto_schedule action/CRUD at packaged-w3-quality-automation-rules.spec.ts:28. Tests intentionally expect no agent dispatch while the Electron consumer is absent; run history/failure/retry remain open.",
       "gapReason": "Live UI intentionally renders Not available for live sessions yet. No packaged endpoint management or exactly-once real execution proof.",
       "requires": [
         "live webhook UI/gateway",
@@ -3840,7 +3840,7 @@
         "apps/api_server/src/__tests__/live_e2e_engraph_manager.test.ts",
         "apps/desktop_flutter/test/contract/issue_1096_semantic_memory_test.dart"
       ],
-      "coverage": "CONFIRMED SCOPED at the real API/CLI boundary: current-source isolated Engraph CLI 1.7.2 sandbox `d` live reference lifecycle passed 1/1; the real native reference matched the owned SQLite index UUID, canonical source path and file-byte hash, then disable removed the owned process and preserved FTS fallback. Ownership checks pass 19/19 and the related manager/route/degradation/lifecycle cluster passes 106/106. Earlier failed sandbox `c` remains a separate failed attempt; `d2` is the successful fresh confirmation. No signed Flutter Settings UI confirmation.",
+      "coverage": "CONFIRMED SCOPED at the real API/CLI boundary: current-source isolated Engraph CLI 1.7.2 sandbox `d` live reference lifecycle passed 1/1; the real native reference matched the owned SQLite index UUID, canonical source path and file-byte hash, then disable removed the owned process and preserved FTS fallback. Ownership checks pass 19/19 and the related manager/route/degradation/lifecycle cluster passes 106/106. Earlier failed sandbox `c` remains a separate failed attempt; `d2` is the successful fresh confirmation. No signed Flutter Settings UI confirmation. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w3-quality-engraph.spec.ts:28 passed controlled CLI plus actual packaged manager/API refusal, index/health retry, authenticated search, owner-safe references, approved-root rebuild, owned backend/restart/disable and FTS fallback. This resolves the controlled manager regression only; historical actual-CLI evidence keeps its original revision. Current actual installed CLI, Flutter Settings and macOS TCC are not proven.",
       "gapReason": "Backend lifecycle, canonical reference mapping, disable and FTS fallback have current real-CLI/API evidence. The person-visible Settings flow is Flutter-specific and remains unqualified on a current signed build.",
       "requires": [
         "Fresh approved synthetic read-only SQLite/config fixture; private sandbox HOME, manager config, vault, model/cache outputs and API 4098/engine 4097/gateway 4099; no operator store or credentials.",
@@ -3849,7 +3849,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; #1574 contract and historical run logs preserve primary acceptance wording",
-      "remaining": "Manager lifecycle regressed: the rebuild indexed an extra root (pending fix: packaged-w3-quality-engraph.spec.ts:28 failed at 120ff97d53); signed Flutter Settings UI select/enable/status/disable (no test yet); macOS permission diagnostics (not automatable here: native macOS TCC prompts)",
+      "remaining": "signed Flutter Settings UI select/enable/status/disable (no test yet); macOS permission diagnostics (not automatable here: native macOS TCC prompts)",
       "newTests": [
         "apps/api_server/src/__tests__/issue_1574_engraph_ownership.test.ts",
         "apps/api_server/src/__tests__/live_e2e_engraph_real_references.test.ts"
@@ -3859,17 +3859,15 @@
     }
   ],
   "qualification": {
-    "latestLocallySignedProductRevision": "20471a238ecd2b56a75f0bccba235306dd08b0e2",
-    "scope": "Separate exact locally signed20471 scopes: broad packaged86/86; fresh router/conversation23/23; Coordinator, extraction scheduling, naming, Hermes and natural Once each1/1; checked Org entry1/1; canonical isolated MCP1/1. Full non-live API8845 passed/0 failed/392 gated skips. Counts are not summed into one qualification. Preserve earlier failures and unexplained intermittent lost draft. Full Org scan/apply/use, positive learned draft and78 active markers remain incomplete.",
-    "passed": 86,
-    "failedExplicitCoverageGap": 0,
-    "latestRunFailed": 0,
-    "correctedTestAuthoringFailures": 0,
-    "skipped": 0,
+    "latestLocallySignedProductRevision": "d570442378da76debf639ade27c317eef080a195",
+    "scope": "Completed exact signed d570442378 sandbox no-model window only: 212 passed, 88 failed (33 inventory markers and 55 non-marker-file failures), 1 skipped, 0 flaky; exit 1. Non-marker failures include prerequisites/native refusals and are not 55 established product defects. Guardian recorded 1573 unchanged daily-runtime observations, child closed without signal and sandbox drained. No full qualification; no new paid/private-engine/model/actual-owner proof. Later source repairs and source checks receive no packaged credit.",
+    "passed": 212,
+    "failedExplicitCoverageGap": 33,
+    "latestRunFailed": 88,
+    "skipped": 1,
     "flaky": 0,
-    "newerSourceRepairsAwaitLocalNativeRebuild": false,
-    "confirmedProductFailures": 1,
-    "remainingCoverageMarkers": 77,
+    "newerSourceRepairsAwaitLocalNativeRebuild": true,
+    "remainingCoverageMarkers": 33,
     "current2b8NativeRecon": "3 observations completed, later settledrepeat1failed/1passed; failure is staleprimarynotice/Startingheader onrestoredworkspace. No broad2b8 aggregate.",
     "current2b8PaidMainAutoRecon": "Actual6Luna served from6.1Sol baseline; cheapesttier4, engine/DB/provenance/UIagree, no tools. SemanticConfirmpending, no retry/reload/failoverclaim; loan scrubbed sourcehashesunchanged.",
     "currentBackendAggregate": {
@@ -3884,7 +3882,7 @@
       "log": "/private/tmp/rhythm-api-20471-final-20261021.log",
       "scope": "Full serial non-live API suite, including the stale-skill guard and new source regressions. Live gates disabled; not packaged or real-model proof."
     },
-    "metricsApplyToProductRevision": "20471a238ecd2b56a75f0bccba235306dd08b0e2",
+    "metricsApplyToProductRevision": "d570442378da76debf639ade27c317eef080a195",
     "current4fdaScopedRuns": {
       "primaryProfileSchedule": "7/7;49.1s;native",
       "settledRecoveryObserver": "1 observation completed;57.4s;no independent notice-cause claim",
@@ -3892,7 +3890,6 @@
       "mainAutoSemantic": "1/1;41.3s;actual tier3 GPT-6 Sol below6.1Sol baseline"
     },
     "current4fdaMainAutoFailedAttempt": "First Confirm failed: tier3 plus hidden6Sol steppedup2 to6.1Sol. Retained failureevidence; corrected fixture + faithful3/4 contract independently Confirmed. Do not count the failedattempt green.",
-    "storageCleanup": "91 verified old cache directories across31 fixtures pruned;11600220KiB prior du-accounted.427 critical paths metadata unchanged. Fixture tree about1151.7MiB at cleanupcheckpoint; physical APFS recovery notmeasured. Creator-only successful synthetic cleanup independently Confirmed: native1/1 exit0 and exact new fixture removed. Wildcard address check corrected to actual loopback after unrelated Tailscale conflict; failed evidence retained.",
     "currentBroadRegression": {
       "productRevision": "20471a238ecd2b56a75f0bccba235306dd08b0e2",
       "specs": 32,
@@ -3923,7 +3920,7 @@
       "scope": "Selected regression excludes explicit UNVERIFIED markers; not full inventory qualification",
       "log": "/private/tmp/rhythm-private-4fda-broad-native-confirm-20261020.log"
     },
-    "latestProductRevision": "20471a238ecd2b56a75f0bccba235306dd08b0e2",
+    "latestProductRevision": "d570442378da76debf639ade27c317eef080a195",
     "currentRouterMcpAttempt": {
       "productRevision": "5dfffb5d9978795935becfe4723c8196bb2f883d",
       "cases": 18,
@@ -4076,7 +4073,7 @@
       "liveMcpTransport": "scripted-provider gated API/engine/MCP contract staged outside source and UNRUN; real-model native C1 remains separate",
       "allActiveRemainingMarkers": 78
     },
-    "latestCheckpointRun": "docs/ai/runs/2026-10-21-ai-repair-local-rebuild.md",
+    "latestCheckpointRun": "docs/ai/runs/2026-11-02-sandbox-qualification.md",
     "preparedExpandedSyntheticSelection": {
       "tests": 86,
       "files": 32,
@@ -4196,7 +4193,6 @@
       "fixtureRemoved": true
     },
     "historicalPreOrgBackendAggregate": "Pre-Org-guard API8839 passed/0failed/392 gatedskips,CLI0,1204.54s at825c production backend plus canonical setup test correction. New20471 semantic skill preimage guard passes focused246/246 plus APItsc; final-source full aggregate pending.",
-    "confirmedProductFailureScope": "Historical stale-skill overwrite was reproduced before the20471 guard; guard and246 related source checks pass, but live approval proof is blocked before signed READ. Do not interpret this field as a current packaged failure count.",
     "currentProfilePolicyConfirm": {
       "productRevision": "20471a238ecd2b56a75f0bccba235306dd08b0e2",
       "passed": 1,
@@ -4217,6 +4213,76 @@
       ],
       "liveCandidateProbe": "/private/tmp/rhythm-org-reviewer-stale-skill-live-probe-20261021/attempt-5-candidate"
     },
-    "currentD3041Reconciliation": "Evidence-d3041bd4a3-rerun reconciliation (2026-10-26): no-model 94 passed/95 failed (78 generated markers), 11/11 OpenAI paid specs, Org actual-snapshot 1/1, Org journey and revise failed, 8/8 gated live Org cases (API tier, not packaged). Retired commands-and-managed-playbooks; narrowed 17 rows; 77 active user-feature rows remain. Not a full qualification."
+    "currentD3041Reconciliation": "Evidence-d3041bd4a3-rerun reconciliation (2026-10-26): no-model 94 passed/95 failed (78 generated markers), 11/11 OpenAI paid specs, Org actual-snapshot 1/1, Org journey and revise failed, 8/8 gated live Org cases (API tier, not packaged). Retired commands-and-managed-playbooks; narrowed 17 rows; 77 active user-feature rows remain. Not a full qualification.",
+    "historicalTopLevelSummaryBeforeD570": {
+      "latestLocallySignedProductRevision": "20471a238ecd2b56a75f0bccba235306dd08b0e2",
+      "scope": "Separate exact locally signed20471 scopes: broad packaged86/86; fresh router/conversation23/23; Coordinator, extraction scheduling, naming, Hermes and natural Once each1/1; checked Org entry1/1; canonical isolated MCP1/1. Full non-live API8845 passed/0 failed/392 gated skips. Counts are not summed into one qualification. Preserve earlier failures and unexplained intermittent lost draft. Full Org scan/apply/use, positive learned draft and78 active markers remain incomplete.",
+      "passed": 86,
+      "failedExplicitCoverageGap": 0,
+      "latestRunFailed": 0,
+      "correctedTestAuthoringFailures": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "newerSourceRepairsAwaitLocalNativeRebuild": false,
+      "remainingCoverageMarkers": 77,
+      "metricsApplyToProductRevision": "20471a238ecd2b56a75f0bccba235306dd08b0e2",
+      "latestProductRevision": "20471a238ecd2b56a75f0bccba235306dd08b0e2",
+      "latestCheckpointRun": "docs/ai/runs/2026-10-21-ai-repair-local-rebuild.md",
+      "confirmedProductFailures": 1,
+      "confirmedProductFailureScope": "Historical stale-skill overwrite was reproduced before the20471 guard; guard and246 related source checks pass, but live approval proof is blocked before signed READ. Do not interpret this field as a current packaged failure count.",
+      "storageCleanup": "91 verified old cache directories across31 fixtures pruned;11600220KiB prior du-accounted.427 critical paths metadata unchanged. Fixture tree about1151.7MiB at cleanupcheckpoint; physical APFS recovery notmeasured. Creator-only successful synthetic cleanup independently Confirmed: native1/1 exit0 and exact new fixture removed. Wildcard address check corrected to actual loopback after unrelated Tailscale conflict; failed evidence retained."
+    },
+    "currentD570SandboxNoModel": {
+      "sourceRevision": "d570442378da76debf639ade27c317eef080a195",
+      "tier": "no-model",
+      "status": "failed",
+      "command": "python3 /Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/run-window.py no-model",
+      "commandExitCode": 1,
+      "evidenceDirectory": "/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-d570442378-no-model-im5CJl",
+      "report": "ai-behavior.json",
+      "reportSha256": "0885e5bc49c5a84d493699e5d46338738b33188db28599fe69b2bb82b14ad836",
+      "reportStartTime": "2026-11-03T01:04:13.532Z",
+      "windowStartedAt": "2026-11-03T01:04:10.131Z",
+      "windowFinishedAt": "2026-11-03T01:35:13.365Z",
+      "total": 301,
+      "passed": 212,
+      "failed": 88,
+      "inventoryMarkerFailures": 33,
+      "nonMarkerFileFailures": 55,
+      "skipped": 1,
+      "flaky": 0,
+      "custody": {
+        "unchangedDailyRuntimeObservations": 1573,
+        "childClosed": true,
+        "signalSent": false,
+        "sandboxDrained": true
+      },
+      "clauseReconciliation": {
+        "openUserFeatureRowsBefore": 33,
+        "openUserFeatureRowsAfter": 33,
+        "rowsWithFreshScopeNotes": 33,
+        "rowsNarrowed": [
+          "COLONY-01",
+          "DAYFLOW-03",
+          "engraph-semantic-memory-runtime"
+        ],
+        "rowsClosed": 0,
+        "orgReviewerNoModelCasesPassed": 5,
+        "method": "Only a completed passing case whose body asserts a clause receives credit. Failed, skipped, unrun, marker and preflight-only cases receive none. Exact tags are navigation, not proof. No later repair credit."
+      },
+      "auditReports": [
+        "non-org-no-model-results-d570442378.md",
+        "non-org-no-model-case-map-d570442378.json",
+        "org-reviewer-current-evidence-d570442378.md"
+      ],
+      "auditReportDirectory": "/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02",
+      "limitations": [
+        "No fresh paid packaged, private-engine/model, controlled Docker or actual-owner snapshot proof.",
+        "Sandbox native Dayflow refusal protects daily coexistence and cannot prove native attachment or OS effects.",
+        "Native/device/provider/relay-loopback prerequisites remain explicit; historical evidence stays tied to its revision.",
+        "No full feature row closes, and two audit-boundary rows remain unchanged."
+      ],
+      "innerCommand": "node tools/testing/run_packaged_ai.mjs --project=no-model"
+    }
   }
 }

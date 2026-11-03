@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { chmod, mkdtemp, readFile, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { PACKAGED_LOG_PATH } from './packaged-app';
 import type { Page } from '@playwright/test';
 import { expect, expectedRevision, test as base } from './feature-test';
 import { hermesFailureDiagnostics } from './helpers/hermes-failure-diagnostics';
@@ -158,7 +158,7 @@ test('[AI GAP:HERMES-04] a synthetic provider key saved in the embedded Hermes n
   // Bug: the Hermes Keys readback or page returns the plaintext key, the key reaches the Rhythm renderer or the
   // packaged app log, or the synthetic identity can enable credential sharing / memory consent into Hermes.
   companionFixture('Hermes credential redaction');
-  const log = path.join(tmpdir(), 'rhythm-packaged-smoke.log');
+  const log = PACKAGED_LOG_PATH;
   const offset = statSync(log).size;
   const guests = observeGuestErrors(page, HERMES_GUEST);
   const KEY = 'AZURE_FOUNDRY_API_KEY';

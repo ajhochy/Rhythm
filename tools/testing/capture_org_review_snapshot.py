@@ -72,8 +72,53 @@ def capture_managed_skill_dependencies(profiles):
     return dependencies
 
 
-def captureOrgReviewSnapshot(owner_email):
+def _capture_custody_root(value):
+    root = Path(value)
+    info = root.lstat()
+    if (root.parent != Path('/private/tmp') or root.resolve() != root
+            or not re.fullmatch(r'rhythm-actual-org-review-snapshot-[A-Za-z0-9_-]+', root.name)
+            or not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode)
+            or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700
+            or {item.name for item in root.iterdir()} != {'.capture-custody.json'}):
+        raise ValueError('Fresh exact private snapshot custody required')
+    descriptor = os.open(root / '.capture-custody.json', os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(descriptor, 'rb') as source:
+        owner = os.fstat(source.fileno())
+        if (not stat.S_ISREG(owner.st_mode) or owner.st_uid != os.getuid()
+                or stat.S_IMODE(owner.st_mode) != 0o600 or owner.st_nlink != 1 or owner.st_size > 4096):
+            raise ValueError('Private snapshot custody manifest required')
+        value = json.loads(source.read(4097))
+    if (value.get('schemaVersion') != 1 or value.get('kind') != 'rhythm-org-snapshot-custody'
+            or value.get('root') != str(root) or value.get('device') != info.st_dev
+            or value.get('inode') != info.st_ino or value.get('uid') != info.st_uid
+            or value.get('expectedOwnerUserId') != 1
+            or not re.fullmatch(r'[a-f0-9]{64}', value.get('nonce', ''))
+            or not re.fullmatch(r'[a-f0-9]{40}', value.get('sourceRevision', ''))
+            or value['sourceRevision'] != os.environ.get('RHYTHM_FEATURE_EXPECTED_REVISION')):
+        raise ValueError('Snapshot custody identity differs')
+    return root, value
+
+
+def _write_capture_outputs(root, identity, outputs):
+    descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(descriptor)
+        if (info.st_dev, info.st_ino) != identity:
+            raise ValueError('Snapshot output directory identity changed')
+        for name, data in outputs:
+            target = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                             0o600, dir_fd=descriptor)
+            with os.fdopen(target, 'wb') as output:
+                output.write(data)
+                output.flush()
+                os.fsync(output.fileno())
+    finally:
+        os.close(descriptor)
+
+
+def captureOrgReviewSnapshot(owner_email, custody_root=None):
     os.umask(0o077)
+    custody = _capture_custody_root(custody_root) if custody_root is not None else None
     source = Path.home() / 'Library/Application Support/Rhythm Electron/rhythm.db'
     if source.is_symlink() or source.resolve() != source or not source.is_file():
         raise ValueError('Expected the ordinary Electron database as an owned regular file')
@@ -86,6 +131,8 @@ def captureOrgReviewSnapshot(owner_email):
         if len(owner) != 1:
             raise ValueError('Authenticated owner must match exactly one local identity')
         owner_id = owner[0]['id']
+        if custody is not None and owner_id != custody[1]['expectedOwnerUserId']:
+            raise ValueError('Authorized capture owner differs from the disposable fixture owner')
         now = datetime.now(timezone.utc)
         cutoff = (now - timedelta(days=14)).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
         profiles = [dict(r) for r in db.execute('SELECT * FROM agent_configs ORDER BY id')
@@ -162,15 +209,18 @@ def captureOrgReviewSnapshot(owner_email):
             raise ValueError('Selected real-data snapshot exceeds its explicit 8 MiB input cap')
         if SECRET.search(encoded.decode()):
             raise ValueError('Credential-shaped content found; refuse to export rather than silently rewrite evidence')
-        root = Path(tempfile.mkdtemp(prefix='rhythm-actual-org-review-snapshot-', dir='/private/tmp'))
+        root = custody[0] if custody is not None else Path(tempfile.mkdtemp(
+            prefix='rhythm-actual-org-review-snapshot-', dir='/private/tmp'))
+        info = root.lstat()
+        identity = (custody[1]['device'], custody[1]['inode']) if custody is not None else (info.st_dev, info.st_ino)
         output = root / 'snapshot.json'
-        output.write_bytes(encoded)
-        output.chmod(0o600)
         receipt = {'snapshotPath': str(output), 'sha256': hashlib.sha256(encoded).hexdigest(),
                    'counts': {table: len(rows) for table, rows in payload['tables'].items()},
                    'sourceReadOnly': True, 'actualCaseProfileIds': sorted({r['profile_id'] for r in sessions})}
-        (root / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
-        print(json.dumps(receipt))
+        _write_capture_outputs(root, identity, [('snapshot.json', encoded),
+            ('receipt.json', (json.dumps(receipt, indent=2) + '\n').encode())])
+        public_receipt = {key: value for key, value in receipt.items() if key != 'actualCaseProfileIds'} if custody is not None else receipt
+        print(json.dumps(public_receipt))
     finally:
         db.rollback()
         db.close()
@@ -179,4 +229,6 @@ def captureOrgReviewSnapshot(owner_email):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--owner-email', required=True)
-    captureOrgReviewSnapshot(parser.parse_args().owner_email)
+    parser.add_argument('--custody-root', help='Exact fresh private root created by the reviewed snapshot wrapper')
+    arguments = parser.parse_args()
+    captureOrgReviewSnapshot(arguments.owner_email, arguments.custody_root)

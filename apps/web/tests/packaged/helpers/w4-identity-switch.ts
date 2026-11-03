@@ -3,8 +3,9 @@
 // screen's own button signs in whichever synthetic identity the fixture's account chooser file names.
 import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { type Page } from '@playwright/test';
-import { API, expect, expectedRevision, expectHermesStartSupersededAtSignOut, expectOwnedEngineRestart, waitForApiEngineReadiness } from '../feature-test';
+import { API, beginHermesSignOutAudit, expect, expectedRevision, expectHermesStartSupersededAtSignOut, expectOwnedEngineRestart, waitForApiEngineReadiness } from '../feature-test';
 import { waitForSignedIn, type PackagedApp } from '../packaged-app';
 import { readQualificationFixture } from '../../../../../tools/testing/qualification_fixture.mjs';
 
@@ -63,9 +64,18 @@ export async function switchIdentity(packaged: PackagedApp, to: IdentityName): P
   await old.goto('rhythm://app/index.html#/settings?settingsSection=accounts');
   let confirmation = '';
   old.once('dialog', dialog => { confirmation = dialog.message(); void dialog.accept(); });
+  const guestPath = pathToFileURL(path.join(packaged.appPath, 'Contents/Resources/hermes-desktop/renderer/index.html')).pathname;
+  const oldGuests = old.context().browser()!.contexts().flatMap(context => context.pages()).filter(candidate => {
+    if (candidate.isClosed()) return false;
+    const url = new URL(candidate.url());
+    return url.protocol === 'file:' && url.pathname === guestPath && url.searchParams.get('embedded') === '1';
+  });
+  const completeSignOutAudit = beginHermesSignOutAudit(packaged.appPath, old, oldGuests);
   await old.getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect.poll(() => old.isClosed(), { timeout: 20_000, message: 'logout must destroy the signed-in window' }).toBe(true);
+  await expect.poll(() => oldGuests.every(guest => guest.isClosed()), { timeout: 20_000, message: 'logout must close every captured old Hermes guest' }).toBe(true);
   expect(confirmation).toBe('Sign out of Rhythm on this device?');
+  completeSignOutAudit();
   // The replacement window is only reliably visible to a client attached after it commits (packaged-app.ts reconnect).
   const fresh = await packaged.reconnect();
   fresh.on('pageerror', error => packaged.pageErrors.push(error.message));

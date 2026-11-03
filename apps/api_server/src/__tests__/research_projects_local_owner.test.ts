@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { startTestServer } from './helpers/real_server';
 
 // The Electron desktop calls its loopback API without a token. Research Projects resolve the
 // owner the same way tokenless local session creation does: the sole user in the pairing history.
@@ -31,9 +32,7 @@ async function start(pairedUserIds: number[]) {
   app.use(express.json());
   app.use('/agent-research', router);
   app.use(errorHandler);
-  const server = app.listen(0);
-  const { port } = server.address() as { port: number };
-  return { server, url: `http://127.0.0.1:${port}/agent-research/projects` };
+  return startTestServer(app);
 }
 
 afterEach(() => vi.unstubAllEnvs());
@@ -44,11 +43,13 @@ describe('research projects on the tokenless local desktop', () => {
     [[], 401],
     [[1, 2], 401],
   ])('paired users %j -> HTTP %i', async (paired, status) => {
-    const { server, url } = await start(paired);
+    const { baseUrl, close } = await start(paired);
     try {
-      expect((await fetch(url)).status).toBe(status);
+      const response = await fetch(`${baseUrl}/agent-research/projects`);
+      await response.arrayBuffer();
+      expect(response.status).toBe(status);
     } finally {
-      server.close();
+      await close();
     }
   });
 });

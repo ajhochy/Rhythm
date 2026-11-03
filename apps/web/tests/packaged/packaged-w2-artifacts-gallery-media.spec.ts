@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test as unverified, type Locator, type Page, type Response } from '@playwright/test';
 import { test, expect, expectOwnedApiErrorLine, API, ObservedApi, assertResponse, localRows, reloadJsonFor } from './feature-test';
@@ -173,7 +172,9 @@ if (!manifestPath) {
       const design = await owned.create('mp4', 'mp4', bytes);
       expect(design).toMatchObject({ artifactType: 'mp4', artifactUrl: `/agent-designs/${design.id}/artifact`, thumbnailUrl: `/agent-designs/${design.id}/thumbnail` });
       const source = statSync(realpathSync(owned.entries[0]!.file));
-      poster = join(tmpdir(), 'rhythm-gallery-posters', `${sha(Buffer.from(`${realpathSync(owned.entries[0]!.file)}\0${source.size}\0${source.mtimeMs}`))}.png`);
+      const temporary = join(manifest.fixtureRoot, 'tmp');
+      assertOwnedPath(temporary, manifest.fixtureRoot, 'directory');
+      poster = join(temporary, 'rhythm-gallery-posters', `${sha(Buffer.from(`${realpathSync(owned.entries[0]!.file)}\0${source.size}\0${source.mtimeMs}`))}.png`);
 
       const thumbRead = page.waitForResponse(response => response.request().method() === 'GET'
         && new URL(response.url()).pathname === `/agent-designs/${design.id}/thumbnail`, { timeout: 30_000 });
@@ -188,6 +189,7 @@ if (!manifestPath) {
       const png = Buffer.from(await served.arrayBuffer());
       expect(png.subarray(1, 4).toString('ascii')).toBe('PNG');
       expect(lstatSync(poster, { throwIfNoEntry: false })?.isFile(), 'the poster must come from the Quick Look cache for these exact bytes').toBe(true);
+      assertOwnedPath(poster, manifest.fixtureRoot, 'file');
       expect(sha(readFileSync(poster))).toBe(sha(png));
 
       const row = page.getByTestId(`gallery-thumb-${design.id}`);
@@ -213,6 +215,7 @@ if (!manifestPath) {
     } finally {
       await owned.cleanup();
       if (poster && lstatSync(poster, { throwIfNoEntry: false })) {
+        assertOwnedPath(poster, manifest.fixtureRoot, 'file');
         const stat = lstatSync(poster);
         expect(stat.isFile() && !stat.isSymbolicLink() && stat.uid === process.getuid?.()).toBe(true);
         unlinkSync(poster);
