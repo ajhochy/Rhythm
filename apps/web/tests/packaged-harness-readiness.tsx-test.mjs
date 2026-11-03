@@ -97,3 +97,17 @@ for (const key of ['RHYTHM_HERMES_DESKTOP_ARTIFACT_DIR', 'RHYTHM_HERMES_DESKTOP_
     assert.equal(packagedLaunchEnvironment(environment, '/ordinary/profile')[key], environment[key]);
   });
 }
+
+for (const [key, suffix] of Object.entries({
+  XDG_CONFIG_HOME: 'xdg-config', XDG_DATA_HOME: 'xdg-data', XDG_CACHE_HOME: 'xdg-cache',
+  XDG_STATE_HOME: 'xdg-state', OPENCODE_TEST_HOME: 'engine-home', TMPDIR: 'tmp', TMP: 'tmp', TEMP: 'tmp',
+})) {
+  test(`FH isolation: engine probes and app children keep ${key} inside the fixture`, () => {
+    // Bug: --version initializes engine global paths before the packaged app applies its fixture environment.
+    const inherited = { HOME: '/operator/home', [key]: '/operator/shared' };
+    const isolated = packagedLaunchEnvironment(inherited, '/fixture/profile', '/fixture/root');
+    assert.equal(isolated[key], `/fixture/root/${suffix}`);
+    assert.equal(inherited[key], '/operator/shared');
+    assert.equal(packagedLaunchEnvironment(inherited, '/ordinary/profile')[key], '/operator/shared');
+  });
+}

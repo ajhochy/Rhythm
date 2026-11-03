@@ -6,6 +6,8 @@ export type ServerOptions = {
     timeout?: number;
     cors?: string[];
     config?: Config;
+    /** Private evaluation worker only: direct-child signal and awaited close. */
+    evaluationOwnedShutdown?: boolean;
 };
 export type TuiOptions = {
     project?: string;
@@ -18,6 +20,8 @@ export type TuiOptions = {
 export declare function createOpencodeServer(options?: ServerOptions): Promise<{
     url: string;
     close(): void;
+    closeAsync?: () => Promise<void>;
+    isAlive?: () => boolean;
 }>;
 export declare function createOpencodeTui(options?: TuiOptions): {
     close(): void;

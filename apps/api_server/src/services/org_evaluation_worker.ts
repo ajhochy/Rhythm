@@ -702,7 +702,9 @@ async function readPrivatePublicationState(name: string | undefined): Promise<{
  */
 export async function materializeOrgEvaluationCandidateAsync(
   request: EvaluationMaterializeRequest,
+  signal?: AbortSignal,
 ): Promise<EvaluationMaterializedConfiguration> {
+  assertEvaluationNotInterrupted(signal);
   workerBoundary(request);
   const externalCandidateKind = externalAdoptionCandidateKind(request);
   if (request.kind === 'external-adoption' && !request.baseline && externalCandidateKind !== 'skill') {
@@ -718,6 +720,7 @@ export async function materializeOrgEvaluationCandidateAsync(
   const db = new Database(request.dbPath);
   const { setDb } = await import('../database/db');
   const previous = setDb(db);
+  let primaryFailure: unknown;
   try {
     const effectEvents: string[] = [];
     if (request.profileIds?.length) {
@@ -779,17 +782,51 @@ export async function materializeOrgEvaluationCandidateAsync(
       if (!request.workspacePath) throw new Error('Evaluation prepare requires a private workspace');
       const { OpencodeClientService } = await import('./opencode_client_service');
       const engine = new OpencodeClientService();
-      try { await engine.initialize({ directory: request.workspacePath }); }
-      finally { engine.dispose(); }
+      const lifecycle = evaluationEngineLifecycle(engine, signal);
+      try {
+        assertEvaluationNotInterrupted(signal);
+        await engine.initialize({ directory: request.workspacePath });
+        assertEvaluationNotInterrupted(signal);
+      } finally { await lifecycle.close(); }
     }
     const publicationStateHash = request.kind === 'publish-skill-to-org'
       ? (await readPrivatePublicationState(request.publicationName)).stateHash : undefined;
     const manifest = await effectiveManifestForRequestAsync(request, db, publicationStateHash);
+    assertEvaluationNotInterrupted(signal);
     return { ...manifest, applied: !request.baseline, effectEvents };
+  } catch (error) {
+    primaryFailure = error;
+    throw error;
   } finally {
-    setDb(previous);
-    db.close();
+    try { try { setDb(previous); } finally { db.close(); } }
+    catch (error) {
+      if ((primaryFailure as { evaluationCleanupUncertain?: boolean })?.evaluationCleanupUncertain) throw primaryFailure;
+      throw error;
+    }
   }
+}
+
+function assertEvaluationNotInterrupted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new Error('Evaluation worker interrupted');
+}
+
+/** One evaluation engine, including initialization, has one awaited shutdown. */
+function evaluationEngineLifecycle(engine: { disposeEvaluationAsync(): Promise<void> }, signal?: AbortSignal): {
+  close(): Promise<void>;
+} {
+  let closing: Promise<void> | undefined;
+  const dispose = (): Promise<void> => closing ??= Promise.resolve().then(() => engine.disposeEvaluationAsync())
+    .catch((cause: unknown) => {
+      throw Object.assign(new Error('Evaluation engine close unconfirmed', { cause }),
+        { evaluationCleanupUncertain: true });
+    });
+  const abort = (): void => { void dispose().catch(() => { /* finally observes the same rejection */ }); };
+  signal?.addEventListener('abort', abort, { once: true });
+  if (signal?.aborted) abort();
+  return { close: async () => {
+    try { await dispose(); }
+    finally { signal?.removeEventListener('abort', abort); }
+  } };
 }
 
 function denied(error: unknown): boolean {
@@ -822,7 +859,9 @@ async function checkNegativeGuards(request: EvaluationExecuteRequest): Promise<E
 }
 
 /** Run a real private engine session after exact candidate rematerialization. */
-export async function executeOrgEvaluationTaskAsync(request: EvaluationExecuteRequest): Promise<EvaluationWorkerExecution> {
+export async function executeOrgEvaluationTaskAsync(request: EvaluationExecuteRequest,
+  signal?: AbortSignal): Promise<EvaluationWorkerExecution> {
+  assertEvaluationNotInterrupted(signal);
   workerBoundary(request);
   if (request.model.providerID !== request.executionModel.providerID ||
       request.model.modelID !== request.executionModel.modelID) {
@@ -830,7 +869,8 @@ export async function executeOrgEvaluationTaskAsync(request: EvaluationExecuteRe
   }
   const validationHeldout = validationHeldoutFor(request);
   const taskFixtureHash = sha256(JSON.stringify({ key: request.task.key, prompt: request.task.prompt }));
-  await materializeOrgEvaluationCandidateAsync(request);
+  await materializeOrgEvaluationCandidateAsync(request, signal);
+  assertEvaluationNotInterrupted(signal);
   const guards = await checkNegativeGuards(request);
   if (!Object.values(guards).every(Boolean)) throw new Error('Evaluation sandbox negative guard was not proved');
   const db = new Database(request.dbPath);
@@ -838,6 +878,7 @@ export async function executeOrgEvaluationTaskAsync(request: EvaluationExecuteRe
   const previous = setDb(db);
   const { OpencodeClientService } = await import('./opencode_client_service');
   const engine = new OpencodeClientService();
+  const lifecycle = evaluationEngineLifecycle(engine, signal);
   const bootId = sha256(`${process.pid}:${Date.now()}:${request.workerRoot}`);
   const sessionScope = async (selectedProfileId?: string, scheduledTaskId?: string,
     controlledMcpScope?: string, heldout: EvaluationValidationHeldout | null = null) => {
@@ -881,7 +922,9 @@ export async function executeOrgEvaluationTaskAsync(request: EvaluationExecuteRe
       skillAllowlist: decoded as string[] | undefined };
   };
   try {
+    assertEvaluationNotInterrupted(signal);
     await engine.initialize({ directory: request.workspacePath });
+    assertEvaluationNotInterrupted(signal);
     if (!(await engine.reloadConfig(request.workspacePath))) {
       throw new Error('Evaluation engine configuration reload failed');
     }
@@ -1127,6 +1170,7 @@ export async function executeOrgEvaluationTaskAsync(request: EvaluationExecuteRe
     const attestedRoute = absentRoutedBaseline ? 'absent' : routedKind ? 'routed' : 'root';
     const attestedSessionId = absentRoutedBaseline ? null : routedKind ? selectedRoutedSessionId : session.id;
     emitSelectedRouteAttestation(request, attestedRoute, attestedSessionId, scoredOutput);
+    assertEvaluationNotInterrupted(signal);
     return {
       sessionId: scoredSessionId,
       engineVersion: sha256(readFileSync(process.env.RHYTHM_OPENCODE_BIN!)),
@@ -1139,8 +1183,10 @@ export async function executeOrgEvaluationTaskAsync(request: EvaluationExecuteRe
       observedEffects,
     };
   } finally {
-    engine.dispose();
-    setDb(previous);
-    db.close();
+    let closeFailure: unknown;
+    try { await lifecycle.close(); } catch (error) { closeFailure = error; }
+    try { try { setDb(previous); } finally { db.close(); } }
+    catch (error) { closeFailure ??= error; }
+    if (closeFailure) throw closeFailure;
   }
 }

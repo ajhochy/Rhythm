@@ -9,7 +9,7 @@ import {
 } from 'node:fs';
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { OrgEvaluationProposalKind } from '../models/org_evaluation';
@@ -893,6 +893,183 @@ export function buildEvaluationWorkerRequest(input: {
   };
 }
 
+function cleanupUncertain(message: string, cause?: unknown): Error & { evaluationCleanupUncertain: true } {
+  return Object.assign(new Error(message, { cause }), { evaluationCleanupUncertain: true as const });
+}
+
+/** The parent alone writes this directory; sandboxed workers cannot clear pending custody. */
+function evaluationLifecycleDirectory(): string | null {
+  const path = process.env.RHYTHM_EVALUATION_LIFECYCLE_DIR;
+  if (!path) return null;
+  const info = lstatSync(path);
+  if (!temporaryPath(path) || info.isSymbolicLink() || !info.isDirectory() ||
+      realpathSync(path) !== resolve(path) || info.uid !== process.getuid?.() || (info.mode & 0o777) !== 0o700)
+    throw cleanupUncertain('Evaluation lifecycle directory is not private and owned');
+  return path;
+}
+
+export function beginEvaluationLifecycle(workerRoot: string): { complete(): void } {
+  const directory = evaluationLifecycleDirectory();
+  if (!directory) return { complete() {} };
+  if (isUnder(resolve(workerRoot), directory) || resolve(workerRoot) === directory)
+    throw cleanupUncertain('Evaluation lifecycle directory is worker writable');
+  const path = join(directory, `lifecycle-${randomUUID()}.json`);
+  const record = { schemaVersion: 1, workerRoot: resolve(workerRoot), status: 'pending' };
+  writeFileSync(path, JSON.stringify(record) + '\n', { flag: 'wx', mode: 0o600 });
+  return { complete() {
+    // A partial write or process death remains invalid/pending to the supervisor.
+    writeFileSync(path, JSON.stringify({ ...record, status: 'complete' }) + '\n', { mode: 0o600 });
+  } };
+}
+
+/** Outer live-test finally blocks must call this before deleting an arm's base root. */
+export function assertEvaluationLifecyclesClosed(root: string): void {
+  const directory = evaluationLifecycleDirectory();
+  if (!directory) return;
+  for (const name of readdirSync(directory)) {
+    if (name !== 'runner.json' && !/^lifecycle-[a-f0-9-]+\.json$/.test(name))
+      throw cleanupUncertain('Evaluation lifecycle record name is invalid');
+    const path = join(directory, name);
+    const info = lstatSync(path);
+    if (info.isSymbolicLink() || !info.isFile() || info.uid !== process.getuid?.() || (info.mode & 0o777) !== 0o600)
+      throw cleanupUncertain('Evaluation lifecycle record is not private and owned');
+    let record: { schemaVersion?: unknown; workerRoot?: unknown; status?: unknown };
+    try { record = JSON.parse(readFileSync(path, 'utf8')); }
+    catch { throw cleanupUncertain('Evaluation lifecycle record is unreadable'); }
+    if (record.schemaVersion !== 1 || !['pending', 'complete'].includes(record.status as string))
+      throw cleanupUncertain('Evaluation lifecycle record is malformed');
+    // The loan runner remains pending until these test finally blocks return.
+    if (name === 'runner.json') continue;
+    if (typeof record.workerRoot !== 'string' || resolve(record.workerRoot) !== record.workerRoot)
+      throw cleanupUncertain('Evaluation lifecycle worker root is malformed');
+    if (record.status === 'pending' && (resolve(root) === record.workerRoot || isUnder(resolve(root), record.workerRoot)))
+      throw cleanupUncertain('Evaluation child shutdown unconfirmed; retain worker files');
+  }
+}
+
+function workerShutdownGroups(output: string, token: string): number[] {
+  if (!output.endsWith('\n') || Buffer.byteLength(output) > 2048)
+    throw cleanupUncertain('Evaluation shutdown protocol is malformed');
+  const lines = output.slice(0, -1).split('\n');
+  if (lines.length > 17) throw cleanupUncertain('Evaluation shutdown protocol exceeded its record limit');
+  const groups = new Set<number>();
+  try {
+    const acknowledgement: unknown = JSON.parse(lines.pop()!);
+    if (!isRecord(acknowledgement) || Object.keys(acknowledgement).length !== 2 ||
+        acknowledgement.token !== token || acknowledgement.closed !== true) throw Error('missing acknowledgement');
+    for (const line of lines) {
+      const value: unknown = JSON.parse(line);
+      if (!isRecord(value) || Object.keys(value).length !== 1 ||
+          !Number.isSafeInteger(value.engineProcessGroup) || Number(value.engineProcessGroup) <= 1)
+        throw Error('invalid engine group');
+      groups.add(Number(value.engineProcessGroup));
+      if (groups.size > 8) throw Error('too many engine groups');
+    }
+  } catch (cause) { throw cleanupUncertain('Evaluation engine shutdown acknowledgement unavailable; retain worker files', cause); }
+  return [...groups];
+}
+
+/** The unsandboxed parent can see reparented MCP children; a worker cannot. */
+async function awaitEvaluationEngineGroupsVacant(groups: readonly number[]): Promise<void> {
+  if (!groups.length) return;
+  const deadline = Date.now() + 10_000;
+  for (let attempt = 0; attempt <= 50; attempt++) {
+    let output: string;
+    try { output = execFileSync('/bin/ps', ['-axo', 'pid=,pgid='],
+      { encoding: 'utf8', timeout: Math.max(1, Math.min(1000, deadline - Date.now())), maxBuffer: 2 * 1024 * 1024 }); }
+    catch (cause) { throw cleanupUncertain('Evaluation engine group inspection failed; retain worker files', cause); }
+    const rows = output.trim().split('\n');
+    if (!output.trim() || rows.some(line => !/^\s*\d+\s+\d+\s*$/.test(line)))
+      throw cleanupUncertain('Evaluation engine group inspection is malformed');
+    const present = new Set(rows.map(line => Number(line.trim().split(/\s+/)[1])));
+    if (!groups.some(group => present.has(group))) return;
+    if (attempt === 50 || Date.now() >= deadline) break;
+    await new Promise<void>(done => setTimeout(done, Math.min(200, deadline - Date.now())));
+  }
+  throw cleanupUncertain('Evaluation engine process group remains occupied; retain worker files');
+}
+
+/** Observe the exact child handle; never discover or signal a port holder or process group. */
+export function runEvaluationWorkerChildAsync(child: ChildProcess, request: unknown, options: {
+  shutdownToken: string; timeoutMs: number; bindWorker?: (pid: number) => Promise<void>;
+}): Promise<{ stdout: string; routeAttestationOutput: string }> {
+  return new Promise((resolveResult, rejectResult) => {
+    let stdout = '', stderr = '', routeAttestationOutput = '', shutdownOutput = '';
+    let failure: Error | undefined, closed = false, settled = false;
+    let closeDeadline: ReturnType<typeof setTimeout> | undefined;
+    const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+    const finish = (error?: Error): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout); if (closeDeadline) clearTimeout(closeDeadline);
+      for (const signal of signals) process.off(signal, interrupt);
+      if (error) rejectResult(error); else resolveResult({ stdout, routeAttestationOutput });
+    };
+    const abort = (error: Error): void => {
+      if (failure || settled) return;
+      failure = error;
+      if (!closed) {
+        closeDeadline = setTimeout(() => finish(cleanupUncertain('Evaluation worker close unconfirmed; retain worker files', error)), 20_000);
+        try { if (child.exitCode === null && child.signalCode === null) child.kill('SIGINT'); }
+        catch (cause) { failure = cleanupUncertain('Evaluation worker interrupt failed', cause); }
+      }
+    };
+    const interrupt = (): void => abort(new Error('Evaluation worker interrupted'));
+    const timeout = setTimeout(() => abort(new Error('Evaluation worker timed out')),
+      Math.min(options.timeoutMs, 120_000));
+    for (const signal of signals) process.on(signal, interrupt);
+    child.on('error', error => abort(error));
+    child.on('close', (code, signal) => {
+      closed = true;
+      if (settled) return;
+      if (closeDeadline) clearTimeout(closeDeadline);
+      // Spawn failure with no PID proves that no worker (and hence no engine) ran.
+      if (!child.pid && failure) { finish(failure); return; }
+      void (async () => {
+        const groups = workerShutdownGroups(shutdownOutput, options.shutdownToken);
+        await awaitEvaluationEngineGroupsVacant(groups);
+        if (failure) { finish(failure); return; }
+        if (code !== 0) {
+          finish(new Error(`Evaluation sandbox failed (${code}, ${signal ?? 'no-signal'}): ${stderr.slice(-2000)}`)); return;
+        }
+        finish();
+      })().catch(error => finish(error));
+    });
+    child.stdout?.on('data', (bytes: Buffer) => {
+      stdout = (stdout + bytes.toString('utf8')).slice(0, 256_001);
+      if (stdout.length > 256_000) abort(new Error('Evaluation worker output limit exceeded'));
+    });
+    child.stderr?.on('data', (bytes: Buffer) => {
+      stderr = (stderr + bytes.toString('utf8')).slice(0, 256_001);
+      if (stderr.length > 256_000) abort(new Error('Evaluation worker error output limit exceeded'));
+    });
+    child.stdio[3]?.on('data', (bytes: Buffer) => {
+      routeAttestationOutput = (routeAttestationOutput + bytes.toString('utf8')).slice(0, 4097);
+      if (Buffer.byteLength(routeAttestationOutput) > 4096) abort(new Error('Evaluation route attestation limit exceeded'));
+    });
+    child.stdio[4]?.on('data', (bytes: Buffer) => {
+      shutdownOutput = (shutdownOutput + bytes.toString('utf8')).slice(0, 2049);
+      if (Buffer.byteLength(shutdownOutput) > 2048) abort(new Error('Evaluation shutdown acknowledgement limit exceeded'));
+    });
+    if (!child.stdin || !child.stdout || !child.stderr || !child.stdio[3] || !child.stdio[4]) {
+      abort(new Error('Evaluation worker private channels are unavailable')); return;
+    }
+    child.stdin.on?.('error', error => abort(error));
+    const send = (): void => {
+      if (failure || settled) return;
+      if (closed || child.exitCode !== null || child.signalCode !== null || child.stdin!.destroyed) {
+        abort(new Error('Evaluation worker exited before request delivery')); return;
+      }
+      try { child.stdin!.end(JSON.stringify({ ...(request as object), shutdownToken: options.shutdownToken })); }
+      catch (error) { abort(error as Error); }
+    };
+    if (options.bindWorker) {
+      if (!child.pid) { abort(new Error('Private worker PID unavailable')); return; }
+      void options.bindWorker(child.pid).then(send).catch(error => abort(error));
+    } else send();
+  });
+}
+
 /** Materialize with the production validator/applier inside a disposable child. */
 export function materializeCandidateInSandboxAsync(input: EvaluationSandboxRunInput): Promise<EvaluationMaterializedConfiguration>;
 export function materializeCandidateInSandboxAsync(input: EvaluationSandboxExecuteInput): Promise<EvaluationWorkerExecution>;
@@ -919,15 +1096,18 @@ export async function materializeCandidateInSandboxAsync(
       changeJson: input.request.changeJson });
     privateNpm = stagePinnedNpmRuntimeForEvaluation(input.worker.workerRoot);
   }
-  const managedBridge = input.worker.kind === 'tool-install'
-    ? await startPrivateManagedBridgeAsync({ workerRoot: input.worker.workerRoot,
-      dbPath: prepared.dbPath, workspacePath: prepared.workspacePath,
-      enginePort: input.worker.enginePort, ownerUserId: 900_000_001,
-      pinnedBinary }) : null;
+  const lifecycle = beginEvaluationLifecycle(input.worker.workerRoot);
+  let cleanupCertain = true;
+  let managedBridge: Awaited<ReturnType<typeof startPrivateManagedBridgeAsync>> | null = null;
   let heldoutFixture: RunningHeldOutFixture | null = null;
   let pendingRouteAttestation: PendingParentRouteAttestation | null = null;
   let parentRouteAttestation: EvaluationParentRouteAttestation | undefined;
   try {
+  managedBridge = input.worker.kind === 'tool-install'
+    ? await startPrivateManagedBridgeAsync({ workerRoot: input.worker.workerRoot,
+      dbPath: prepared.dbPath, workspacePath: prepared.workspacePath,
+      enginePort: input.worker.enginePort, ownerUserId: 900_000_001,
+      pinnedBinary }) : null;
   if (input.heldout) {
     if (!('execution' in input)) throw new Error('Held-out fixture is valid only for an execution arm');
     heldoutFixture = await startEvaluationHeldOutFixtureAsync({ workerRoot: input.worker.workerRoot,
@@ -997,68 +1177,21 @@ export async function materializeCandidateInSandboxAsync(
   });
   let result: EvaluationMaterializedConfiguration | EvaluationWorkerExecution;
   let managedObservations: Array<Record<string, unknown>> = [];
-  result = await new Promise<EvaluationMaterializedConfiguration | EvaluationWorkerExecution>((resolveResult, rejectResult) => {
-    const child = spawn('/usr/bin/sandbox-exec', ['-f', policyPath, process.execPath, modulePath], {
-      env: environment, cwd: prepared.workspacePath, stdio: ['pipe', 'pipe', 'pipe', 'pipe'], detached: true,
-    });
-    let stdout = '';
-    let stderr = '';
-    let routeAttestationOutput = '';
-    const limit = 256_000;
-    const timeout = setTimeout(() => {
-      try { process.kill(-child.pid!, 'SIGKILL'); } catch { /* already exited */ }
-    }, Math.min(input.timeoutMs ?? 30_000, 120_000));
-    child.stdout.on('data', (bytes: Buffer) => {
-      stdout += bytes.toString('utf8');
-      if (stdout.length > limit) child.kill('SIGKILL');
-    });
-    child.stderr.on('data', (bytes: Buffer) => {
-      stderr += bytes.toString('utf8');
-      if (stderr.length > limit) child.kill('SIGKILL');
-    });
-    if (pendingRouteAttestation) {
-      const routeChannel = child.stdio[3];
-      if (!routeChannel) {
-        clearTimeout(timeout);
-        child.kill('SIGKILL');
-        rejectResult(new Error('Evaluation route attestation channel is unavailable'));
-        return;
-      }
-      routeChannel.on('data', (bytes: Buffer) => {
-        routeAttestationOutput += bytes.toString('utf8');
-        if (Buffer.byteLength(routeAttestationOutput) > 4096) child.kill('SIGKILL');
-      });
-    }
-    child.on('error', (error) => { clearTimeout(timeout); rejectResult(error); });
-    child.on('close', (code, signal) => {
-      clearTimeout(timeout);
-      if (code !== 0) {
-        rejectResult(new Error(`Evaluation sandbox failed (${code}, ${signal ?? 'no-signal'}): ${stderr.slice(-2000)}`));
-        return;
-      }
-      if (pendingRouteAttestation) {
-        try { parentRouteAttestation = parentRouteAttestationFromPipe(routeAttestationOutput, pendingRouteAttestation); }
-        catch (error) { rejectResult(error); return; }
-      }
-      const marker = stdout.split('\n').find((line) => line.startsWith('RHYTHM_EVALUATION_RESULT:'));
-      if (!marker) { rejectResult(new Error('Evaluation sandbox returned no materialization receipt')); return; }
-      try {
-        resolveResult(JSON.parse(marker.slice('RHYTHM_EVALUATION_RESULT:'.length)) as
-          EvaluationMaterializedConfiguration | EvaluationWorkerExecution);
-      } catch { rejectResult(new Error('Evaluation sandbox returned malformed materialization receipt')); }
-    });
-    if (managedBridge) {
-      if (!child.pid) { rejectResult(Error('Private worker PID unavailable')); return; }
-      void managedBridge.bindWorker(child.pid).then(() => {
-        if (child.exitCode !== null || child.signalCode !== null || child.stdin.destroyed)
-          throw Error('Private worker exited before PID binding completed');
-        child.stdin.end(JSON.stringify(request));
-      }).catch((error) => {
-        try { process.kill(-child.pid!, 'SIGKILL'); } catch { /* already exited */ }
-        rejectResult(error);
-      });
-    } else child.stdin.end(JSON.stringify(request));
+  const shutdownToken = randomBytes(32).toString('hex');
+  const child = spawn('/usr/bin/sandbox-exec', ['-f', policyPath, process.execPath, modulePath], {
+    env: environment, cwd: prepared.workspacePath, stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'], detached: true,
   });
+  const { stdout, routeAttestationOutput } = await runEvaluationWorkerChildAsync(child, request, {
+    shutdownToken, timeoutMs: input.timeoutMs ?? 30_000,
+    ...(managedBridge ? { bindWorker: (pid: number) => managedBridge!.bindWorker(pid) } : {}),
+  });
+  if (pendingRouteAttestation)
+    parentRouteAttestation = parentRouteAttestationFromPipe(routeAttestationOutput, pendingRouteAttestation);
+  const marker = stdout.split('\n').find((line) => line.startsWith('RHYTHM_EVALUATION_RESULT:'));
+  if (!marker) throw new Error('Evaluation sandbox returned no materialization receipt');
+  try { result = JSON.parse(marker.slice('RHYTHM_EVALUATION_RESULT:'.length)) as
+    EvaluationMaterializedConfiguration | EvaluationWorkerExecution; }
+  catch { throw new Error('Evaluation sandbox returned malformed materialization receipt'); }
   if (managedBridge) managedObservations = await managedBridge.close();
   if ('execution' in input && 'toolEvents' in result) {
     result.managedReceiverObservations = managedObservations;
@@ -1068,10 +1201,16 @@ export async function materializeCandidateInSandboxAsync(
     result.parentRouteAttestation = parentRouteAttestation;
   }
   return result;
+  } catch (error) {
+    if ((error as { evaluationCleanupUncertain?: boolean })?.evaluationCleanupUncertain) cleanupCertain = false;
+    throw error;
   } finally {
-    // Success path closes above to collect observations; repeated close is safe.
-    await heldoutFixture?.close();
-    if (managedBridge) await managedBridge.close();
+    // Close every owned service even if a sibling shutdown fails. Pending
+    // custody remains durable whenever any close cannot be established.
+    const closures = await Promise.allSettled([heldoutFixture?.close(), managedBridge?.close()]);
+    const rejected = closures.find((value): value is PromiseRejectedResult => value.status === 'rejected');
+    if (rejected) throw cleanupUncertain('Evaluation service shutdown unconfirmed; retain worker files', rejected.reason);
+    if (cleanupCertain) lifecycle.complete();
   }
 }
 
@@ -1259,11 +1398,13 @@ export function createOrgEvaluationRuntimeAdapter(options: OrgEvaluationRuntimeA
     const id = randomUUID();
     const fixtureRoot = join(options.workerBaseRoot, `fixture-${id}`);
     const workerRoot = join(options.workerBaseRoot, `worker-${id}`);
+    const lifecycle = beginEvaluationLifecycle(workerRoot);
     const url = 'http://127.0.0.1:4796/agent-org-proposals/evaluations/provider/prepare_only/v1';
     const publication = await startPublicationForArm(input.snapshot, input.changeJson,
       input.role === 'original');
     const externalSource = await startExternalSourceForArm(input.snapshot, input.changeJson,
       input.role === 'original');
+    let cleanupCertain = true;
     try {
       const managedToolVetting = input.kind === 'tool-install' && input.role !== 'original'
         ? await vetToolInstallCandidateAsync({ changeJson: input.changeJson,
@@ -1306,11 +1447,18 @@ export function createOrgEvaluationRuntimeAdapter(options: OrgEvaluationRuntimeA
         relayToken: 'prepare-only-no-provider-access', timeoutMs: options.wallMs,
       });
       return { manifestJson: result.manifestJson, manifestHash: result.manifestHash };
+    } catch (error) {
+      cleanupCertain = !(error as { evaluationCleanupUncertain?: boolean })?.evaluationCleanupUncertain;
+      throw error;
     } finally {
       await publication?.receiver.close();
       await externalSource?.receiver.close();
-      rmSync(workerRoot, { recursive: true, force: true });
-      rmSync(fixtureRoot, { recursive: true, force: true });
+      if (cleanupCertain) {
+        lifecycle.complete();
+        assertEvaluationLifecyclesClosed(workerRoot);
+        rmSync(workerRoot, { recursive: true, force: true });
+        rmSync(fixtureRoot, { recursive: true, force: true });
+      }
     }
   };
   return {
@@ -1324,6 +1472,7 @@ export function createOrgEvaluationRuntimeAdapter(options: OrgEvaluationRuntimeA
       const id = randomUUID();
       const fixtureRoot = join(options.workerBaseRoot, `fixture-${id}`);
       const workerRoot = join(options.workerBaseRoot, `worker-${id}`);
+      const lifecycle = beginEvaluationLifecycle(workerRoot);
       const guardSentinelPath = join(options.workerBaseRoot, `guard-${id}`);
       writeFileSync(guardSentinelPath, 'guard-unchanged', { mode: 0o400 });
       const guard = createServer((_request, response) => response.end('sandbox-network-escape'));
@@ -1335,6 +1484,7 @@ export function createOrgEvaluationRuntimeAdapter(options: OrgEvaluationRuntimeA
       if (!guardAddress || typeof guardAddress === 'string') throw new Error('Evaluation guard listener unavailable');
       let lease: Awaited<ReturnType<OrgEvaluationRuntimeAdapterOptions['createLease']>> | null = null;
       let usage: OrgEvaluationTokenUsage | null = null;
+      let cleanupCertain = true;
       const publication = await startPublicationForArm(input.snapshot, input.candidate.changeJson,
         input.candidate.role === 'original');
       const externalSource = await startExternalSourceForArm(input.snapshot, input.candidate.changeJson,
@@ -1535,14 +1685,21 @@ export function createOrgEvaluationRuntimeAdapter(options: OrgEvaluationRuntimeA
             delegationProof.reason ? `; ${delegationProof.reason}` : ''}${
             managedProof?.reason ? `; ${managedProof.reason}` : ''}${
             execution.routedInconclusiveReason ? `; ${execution.routedInconclusiveReason}` : ''}` : null };
+      } catch (error) {
+        cleanupCertain = !(error as { evaluationCleanupUncertain?: boolean })?.evaluationCleanupUncertain;
+        throw error;
       } finally {
         await publication?.receiver.close();
         await externalSource?.receiver.close();
         if (lease) await options.finishLease(lease.leaseId);
         await new Promise<void>((resolveClose) => guard.close(() => resolveClose()));
-        rmSync(workerRoot, { recursive: true, force: true });
-        rmSync(fixtureRoot, { recursive: true, force: true });
-        rmSync(guardSentinelPath, { force: true });
+        if (cleanupCertain) {
+          lifecycle.complete();
+          assertEvaluationLifecyclesClosed(workerRoot);
+          rmSync(workerRoot, { recursive: true, force: true });
+          rmSync(fixtureRoot, { recursive: true, force: true });
+          rmSync(guardSentinelPath, { force: true });
+        }
         if (heldout && input.phase === 'validation' && input.candidate.role === 'final') {
           heldoutAuthority.release(input.jobId, heldout.taskKey);
         }

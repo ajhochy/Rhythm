@@ -1,5 +1,6 @@
 /** No model or API server: boots the compiled private receiver child process. */
 import { describe, expect, it } from 'vitest';
+import { assertEvaluationLifecyclesClosed, beginEvaluationLifecycle } from '../org_evaluation_runtime';
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
@@ -16,11 +17,16 @@ describeProcess('compiled private managed receiver process', () => {
       const pinnedBinary = join(workerRoot, 'opencode'); copyFileSync(process.execPath, pinnedBinary);
       const compiled = require(join(__dirname, '../../../dist/services/org_evaluation_managed_bridge_parent.js')) as
         { startPrivateManagedBridgeAsync: typeof StartBridge };
+      const lifecycle = beginEvaluationLifecycle(workerRoot);
       const bridge = await compiled.startPrivateManagedBridgeAsync({ workerRoot, dbPath,
         workspacePath, pinnedBinary, enginePort: 62125, ownerUserId: 900000001 });
       await bridge.bindWorker(process.pid);
       expect(await bridge.close()).toEqual([]);
+      lifecycle.complete();
       await expect(fetch(bridge.baseURL, { signal: AbortSignal.timeout(500) })).rejects.toThrow();
-    } finally { rmSync(workerRoot, { recursive: true, force: true }); }
+    } finally {
+      assertEvaluationLifecyclesClosed(workerRoot);
+      rmSync(workerRoot, { recursive: true, force: true });
+    }
   }, 30_000);
 });

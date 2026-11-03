@@ -3,6 +3,7 @@
  * authority and RHYTHM_ORG_EVALUATION_ROUTED_LIVE=1. Never runs by default.
  */
 import Database from 'better-sqlite3';
+import { assertEvaluationLifecyclesClosed } from '../org_evaluation_runtime';
 import express from 'express';
 import { createServer } from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -248,8 +249,9 @@ async function runScenario(input: Scenario): Promise<void> {
     if (error instanceof Error) error.message += `; structural evidence: ${path}`;
     throw error;
   } finally {
-    await new Promise<void>((ok) => server.close(() => ok()));
-    db.close();
+    try { await new Promise<void>((ok) => server.close(() => ok())); }
+    finally { db.close(); }
+    assertEvaluationLifecyclesClosed(ownedRoot);
     rmSync(ownedRoot, { recursive: true, force: true });
   }
 }

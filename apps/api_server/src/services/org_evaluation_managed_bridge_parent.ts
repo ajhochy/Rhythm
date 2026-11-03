@@ -41,6 +41,15 @@ export async function startPrivateManagedBridgeAsync(input: {
       realpathSync(input.pinnedBinary) !== input.pinnedBinary)
     throw Error('Private managed bridge engine binary is not pinned');
   const binarySha256 = createHash('sha256').update(readFileSync(input.pinnedBinary)).digest('hex');
+  const lifecycleDirectory = process.env.RHYTHM_EVALUATION_LIFECYCLE_DIR;
+  if (lifecycleDirectory) {
+    const info = lstatSync(lifecycleDirectory);
+    if (!lifecycleDirectory.startsWith('/private/tmp/') || info.isSymbolicLink() || !info.isDirectory() ||
+        realpathSync(lifecycleDirectory) !== resolve(lifecycleDirectory) ||
+        info.uid !== process.getuid?.() || (info.mode & 0o777) !== 0o700 ||
+        root === lifecycleDirectory || under(root, lifecycleDirectory))
+      throw Error('Private managed bridge lifecycle directory is not parent owned');
+  }
   const token = randomBytes(32).toString('hex');
   const modulePath = join(__dirname, 'org_evaluation_managed_bridge_process.js');
   const child: ChildProcessWithoutNullStreams = spawn(process.execPath, [modulePath], {
@@ -49,6 +58,8 @@ export async function startPrivateManagedBridgeAsync(input: {
       DB_CLIENT: 'sqlite', DB_PATH: input.dbPath,
       RHYTHM_TOOL_ARTIFACT_ROOT: join(root, 'artifacts'),
       RHYTHM_MANAGED_TOOL_ROOT: managedRoot,
+      ...(lifecycleDirectory ? { RHYTHM_EVALUATION_LIFECYCLE_DIR: lifecycleDirectory,
+        RHYTHM_EVALUATION_DOCKER_WORKER_ROOT: root } : {}),
       RHYTHM_MANAGED_CONTEXT_EXPORTS: '1' },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
@@ -57,11 +68,51 @@ export async function startPrivateManagedBridgeAsync(input: {
   let closed = false;
   let bound = false;
   let binding: { resolve(): void; reject(error: Error): void } | null = null;
+  let interrupted = false;
+  let stopping: Promise<void> | undefined;
+  let startupTimeout: ReturnType<typeof setTimeout> | undefined;
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
   const closedPromise = new Promise<void>((done) => child.once('close', () => {
-    closed = true; done();
+    closed = true;
+    if (startupTimeout) clearTimeout(startupTimeout);
+    for (const signal of signals) process.off(signal, interrupt);
+    binding?.reject(Error('Private managed bridge closed before binding'));
+    binding = null;
+    done();
   }));
+  const waitForClose = async (ms: number): Promise<boolean> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([closedPromise.then(() => true),
+        new Promise<boolean>(done => { timer = setTimeout(() => done(false), ms); })]);
+    } finally { if (timer) clearTimeout(timer); }
+  };
+  const stop = (forceInterrupt: boolean): Promise<void> => stopping ??= (async () => {
+    if (closed) return;
+    if (!forceInterrupt && child.exitCode === null && child.signalCode === null) {
+      child.stdin.end();
+      if (await waitForClose(2000)) return;
+    }
+    if (!closed && child.exitCode === null && child.signalCode === null) {
+      try { child.kill('SIGINT'); }
+      catch (cause) {
+        throw Object.assign(Error('Private managed bridge interrupt failed', { cause }),
+          { evaluationCleanupUncertain: true });
+      }
+    }
+    if (!await waitForClose(10_000))
+      throw Object.assign(Error('Private managed bridge close unconfirmed; retain worker files'),
+        { evaluationCleanupUncertain: true });
+  })();
+  const interrupt = (): void => {
+    interrupted = true;
+    binding?.reject(Error('Private managed bridge interrupted'));
+    void stop(true).catch(() => { /* caller awaits this same shutdown */ });
+  };
+  for (const signal of signals) process.on(signal, interrupt);
+  child.stderr.on('data', () => { /* drain owned child diagnostics without retaining sensitive bytes */ });
   const ready = new Promise<number>((resolveReady, rejectReady) => {
-    const timeout = setTimeout(() => rejectReady(Error('Private managed bridge did not start')), 8000);
+    const timeout = startupTimeout = setTimeout(() => rejectReady(Error('Private managed bridge did not start')), 8000);
     const fail = (error: Error) => { clearTimeout(timeout); rejectReady(error); };
     child.once('error', fail);
     child.once('exit', (code) => fail(Error(`Private managed bridge exited ${code}`)));
@@ -93,17 +144,23 @@ export async function startPrivateManagedBridgeAsync(input: {
       }
     });
   });
-  child.stdin.write(JSON.stringify({ ...input, workerRoot: root, managedRoot,
-    binarySha256, token }) + '\n');
+  // A synchronous stdin failure can precede the await below; close may still
+  // reject readiness while its exact-child cleanup is being awaited.
+  void ready.catch(() => {});
   let port: number;
-  try { port = await ready; }
+  try {
+    child.stdin.write(JSON.stringify({ ...input, workerRoot: root, managedRoot,
+      binarySha256, token }) + '\n');
+    port = await ready;
+    if (interrupted) throw Error('Private managed bridge interrupted');
+  }
   catch (error) {
-    if (child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already exited */ } }
+    await stop(true);
     throw error;
   }
   return { baseURL: `http://127.0.0.1:${port}`, port, token,
     bindWorker: async (pid) => {
-      if (bound || binding || closed || !Number.isSafeInteger(pid) || pid <= 1)
+      if (interrupted || bound || binding || closed || !Number.isSafeInteger(pid) || pid <= 1)
         throw Error('Private worker binding is invalid');
       try { await new Promise<void>((resolveBound, rejectBound) => {
         const timeout = setTimeout(() => rejectBound(Error('Private worker binding timed out')), 5000);
@@ -113,21 +170,13 @@ export async function startPrivateManagedBridgeAsync(input: {
         };
         child.stdin.write(JSON.stringify({ bindWorkerPid: pid }) + '\n');
       }); } catch (error) {
-        if (child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already exited */ } }
-        await closedPromise;
+        await stop(true);
         throw error;
       }
     },
     close: async () => {
-      if (!closed) child.stdin.end();
-      await Promise.race([
-        closedPromise,
-        new Promise<void>((done) => setTimeout(done, 2000)),
-      ]);
-      if (!closed && child.pid) {
-        try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already exited */ }
-        await closedPromise;
-      }
+      await stop(false);
+      if (interrupted) throw Error('Private managed bridge interrupted');
       if (!observations) throw Error('Private managed bridge did not return an observation ledger');
       return observations;
     },

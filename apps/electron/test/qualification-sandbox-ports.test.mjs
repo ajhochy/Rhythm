@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createContext, SourceTextModule, SyntheticModule } from 'node:vm';
@@ -246,4 +246,56 @@ test('sandbox-port-c34: ordinary launches preserve explicit Engraph configuratio
   };
   const child = childEnvironment(ns, authority, inherited);
   for (const [key, value] of Object.entries(inherited)) assert.equal(child[key], value);
+});
+
+test('sandbox-port-c35: inherited temporary paths cannot escape the synthetic fixture', async (t) => {
+  // Regression: the engine eagerly uses os.tmpdir()/opencode, even for --version.
+  const authority = fixture(t);
+  const ns = await loadAgentServer(authority);
+  const inherited = { TMPDIR: '/operator-runtime/tmpdir', TMP: '/operator-runtime/tmp', TEMP: '/operator-runtime/temp' };
+  const child = childEnvironment(ns, authority, inherited);
+  for (const key of Object.keys(inherited)) assert.equal(child[key], join(authority.root, 'tmp'));
+});
+
+test('sandbox-port-c36: synthetic temporary storage exists privately before the child starts', async (t) => {
+  const authority = fixture(t);
+  const ns = await loadAgentServer(authority);
+  childEnvironment(ns, authority);
+  const temporary = join(authority.root, 'tmp');
+  const info = lstatSync(temporary);
+  assert.equal(info.isDirectory(), true);
+  assert.equal(info.isSymbolicLink(), false);
+  assert.equal(info.mode & 0o777, 0o700);
+  assert.equal(info.uid, process.getuid());
+  assert.equal(realpathSync(temporary), temporary);
+  // A normal owned restart accepts the same directory rather than replacing it.
+  assert.equal(childEnvironment(ns, authority).TMPDIR, temporary);
+});
+
+test('sandbox-port-c37: ordinary launches preserve temporary settings without creating fixture storage', async (t) => {
+  const authority = fixture(t, { manifest: false });
+  const ns = await loadAgentServer(authority);
+  const inherited = { TMPDIR: '/ordinary/tmpdir', TMP: '/ordinary/tmp', TEMP: '/ordinary/temp' };
+  const child = childEnvironment(ns, authority, inherited);
+  for (const [key, value] of Object.entries(inherited)) assert.equal(child[key], value);
+  assert.equal(existsSync(join(authority.root, 'tmp')), false);
+});
+
+test('sandbox-port-c38: a symlinked synthetic temporary directory is refused', async (t) => {
+  // Regression: an existing fixture/tmp link can defeat the environment's lexical containment.
+  const authority = fixture(t);
+  const target = join(authority.root, 'alternate');
+  mkdirSync(target, { mode: 0o700 });
+  symlinkSync(target, join(authority.root, 'tmp'));
+  const ns = await loadAgentServer(authority);
+  assert.throws(() => childEnvironment(ns, authority), /qualification temporary directory/i);
+  assert.equal(lstatSync(target).mode & 0o777, 0o700);
+});
+
+test('sandbox-port-c39: non-private synthetic temporary storage is refused rather than adopted', async (t) => {
+  const authority = fixture(t);
+  mkdirSync(join(authority.root, 'tmp'), { mode: 0o755 });
+  chmodSync(join(authority.root, 'tmp'), 0o755);
+  const ns = await loadAgentServer(authority);
+  assert.throws(() => childEnvironment(ns, authority), /qualification temporary directory/i);
 });

@@ -109,20 +109,22 @@
  *     `node` user.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 
 import type { ToolSafetyReportInput } from '../models/tool_safety_report';
 import { isSafePackageSource, isSafeToolName } from './tool_install_safety';
@@ -346,6 +348,9 @@ export async function vetToolInSandboxAsync(
   try {
     observation = await runtime.runAsync(input.candidate, input.scenarioIds);
   } catch (err) {
+    // Evaluation custody must reach the outer owner; a verdict cannot authorize
+    // deleting files that an unconfirmed Docker container may still be using.
+    if (err && typeof err === 'object' && 'evaluationCleanupUncertain' in err && err.evaluationCleanupUncertain === true) throw err;
     return unavailableOutcome(classifyFailureReason(err));
   }
 
@@ -841,6 +846,95 @@ function parseObservation(
   };
 }
 
+export interface EvaluationDockerLifecycle {
+  directory: string;
+  workerRoot: string;
+}
+
+function dockerCleanupUncertain(): Error & { evaluationCleanupUncertain: true } {
+  return Object.assign(new Error('Evaluation Docker cleanup unconfirmed; retain worker files'),
+    { evaluationCleanupUncertain: true as const });
+}
+
+/** Only the trusted evaluation parent can complete custody. No ambient opt-in. */
+export function beginEvaluationDockerCustody(input: EvaluationDockerLifecycle & {
+  containerName: string; mountSource: string; dockerBinary?: string;
+}): { dockerArgs: string[]; close(): void } {
+  const under = (root: string, child: string): boolean => {
+    const suffix = relative(root, child);
+    return !!suffix && suffix !== '..' && !suffix.startsWith('../') && !isAbsolute(suffix);
+  };
+  try {
+    for (const directory of [input.directory, input.workerRoot]) {
+      const info = lstatSync(directory);
+      if (!isAbsolute(directory) || !info.isDirectory() || info.isSymbolicLink() || info.uid !== process.getuid?.() ||
+          (info.mode & 0o777) !== 0o700 || realpathSync(directory) !== resolve(directory)) throw dockerCleanupUncertain();
+    }
+    if (input.directory === input.workerRoot || under(input.workerRoot, input.directory) ||
+        !under(input.workerRoot, input.mountSource) || realpathSync(input.mountSource) !== resolve(input.mountSource) ||
+        !/^rhythm-[a-z0-9-]+$/.test(input.containerName)) throw dockerCleanupUncertain();
+  } catch { throw dockerCleanupUncertain(); }
+  const nonce = randomUUID();
+  const marker = join(input.directory, `lifecycle-${nonce}.json`);
+  // Outside the candidate's bind mount; this path is evidence, never sole deletion authority.
+  const cidFile = join(input.workerRoot, `.rhythm-docker-${nonce}.cid`);
+  const labelKey = 'org.rhythm.evaluation.custody';
+  const docker = { containerName: input.containerName, labelKey, labelValue: nonce,
+    cidFile, mountSource: input.mountSource, containerId: null as string | null };
+  const record = { schemaVersion: 1, workerRoot: input.workerRoot, status: 'pending', kind: 'docker', docker };
+  writeFileSync(marker, JSON.stringify(record) + '\n', { flag: 'wx', mode: 0o600 });
+  const command = (args: string[]): string => {
+    const result = spawnSync(input.dockerBinary ?? 'docker', args, { encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 });
+    if (result.error || result.status !== 0 || typeof result.stdout !== 'string') throw dockerCleanupUncertain();
+    return result.stdout;
+  };
+  const list = (filter: string): string | null => {
+    const output = command(['ps', '-a', '--no-trunc', '--filter', filter, '--format', '{{.ID}}']).trim();
+    if (output && !/^[a-f0-9]{64}$/.test(output)) throw dockerCleanupUncertain();
+    return output || null;
+  };
+  let closed = false;
+  return {
+    dockerArgs: ['--label', `${labelKey}=${nonce}`, '--cidfile', cidFile],
+    close() {
+      if (closed) return;
+      try {
+        let cid: string | null = null;
+        if (existsSync(cidFile)) {
+          const info = lstatSync(cidFile);
+          if (!info.isFile() || info.isSymbolicLink() || info.uid !== process.getuid?.() || info.size > 65) throw dockerCleanupUncertain();
+          cid = readFileSync(cidFile, 'utf8').trim();
+          if (!/^[a-f0-9]{64}$/.test(cid)) throw dockerCleanupUncertain();
+        }
+        const nameFilter = `name=^/${input.containerName}$`;
+        const namedId = list(nameFilter);
+        if (namedId && cid && namedId !== cid) throw dockerCleanupUncertain();
+        const id = namedId ?? (cid ? list(`id=${cid}`) : null);
+        if (id) {
+          if (cid && id !== cid) throw dockerCleanupUncertain();
+          const rows = JSON.parse(command(['inspect', '--type', 'container', id]));
+          const item = Array.isArray(rows) && rows.length === 1 ? rows[0] : null;
+          if (!item || item.Id !== id || item.Name !== `/${input.containerName}` ||
+              item.Config?.Labels?.[labelKey] !== nonce || !Array.isArray(item.Mounts) ||
+              !item.Mounts.some((mount: { Source?: unknown }) => mount.Source === input.mountSource)) throw dockerCleanupUncertain();
+          docker.containerId = id;
+          writeFileSync(marker, JSON.stringify(record) + '\n', { mode: 0o600 });
+          // Intermediate errors are acceptable only if the final daemon queries
+          // positively prove absence (for example --rm won the removal race).
+          for (const args of [['kill', id], ['rm', '-f', id]]) {
+            try { command(args); } catch { /* final absence remains mandatory */ }
+          }
+          if (list(`id=${id}`) || list(nameFilter)) throw dockerCleanupUncertain();
+        } else if (cid) docker.containerId = cid;
+        else throw dockerCleanupUncertain(); // A killed create request may still be pending in the daemon.
+        writeFileSync(marker, JSON.stringify({ ...record, status: 'complete' }) + '\n', { mode: 0o600 });
+        closed = true;
+      } catch { throw dockerCleanupUncertain(); }
+    },
+  };
+}
+
 export interface DockerSandboxRuntimeOptions {
   /** Override for tests only — a nonexistent binary genuinely exercises the "Docker unavailable" path. */
   dockerBinary?: string;
@@ -852,6 +946,8 @@ export interface DockerSandboxRuntimeOptions {
   onContainerName?: (containerName: string) => void;
   /** Code-owned artifact store used only for immutable local-tarball vetting. */
   artifactRoot?: string;
+  /** Evaluation-only durable ownership; ordinary tool vetting is unchanged. */
+  evaluationLifecycle?: EvaluationDockerLifecycle;
 }
 
 export class DockerSandboxRuntime implements SandboxRuntime {
@@ -860,6 +956,7 @@ export class DockerSandboxRuntime implements SandboxRuntime {
   private readonly timeoutMs: number;
   private readonly onContainerName?: (containerName: string) => void;
   private readonly artifactRoot?: string;
+  private readonly evaluationLifecycle?: EvaluationDockerLifecycle;
 
   constructor(opts: DockerSandboxRuntimeOptions = {}) {
     this.dockerBinary = opts.dockerBinary ?? 'docker';
@@ -867,6 +964,7 @@ export class DockerSandboxRuntime implements SandboxRuntime {
     this.timeoutMs = opts.timeoutMs ?? SANDBOX_TIMEOUT_MS;
     this.onContainerName = opts.onContainerName;
     this.artifactRoot = opts.artifactRoot;
+    this.evaluationLifecycle = opts.evaluationLifecycle;
   }
 
   async isAvailableAsync(): Promise<boolean> {
@@ -916,13 +1014,16 @@ export class DockerSandboxRuntime implements SandboxRuntime {
 
     const containerName = `rhythm-d1-vet-${randomBytes(4).toString('hex')}`;
     this.onContainerName?.(containerName);
+    const custody = this.evaluationLifecycle ? beginEvaluationDockerCustody({
+      ...this.evaluationLifecycle, containerName, mountSource: vetDir, dockerBinary: this.dockerBinary,
+    }) : undefined;
 
     try {
       // Observer setup happens BEFORE the container ever starts, and its
       // failure is never treated as "no sentinels" — see SandboxObserverError.
       const sentinelBaselines = setupCredentialSentinels(sentinelDir);
       const capabilityProbe = setupObserverCapabilityProbe(sentinelDir);
-      await this.runContainer(containerName, vetDir, sentinelDir, localArtifact?.path);
+      await this.runContainer(containerName, vetDir, sentinelDir, localArtifact?.path, custody?.dockerArgs);
       // Proof is read from the HOST after container exit. It must advance
       // because the code-owned runner read the probe before candidate code;
       // otherwise the credential observer is unavailable, not silently zero.
@@ -934,11 +1035,12 @@ export class DockerSandboxRuntime implements SandboxRuntime {
       // sentinel's evidence can no longer be read back.
       return parseObservation(outDir, scenarioIds, Date.now() - start, credentialAccess);
     } finally {
+      custody?.close();
       rmSync(scratchDir, { recursive: true, force: true });
     }
   }
 
-  private async runContainer(containerName: string, vetDir: string, sentinelDir: string, localArtifactPath?: string): Promise<void> {
+  private async runContainer(containerName: string, vetDir: string, sentinelDir: string, localArtifactPath?: string, custodyArgs?: string[]): Promise<void> {
     try {
       await new Promise<void>((resolve, reject) => {
         let timedOut = false;
@@ -951,6 +1053,7 @@ export class DockerSandboxRuntime implements SandboxRuntime {
             'never',
             '--name',
             containerName,
+            ...(custodyArgs ?? []),
             '--network',
             'none',
             '--cap-drop',
@@ -985,12 +1088,15 @@ export class DockerSandboxRuntime implements SandboxRuntime {
           timedOut = true;
           proc.kill('SIGKILL');
         }, this.timeoutMs);
+        let spawnError: Error | undefined;
         proc.on('error', (err) => {
           clearTimeout(timer);
-          reject(err);
+          if (custodyArgs) spawnError = err; // Wait for the owned CLI's close event before custody cleanup.
+          else reject(err);
         });
         proc.on('close', (code, signal) => {
           clearTimeout(timer);
+          if (spawnError) { reject(spawnError); return; }
           // A signal-terminated (or timer-killed) `docker run` CLIENT
           // process proves nothing about the container's own completion —
           // never resolve normally here (see module doc comment: fail
@@ -1016,8 +1122,10 @@ export class DockerSandboxRuntime implements SandboxRuntime {
       // Unconditional teardown, targeting ONLY this exact container name —
       // see module doc comment for why this is required even with `--rm`
       // and even on the happy path, and never a prefix-wide sweep.
-      spawnSync(this.dockerBinary, ['kill', containerName], { stdio: 'ignore' });
-      spawnSync(this.dockerBinary, ['rm', '-f', containerName], { stdio: 'ignore' });
+      if (!custodyArgs) {
+        spawnSync(this.dockerBinary, ['kill', containerName], { stdio: 'ignore' });
+        spawnSync(this.dockerBinary, ['rm', '-f', containerName], { stdio: 'ignore' });
+      }
     }
   }
 }

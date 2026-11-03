@@ -9,7 +9,7 @@
 // RHYTHM_SHELL_USER_DATA; main.mjs never starts this service for --smoke runs.
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
@@ -313,6 +313,18 @@ export function buildEnvironment({ baseEnv, port, enginePort, dbPathValue, human
         for (const key of ['RHYTHM_AGENT_URL', 'RHYTHM_API_URL', 'RHYTHM_API_BASE', 'RHYTHM_PRODUCTION_API_URL', 'PROD_API_URL', 'RHYTHM_CLOUD_API_URL']) env[key] = apiBase;
       }
       env.HOME=join(m.fixtureRoot,'home');
+      // Engine imports create os.tmpdir()/opencode before command handling.
+      // Keep attachments and other temporary work away from the running app.
+      const temporary = join(m.fixtureRoot, 'tmp');
+      try { mkdirSync(temporary, { mode: 0o700 }); }
+      catch (error) { if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'EEXIST') throw error; }
+      const temporaryInfo = lstatSync(temporary);
+      if (!temporaryInfo.isDirectory() || temporaryInfo.isSymbolicLink() || realpathSync(temporary) !== temporary
+        || temporaryInfo.uid !== process.getuid?.() || (temporaryInfo.mode & 0o777) !== 0o700)
+        throw new Error('qualification temporary directory ownership invalid');
+      env.TMPDIR = temporary;
+      env.TMP = temporary;
+      env.TEMP = temporary;
       delete env.RHYTHM_RELAY_URLS;delete env.RHYTHM_RELAY_BEARER;
       // Test-only relay hop: a fixture-declared loopback stub, never an inherited or production relay.
       const relay=qualificationRelayLoopback(m);if(relay){env.RHYTHM_RELAY_URLS=relay.url;env.RHYTHM_RELAY_BEARER=relay.bearer;}

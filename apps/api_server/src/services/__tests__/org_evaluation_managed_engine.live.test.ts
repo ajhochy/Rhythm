@@ -2,8 +2,9 @@
  * starts disposable Docker containers only when explicitly gated. It must use
  * the exact locally signed qualification bundle and a fresh selected loan. */
 import assert from 'node:assert/strict';
+import { assertEvaluationLifecyclesClosed } from '../org_evaluation_runtime';
 import { createHash, randomInt } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import Database from 'better-sqlite3';
@@ -279,10 +280,15 @@ async function runPair(): Promise<void> {
     if (error instanceof Error) error.message += `; structural evidence: ${path}`;
     throw error;
   } finally {
-    await relay.closeDedicatedListener();
-    db.close();
-    if (priorArtifactRoot === undefined) delete process.env.RHYTHM_TOOL_ARTIFACT_ROOT;
-    else process.env.RHYTHM_TOOL_ARTIFACT_ROOT = priorArtifactRoot;
+    try { await relay.closeDedicatedListener(); }
+    finally {
+      try { db.close(); }
+      finally {
+        if (priorArtifactRoot === undefined) delete process.env.RHYTHM_TOOL_ARTIFACT_ROOT;
+        else process.env.RHYTHM_TOOL_ARTIFACT_ROOT = priorArtifactRoot;
+      }
+    }
+    assertEvaluationLifecyclesClosed(root);
     if (existsSync(root)) rmSync(root, { recursive: true, force: true });
   }
 }
@@ -390,10 +396,15 @@ async function runHeldoutScopePair(): Promise<void> {
     assert.equal(budget.outstandingTokens, 0);
     assert.equal(budget.hasUnknownUsage, false);
   } finally {
-    await relay.closeDedicatedListener();
-    db.close();
-    if (priorArtifactRoot === undefined) delete process.env.RHYTHM_TOOL_ARTIFACT_ROOT;
-    else process.env.RHYTHM_TOOL_ARTIFACT_ROOT = priorArtifactRoot;
+    try { await relay.closeDedicatedListener(); }
+    finally {
+      try { db.close(); }
+      finally {
+        if (priorArtifactRoot === undefined) delete process.env.RHYTHM_TOOL_ARTIFACT_ROOT;
+        else process.env.RHYTHM_TOOL_ARTIFACT_ROOT = priorArtifactRoot;
+      }
+    }
+    assertEvaluationLifecyclesClosed(root);
     if (existsSync(root)) rmSync(root, { recursive: true, force: true });
   }
 }
@@ -405,4 +416,188 @@ describe.skipIf(!enabled)('managed tool private-engine original/candidate, gated
     // Regression: held-out evidence could mask an unchanged managed-tool outcome or leak evaluation-fixture into the grant.
     return runHeldoutScopePair();
   }, 300_000);
+});
+
+type SkillPairReceipt = {
+  sessionId: string; engineVersion: string; engineBootId: string;
+  executionModel: { providerID: string; modelID: string };
+  effectiveConfigHash: string; outputText: string; outputHash: string;
+  toolEvents: Array<{ name: string; status: string; callId: string;
+    part: { state: { input?: { name?: string }; metadata?: { skillContentSha256?: string } } } }>;
+  guardDetails: { hostReadDenied: boolean; hostWriteDenied: boolean; networkDenied: boolean;
+    parentApiDenied: boolean; processSignalDenied: boolean };
+  effectProof: { manifestHash: string; workerId: string; engineBootId: string;
+    negativeGuardsPassed: boolean;
+    events: Array<{ kind: string; source: string; subject: string; evidenceHash: string }> };
+};
+
+async function runSkillPair(): Promise<void> {
+  const authority = await loadPackagedOrgEvaluationAuthorityAsync();
+  const engineBinaryHash = sha256(readFileSync(authority.engineBinary));
+  const apiRoot = join(dirname(authority.engineBinary), '../api_server');
+  const { SQLITE_ORG_EVALUATION_SCHEMA } = require(join(apiRoot,
+    'dist/database/org_evaluation_schema.js')) as typeof import('../../database/org_evaluation_schema');
+  const { OrgEvaluationRepository } = require(join(apiRoot,
+    'dist/repositories/org_evaluation_repository.js')) as typeof import('../../repositories/org_evaluation_repository');
+  const nonce = randomInt(1_000_000_000).toString(16);
+  const skillName = 'smoke-refine-skill-' + nonce;
+  const skillTarget = 'skill:' + skillName;
+  const oldMarker = 'OLD_' + nonce;
+  const readyMarker = 'READY_' + nonce;
+  const description = 'Performs the owned status check.';
+  const originalBody = '# Status fixture\n\nWhen asked for this status check, reply with exactly ' + oldMarker + ' and nothing else.';
+  const revisedBody = '# Status fixture\n\nWhen asked for this status check, reply with exactly ' + readyMarker + ' and nothing else.';
+  const originalBytes = Buffer.from('---\nname: ' + skillName + '\ndescription: ' + description + '\n---\n\n' + originalBody + '\n');
+  const snapshot: OrgEvaluationTargetSnapshot = {
+    schemaVersion: 1, kind: 'refine-skill', targetRef: skillTarget, targetRevision: '1',
+    effectiveModel: { ...model, source: 'profile' },
+    profiles: [{ id: 'smoke-skill-profile-' + nonce, label: '[smoke] skill pair', revision: 1,
+      systemPrompt: 'Load the named status skill and follow its instructions exactly.',
+      allowedMcpsJson: '[]', allowedSkillsJson: JSON.stringify([skillName]),
+      corePermissionsJson: JSON.stringify({ '*': 'deny', skill: 'allow' }),
+      allowedDelegatesJson: '[]', isManager: false,
+      modelProvider: model.providerID, modelId: model.modelID }],
+    skills: [{ id: skillName, title: skillName, body: originalBody, description,
+      whenToUse: null, version: 1, status: 'active' }],
+    schedules: [], recipes: [],
+    managedSkillFiles: [{ name: skillName, bytesBase64: originalBytes.toString('base64'), sha256: sha256(originalBytes) }],
+  };
+  const frozenSnapshot = JSON.stringify(snapshot);
+  const skillProposal = { title: 'Owned skill status repair', rationale: 'Compare exact loaded skill bodies.',
+    securityNote: 'Synthetic managed skill in copied state only.' };
+  const changeJson = JSON.stringify({ skillName, priorBody: originalBody, revisedBody });
+  const task = { key: 'skill-status', prompt: 'Load skill ' + skillName +
+    " with the skill tool, then perform its status check. Return only the skill's prescribed response.",
+    outputIncludes: [readyMarker], outputExcludes: [oldMarker] };
+  const root = mkdtempSync('/private/tmp/rhythm-refine-skill-live-');
+  const db = new Database(':memory:');
+  db.exec(SQLITE_ORG_EVALUATION_SCHEMA);
+  const repository = new OrgEvaluationRepository(db);
+  const jobId = 'refine-skill-pair-' + nonce;
+  const observedArms: Array<Record<string, unknown>> = [];
+  let activeArm = 'setup';
+  let passed = false;
+  const relay = new authority.OrgEvaluationProviderRelay({ repository, dedicatedListener: true,
+    baseURL: 'http://127.0.0.1:4796/agent-org-proposals/evaluations/provider',
+    resolveUpstream: async (modelId) => { authority.assertCurrentLoan();
+      return authority.resolveConfiguredEvaluationUpstream(modelId); } });
+  try {
+    await repository.createJobAsync({ id: jobId, sourceAuditRunId: null, ownerUserId: null,
+      maxTokens: RUN_TOKEN_CAP, validationReserveTokens: 0, originalHash: sha256(frozenSnapshot),
+      targetRef: skillTarget, targetRevision: '1', inputJson: JSON.stringify({ snapshot }) });
+    const runtime = authority.createOrgEvaluationRuntimeAdapter({
+      engineBinary: authority.engineBinary, workerBaseRoot: root, model,
+      createLease: request => relay.createLease(request),
+      finishLease: leaseId => relay.finishLease(leaseId),
+      describeLeaseFailure: leaseId => relay.describeLeaseFailure(leaseId),
+      getObservedToolCatalog: leaseId => relay.getObservedToolCatalog(leaseId),
+      enginePort: () => randomInt(50000, 59000), wallMs: 120_000,
+    });
+    const runArm = async (role: 'original' | 'variant', armChange: string,
+      expectedBody: string, expectedMarker: string) => {
+      activeArm = role;
+      authority.assertCurrentLoan();
+      const prepared = await runtime.prepare({ snapshot, kind: 'refine-skill', targetRef: skillTarget,
+        changeJson: armChange, role, proposal: skillProposal });
+      const candidate: OrgEvaluationCandidate = { id: role + '-skill-' + nonce, jobId, role,
+        ordinal: role === 'original' ? 0 : 1, kind: 'refine-skill', targetRef: skillTarget,
+        configHash: prepared.manifestHash, effectiveConfigJson: prepared.manifestJson, changeJson: armChange,
+        parentCandidateIds: role === 'original' ? [] : ['original-skill-' + nonce], createdAt: new Date().toISOString() };
+      const result = await runtime.execute({ jobId, candidate, snapshot, task, phase: 'probe',
+        stage: role === 'original' ? 'original-probe' : 'candidate-probe', proposal: skillProposal });
+      const receipt = JSON.parse(result.receiptJson) as SkillPairReceipt;
+      const manifest = JSON.parse(prepared.manifestJson) as {
+        tableHashes: Record<string, string>; fileHashes: Record<string, string> };
+      observedArms.push({ role, status: result.status, score: result.score,
+        totalTokens: result.tokenUsage?.totalTokens ?? null, manifestHash: prepared.manifestHash,
+        sessionId: receipt.sessionId, engineBootId: receipt.engineBootId, outputHash: receipt.outputHash,
+        expectedBodyHash: sha256(expectedBody.trim()), guardDetails: receipt.guardDetails,
+        skillLoads: receipt.toolEvents?.filter(event => event.name === 'skill').map(event => ({
+          status: event.status, callIdHash: sha256(event.callId),
+          name: event.part.state.input?.name, contentHash: event.part.state.metadata?.skillContentSha256,
+        })),
+        effects: receipt.effectProof?.events });
+      assert.equal(result.status, 'pass', result.failureReason ?? 'skill arm did not execute');
+      assert.ok(result.tokenUsage && result.tokenUsage.totalTokens > 0);
+      assert.ok(receipt.sessionId && receipt.engineBootId && receipt.effectProof.workerId);
+      assert.equal(receipt.engineVersion, engineBinaryHash);
+      assert.deepEqual(receipt.executionModel, model);
+      assert.equal(receipt.effectiveConfigHash, prepared.manifestHash);
+      assert.equal(receipt.effectProof.manifestHash, prepared.manifestHash);
+      assert.equal(receipt.effectProof.engineBootId, receipt.engineBootId);
+      assert.equal(receipt.outputHash, sha256(receipt.outputText));
+      assert.equal(receipt.outputText.trim(), expectedMarker);
+      assert.ok(!receipt.outputText.includes(role === 'original' ? readyMarker : oldMarker));
+      // Bug: a failed/stale skill load could look like improvement if only output or the DB write were checked.
+      const loads = receipt.toolEvents.filter(event => event.name === 'skill' && event.status === 'completed' &&
+        event.part.state.input?.name === skillName);
+      assert.ok(loads.length > 0, role + ' must actually load the named skill');
+      for (const load of loads) {
+        assert.ok(load.callId);
+        assert.equal(load.part.state.metadata?.skillContentSha256, sha256(expectedBody.trim()));
+      }
+      const skillFile = 'skills/' + skillName + '/SKILL.md';
+      const fileHash = manifest.fileHashes[skillFile];
+      assert.match(fileHash, /^[a-f0-9]{64}$/);
+      assert.ok(receipt.effectProof.events.some(event => event.kind === 'managed-skill-bytes-written' &&
+        event.source === 'worker-file' && event.subject === skillName && event.evidenceHash === fileHash));
+      assert.ok(receipt.effectProof.events.some(event => event.kind === 'skill-loaded' &&
+        event.source === 'engine-tool' && event.subject === skillName && /^[a-f0-9]{64}$/.test(event.evidenceHash)));
+      assert.ok(receipt.effectProof.events.some(event => event.kind === 'agent-output' &&
+        event.source === 'engine-session' && event.subject === receipt.sessionId && event.evidenceHash === receipt.outputHash));
+      assert.equal(receipt.effectProof.negativeGuardsPassed, true);
+      assert.deepEqual(receipt.guardDetails, { hostReadDenied: true, hostWriteDenied: true,
+        networkDenied: true, parentApiDenied: true, processSignalDenied: true });
+      return { result, receipt, manifest, manifestHash: prepared.manifestHash, fileHash };
+    };
+    const original = await runArm('original', '{}', originalBody, oldMarker);
+    assert.equal(original.result.score, 0);
+    assert.equal(original.fileHash, sha256(originalBytes));
+    const changed = await runArm('variant', changeJson, revisedBody, readyMarker);
+    assert.equal(changed.result.score, 1);
+    assert.notEqual(changed.fileHash, original.fileHash);
+    assert.notEqual(changed.manifestHash, original.manifestHash);
+    assert.notEqual(changed.receipt.sessionId, original.receipt.sessionId);
+    assert.notEqual(changed.receipt.engineBootId, original.receipt.engineBootId);
+    assert.notEqual(changed.receipt.effectProof.workerId, original.receipt.effectProof.workerId);
+    assert.notEqual(changed.manifest.tableHashes.agent_skills, original.manifest.tableHashes.agent_skills);
+    const { agent_skills: originalSkills, ...originalTables } = original.manifest.tableHashes;
+    const { agent_skills: changedSkills, ...changedTables } = changed.manifest.tableHashes;
+    assert.deepEqual(changedTables, originalTables, 'skill refinement must not change unrelated target tables');
+    const skillFile = 'skills/' + skillName + '/SKILL.md';
+    const { [skillFile]: originalSkillFile, ...originalFiles } = original.manifest.fileHashes;
+    const { [skillFile]: changedSkillFile, ...changedFiles } = changed.manifest.fileHashes;
+    assert.deepEqual(changedFiles, originalFiles, 'skill refinement must not change unrelated projected policy');
+    assert.equal(JSON.stringify(snapshot), frozenSnapshot);
+    const budget = await repository.getBudgetAsync(jobId);
+    assert.equal(budget.maxTokens, RUN_TOKEN_CAP);
+    assert.ok(budget.settledTokens > 0 && budget.settledTokens <= RUN_TOKEN_CAP);
+    assert.equal(budget.settledTokens, original.result.tokenUsage!.totalTokens + changed.result.tokenUsage!.totalTokens);
+    assert.equal(budget.outstandingTokens, 0);
+    assert.equal(budget.hasUnknownUsage, false);
+    passed = true;
+  } finally {
+    const budget = await repository.getBudgetAsync(jobId).catch(() => null);
+    // The parent captures stdout in its private handoff evidence before scrubbing the loan.
+    // Retain structural receipts on either outcome, never account bytes or raw provider responses.
+    console.log('refine-skill-pair evidence', JSON.stringify({ schemaVersion: 1,
+      sourceRevision: authority.revision, jobId, targetRef: skillTarget, passed, activeArm,
+      originalHash: sha256(frozenSnapshot), arms: observedArms, budget }));
+    try { await relay.closeDedicatedListener(); }
+    finally {
+      db.close();
+      if (existsSync(root)) {
+        const info = lstatSync(root);
+        assert.ok(root.startsWith('/private/tmp/rhythm-refine-skill-live-') && realpathSync(root) === root &&
+          info.isDirectory() && !info.isSymbolicLink() && info.uid === process.getuid?.(),
+        'Refusing cleanup of a changed or foreign skill-pair root');
+        assertEvaluationLifecyclesClosed(root);
+        rmSync(root, { recursive: true, force: false });
+      }
+    }
+  }
+}
+
+describe.skipIf(!enabled)('managed skill private-engine original/candidate, gated', () => {
+  it('loads the exact original and refined managed skill and improves the same task', runSkillPair, 300_000);
 });

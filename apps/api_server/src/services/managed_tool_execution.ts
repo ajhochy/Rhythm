@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import type { ActivatedManagedTool } from './tool_install_apply';
 import { validateImmutableLocalTarballBytes } from './tool_install_artifact';
 import { isSafeToolName } from './tool_install_safety';
+import { beginEvaluationDockerCustody } from './tool_sandbox_vetter';
 
 export interface ManagedToolArguments { argv: string[]; stdin: string }
 export interface ManagedToolExecutionResult {
@@ -46,9 +47,14 @@ export async function invokeManagedToolDockerAsync(tool: ActivatedManagedTool,
   rawArguments: unknown): Promise<ManagedToolExecutionResult> {
   const args = validateManagedToolArguments(rawArguments);
   if (!isSafeToolName(tool.toolName) || !/^[a-f0-9]{64}$/.test(tool.artifactDigest)) throw new Error('Invalid approved tool');
+  const lifecycleDirectory = process.env.RHYTHM_EVALUATION_LIFECYCLE_DIR;
+  const workerRoot = process.env.RHYTHM_EVALUATION_DOCKER_WORKER_ROOT;
+  if (!!lifecycleDirectory !== !!workerRoot) throw new Error('Evaluation Docker custody metadata is incomplete');
   const scratch = mkdtempSync(join(tmpdir(), 'rhythm-managed-tool-run-'));
   const archive = join(scratch, 'artifact.tgz');
   const container = `rhythm-managed-tool-${randomBytes(8).toString('hex')}`;
+  let custody: ReturnType<typeof beginEvaluationDockerCustody> | undefined;
+  let cliCloseCertain = true;
   try {
     copyFileSync(tool.artifactPath, archive);
     // Validate the exact private copy that will be mounted. Later changes to
@@ -56,32 +62,65 @@ export async function invokeManagedToolDockerAsync(tool: ActivatedManagedTool,
     if (!validateImmutableLocalTarballBytes(readFileSync(archive), tool.artifactDigest, tool.toolName))
       throw new Error('Approved tool bytes changed');
     chmodSync(archive, 0o444);
+    if (lifecycleDirectory && workerRoot) custody = beginEvaluationDockerCustody({
+      directory: lifecycleDirectory, workerRoot, containerName: container, mountSource: archive,
+    });
     const bytes = await new Promise<string>((resolveRun, reject) => {
       const child = spawn('docker', ['run', '--rm', '-i', '--pull', 'never', '--name', container,
+        ...(custody?.dockerArgs ?? []),
         '--network', 'none', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
         '--pids-limit', '128', '--memory', '256m', '--cpus', '1', '--read-only',
         '--tmpfs', '/tmp:rw,size=64m,mode=1777', '--user', 'node',
         '-e', 'HOME=/tmp', '-e', 'npm_config_cache=/tmp/npm-cache',
         '-v', `${archive}:/artifact.tgz:ro`, '-w', '/tmp',
         'node:22-alpine', 'node', '-e', CONTAINER_PROGRAM], { shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
+      if (custody) cliCloseCertain = false;
       const output: Buffer[] = []; let size = 0; let invalid = false;
+      let interrupted = false;
+      let closeDeadline: ReturnType<typeof setTimeout> | undefined;
+      const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+      const release = (): void => {
+        clearTimeout(timeout); if (closeDeadline) clearTimeout(closeDeadline);
+        for (const signal of signals) process.off(signal, interrupt);
+      };
+      const stop = (): void => {
+        invalid = true;
+        if (!custody) { child.kill('SIGKILL'); return; }
+        if (interrupted) return;
+        interrupted = true;
+        closeDeadline = setTimeout(() => {
+          release();
+          reject(Object.assign(new Error('Evaluation Docker client close unconfirmed'),
+            { evaluationCleanupUncertain: true }));
+        }, 10_000);
+        if (child.exitCode === null && child.signalCode === null) {
+          try { child.kill('SIGINT'); } catch { /* deadline retains custody if close is unproved */ }
+        }
+      };
+      const interrupt = (): void => stop();
+      if (custody) for (const signal of signals) process.on(signal, interrupt);
       const collect = (chunk: Buffer) => {
         size += chunk.length;
-        if (size > 32_768) { invalid = true; child.kill('SIGKILL'); }
+        if (size > 32_768) stop();
         else output.push(chunk);
       };
       child.stdout.on('data', collect);
       // Do not expose Docker diagnostics containing local paths to the model.
-      child.stderr.on('data', (chunk: Buffer) => { size += chunk.length; if (size > 32_768) { invalid = true; child.kill('SIGKILL'); } });
+      child.stderr.on('data', (chunk: Buffer) => { size += chunk.length; if (size > 32_768) stop(); });
       child.stdin.on('error', () => { /* close/error below owns rejection */ });
-      const timeout = setTimeout(() => { invalid = true; child.kill('SIGKILL'); }, 45_000);
-      child.once('error', () => { clearTimeout(timeout); reject(new Error('Confined tool execution unavailable')); });
+      const timeout = setTimeout(stop, 45_000);
+      child.once('error', () => {
+        if (custody) stop();
+        else { clearTimeout(timeout); reject(new Error('Confined tool execution unavailable')); }
+      });
       child.once('close', (code, signal) => {
-        clearTimeout(timeout);
+        cliCloseCertain = true;
+        release();
         if (invalid || code !== 0 || signal) reject(new Error(`Confined tool execution failed (${code === 75 ? 'write guard' : code === 76 ? 'offline install' : code === 77 ? 'command' : 'container'})`));
         else resolveRun(Buffer.concat(output).toString('utf8'));
       });
-      child.stdin.end(JSON.stringify({ toolName: tool.toolName, ...args }));
+      try { child.stdin.end(JSON.stringify({ toolName: tool.toolName, ...args })); }
+      catch (error) { if (custody) stop(); else throw error; }
     });
     const result = JSON.parse(bytes) as Record<string, unknown>;
     if (result.denied !== true || typeof result.output !== 'string' || typeof result.stderr !== 'string')
@@ -91,8 +130,14 @@ export async function invokeManagedToolDockerAsync(tool: ActivatedManagedTool,
     return { output, outputHash: createHash('sha256').update(output).digest('hex'),
       artifactDigest: tool.artifactDigest, networkMode: 'none', forbiddenArtifactWriteDenied: true };
   } finally {
-    spawnSync('docker', ['kill', container], { stdio: 'ignore', timeout: 5_000 });
-    spawnSync('docker', ['rm', '-f', container], { stdio: 'ignore', timeout: 5_000 });
+    if (lifecycleDirectory) {
+      if (!custody || !cliCloseCertain) throw Object.assign(new Error('Evaluation Docker custody unconfirmed; retain scratch'),
+        { evaluationCleanupUncertain: true });
+      custody.close();
+    } else {
+      spawnSync('docker', ['kill', container], { stdio: 'ignore', timeout: 5_000 });
+      spawnSync('docker', ['rm', '-f', container], { stdio: 'ignore', timeout: 5_000 });
+    }
     rmSync(scratch, { recursive: true, force: true });
   }
 }

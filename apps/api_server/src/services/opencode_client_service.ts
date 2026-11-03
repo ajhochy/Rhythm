@@ -767,7 +767,7 @@ export function augmentPathForOpencode(): void {
   }
 }
 
-type OpencodeServerHandle = { url: string; close(): void };
+type OpencodeServerHandle = { url: string; close(): void; closeAsync?: () => Promise<void>; isAlive?: () => boolean };
 
 /**
  * Internal-only authority for the coordinator's already authenticated,
@@ -1290,6 +1290,8 @@ export class OpencodeClientService {
   private providerSnapshotPending?: Promise<ProviderSnapshot>;
   /** Set to true by the shutdown handler before dispose() is called. */
   private _shuttingDown = false;
+  private readonly evaluationLifetime = process.env.RHYTHM_EVALUATION_WORKER === '1' ? new AbortController() : null;
+  private evaluationShutdownPromise: Promise<void> | null = null;
   /** Installed only by the fully composed Dayflow server path. */
   private dayflowSdkHistoryGuard: DayflowSdkHistoryGuard | null = null;
 
@@ -1703,9 +1705,11 @@ export class OpencodeClientService {
     this.attachedEngineUrl = null;
     const t0 = Date.now();
     try {
+      if (this.evaluationLifetime?.signal.aborted) throw new Error('Evaluation engine initialization was disposed');
       // Validate preserved-engine isolation before configuration writes or any
       // reclaim/spawn boundary. Absent attachment input keeps ordinary startup.
       const attachment = sandboxEngineAttachment(OPENCODE_ENGINE_PORT);
+      if (this.evaluationLifetime && attachment) throw new Error('Evaluation workers require an owned engine');
       // Phase 1: augment PATH so the bundled opencode binary is discoverable.
       const t1 = Date.now();
       augmentPathForOpencode();
@@ -1818,7 +1822,9 @@ export class OpencodeClientService {
       // non-opencode holder throws a clear error (caught below → status=error
       // with the occupying PID/command) instead of the opaque exit-code-1.
       const t4 = Date.now();
-      if (!attachment) await reclaimStalePortForOpencode();
+      // A disposable worker never owns an existing listener. Let its fresh
+      // engine fail to bind; do not reclaim or signal any port holder.
+      if (!attachment && !this.evaluationLifetime) await reclaimStalePortForOpencode();
       logger.info(`[Opencode][timing] reclaimStalePort took ${Date.now() - t4}ms`);
 
       // Phase 5: spawn the opencode engine and wait for readiness.
@@ -1883,6 +1889,9 @@ export class OpencodeClientService {
         corsOrigins,
         resolveOpencodeStartupTimeout(),
       );
+      if (this.evaluationLifetime) Object.assign(engineOptions, {
+        evaluationOwnedShutdown: true, signal: this.evaluationLifetime.signal,
+      });
       if (attachment) {
         const health = await fetch(`${attachment}/global/health`, { signal: AbortSignal.timeout(5000) });
         if (!health.ok) throw new Error('Preserved sandbox engine is not healthy');
@@ -1895,7 +1904,8 @@ export class OpencodeClientService {
         ? { client: mod.createOpencodeClient({ baseUrl: attachment }), server: null }
         : await mod.createOpencode(engineOptions);
       if (generation !== this.lifecycleGeneration) {
-        server?.close(); // Only the SDK-spawned handle; an attachment has none.
+        if (server && this.evaluationLifetime) await this.closeEvaluationServer(server);
+        else server?.close(); // Only the SDK-spawned handle; an attachment has none.
         throw new Error('Engine initialization was disposed');
       }
       logger.info(`[Opencode][timing] createOpencode (engine spawn) took ${Date.now() - t5}ms`);
@@ -1905,6 +1915,7 @@ export class OpencodeClientService {
       this.attachedEngineUrl = attachment;
       logger.info('[OpencodeClientService] SDK initialized');
       const trustedMcpVerifierReady = await initializeTrustedMcpVerifier().catch(() => false);
+      if (this.evaluationLifetime && generation !== this.lifecycleGeneration) throw new Error('Evaluation engine initialization was disposed');
       if (!trustedMcpVerifierReady) {
         logger.warn(
           '[OpencodeClientService] engine-signed MCP verifier unavailable; trusted local action routes will fail closed',
@@ -1934,10 +1945,12 @@ export class OpencodeClientService {
     } catch (err) {
       this.attachedEngineUrl = null;
       if (this.server) {
-        try { this.server.close(); } catch (closeError) { logger.error('Spawned engine cleanup failed:', closeError); }
+        if (this.evaluationLifetime) await this.closeEvaluationServer(this.server);
+        else try { this.server.close(); } catch (closeError) { logger.error('Spawned engine cleanup failed:', closeError); }
       }
       this.server = null;
       this.client = null;
+      if (this.evaluationLifetime) throw err;
       if (generation !== this.lifecycleGeneration) return;
       this.status = 'error';
       this.error = err instanceof Error ? err : new Error(String(err));
@@ -5950,6 +5963,54 @@ function validFiniteExecutionPermissionRules(
    */
   get isDisposed(): boolean {
     return this.status === 'uninitialized' && this.client === null && this.server === null;
+  }
+
+  private async closeEvaluationServer(server: OpencodeServerHandle): Promise<void> {
+    if (typeof server.closeAsync !== 'function') throw Object.assign(
+      new Error('Evaluation engine close is unconfirmed: SDK lacks owned shutdown'),
+      { code: 'EVALUATION_ENGINE_CLOSE_UNCONFIRMED' },
+    );
+    let disposalFailure: unknown;
+    try {
+      if (server.isAlive?.() !== true || server.url !== `http://127.0.0.1:${OPENCODE_ENGINE_PORT}` ||
+          [4000, 4001, 4002, 4096, 4098].includes(OPENCODE_ENGINE_PORT))
+        throw new Error('Evaluation engine disposal URL is not the owned private endpoint');
+      const response = await fetch(`${server.url}/global/dispose`, {
+        method: 'POST', redirect: 'error', headers: { accept: 'application/json' }, signal: AbortSignal.timeout(5_000),
+      });
+      if (!response.ok || await response.json() !== true) throw new Error('Evaluation MCP instance disposal was not acknowledged');
+    } catch (error) { disposalFailure = error; }
+    // A failed MCP teardown does not justify abandoning the owned engine. Stop
+    // and await it, then retain the original uncertainty rather than claim clean.
+    await server.closeAsync();
+    if (disposalFailure) throw Object.assign(new Error('Evaluation engine close is unconfirmed: MCP disposal failed', { cause: disposalFailure }),
+      { code: 'EVALUATION_ENGINE_CLOSE_UNCONFIRMED' });
+  }
+
+  /** Evaluation-only terminal shutdown, including a pending SDK spawn. */
+  async disposeEvaluationAsync(): Promise<void> {
+    if (!this.evaluationLifetime) throw new Error('Awaited shutdown requires an evaluation worker');
+    if (this.evaluationShutdownPromise) return this.evaluationShutdownPromise;
+    this.lifecycleGeneration++;
+    this._shuttingDown = true;
+    this.evaluationLifetime.abort(new Error('Evaluation engine initialization was disposed'));
+    this.evaluationShutdownPromise = (async () => {
+      // Initialization failures are separately reported to its caller. Its
+      // promise settles only after the SDK has confirmed child close (or has
+      // explicitly failed closed), so retain any uncertainty here too.
+      try { await this._initPromise; }
+      catch (error) {
+        if ((error as { code?: unknown } | null)?.code === 'EVALUATION_ENGINE_CLOSE_UNCONFIRMED') throw error;
+      }
+      // Do not dispose instances while in-flight initialization could create
+      // more. Generation checks prevent subsequent initialization stages.
+      if (this.server) await this.closeEvaluationServer(this.server);
+      this.server = null;
+      this.client = null;
+      this.attachedEngineUrl = null;
+      this.status = 'uninitialized';
+    })();
+    return this.evaluationShutdownPromise;
   }
 
   dispose(): void {

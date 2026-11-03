@@ -3,7 +3,7 @@
 // the app owns its runtime on the validated fixture's ports.
 import { test as base, chromium, type Browser, type Page } from '@playwright/test';
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -133,7 +133,17 @@ export function packagedLaunchEnvironment(
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...environment,
-    ...(fixtureRoot ? { HOME: path.join(fixtureRoot, 'home') } : {}),
+    ...(fixtureRoot ? {
+      HOME: path.join(fixtureRoot, 'home'),
+      XDG_CONFIG_HOME: path.join(fixtureRoot, 'xdg-config'),
+      XDG_DATA_HOME: path.join(fixtureRoot, 'xdg-data'),
+      XDG_CACHE_HOME: path.join(fixtureRoot, 'xdg-cache'),
+      XDG_STATE_HOME: path.join(fixtureRoot, 'xdg-state'),
+      OPENCODE_TEST_HOME: path.join(fixtureRoot, 'engine-home'),
+      TMPDIR: path.join(fixtureRoot, 'tmp'),
+      TMP: path.join(fixtureRoot, 'tmp'),
+      TEMP: path.join(fixtureRoot, 'tmp'),
+    } : {}),
     RHYTHM_SHELL_USER_DATA: userDataPath,
   };
   if (fixtureRoot) {
@@ -152,6 +162,16 @@ async function launch(bundle = appPath): Promise<{ app: PackagedApp; browser: Br
   if (bundle !== appPath && !(fixture && path.resolve(bundle).startsWith(`${fixture.manifest.fixtureRoot}/`))) {
     throw new Error(`Refusing to launch ${bundle}: an alternate bundle must live inside the qualification fixture`);
   }
+  const launchEnv = packagedLaunchEnvironment(process.env, userData, fixture?.manifest.fixtureRoot);
+  if (fixture) {
+    const temporary = launchEnv.TMPDIR!;
+    try { mkdirSync(temporary, { mode: 0o700 }); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    const info = lstatSync(temporary);
+    if (!info.isDirectory() || info.isSymbolicLink() || realpathSync(temporary) !== temporary
+      || info.uid !== process.getuid?.() || (info.mode & 0o777) !== 0o700)
+      throw new Error('Qualification temporary directory ownership invalid before engine probe');
+  }
   const expectedRevision = process.env.RHYTHM_FEATURE_EXPECTED_REVISION;
   if (expectedRevision) {
     const identityPath = path.join(bundle, 'Contents/Resources/api_server/build-identity.json');
@@ -159,7 +179,7 @@ async function launch(bundle = appPath): Promise<{ app: PackagedApp; browser: Br
     if (identity?.schemaVersion !== 1 || identity.sourceRevision !== expectedRevision) {
       throw new Error(`UNVERIFIED: bundle must be built from mega ${expectedRevision}; refusing to launch it against the real profile`);
     }
-    const engineVersion = execFileSync(path.join(bundle, 'Contents/Resources/opencode_bin/opencode'), ['--version'], { encoding: 'utf8', timeout: 30_000 }).trim();
+    const engineVersion = execFileSync(path.join(bundle, 'Contents/Resources/opencode_bin/opencode'), ['--version'], { encoding: 'utf8', timeout: 30_000, env: launchEnv }).trim();
     if (engineVersion !== `0.0.0-rhythm-${expectedRevision}`) throw new Error('UNVERIFIED: bundled engine does not match the mega revision');
   }
   // Never adopt an existing listener. Sandbox launches coexist only on their own reserved ports.
@@ -174,7 +194,7 @@ async function launch(bundle = appPath): Promise<{ app: PackagedApp; browser: Br
   mkdirSync(path.dirname(logPath), { recursive: true, mode: 0o700 });
   const log = openSync(logPath, 'w');
   const child = spawn(path.join(bundle, 'Contents/MacOS/Rhythm'), ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0'], {
-    env: packagedLaunchEnvironment(process.env, userData, fixture?.manifest.fixtureRoot),
+    env: launchEnv,
     stdio: ['ignore', log, log],
   });
   closeSync(log);

@@ -6,5 +6,7 @@ export declare function createOpencode(options?: ServerOptions): Promise<{
     server: {
         url: string;
         close(): void;
+        closeAsync?: () => Promise<void>;
+        isAlive?: () => boolean;
     };
 }>;

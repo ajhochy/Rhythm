@@ -58,6 +58,15 @@ if (!manifestPathOrNull()) {
 
   const stub = writeEngraphStub(fixtureRoot);
   let foreign: ChildProcess | null = null;
+  let foreignClosed: Promise<void> | null = null;
+  const stopOwnedForeign = async () => {
+    const child = foreign;
+    if (!child) return;
+    // A recycled numeric PID is not ownership. Signal only our still-running handle.
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+    await foreignClosed;
+    foreign = null;
+  };
   let memoryIndexId: string | null = null;
   let memoryPath: string | null = null;
   let enabled = false;
@@ -92,6 +101,7 @@ if (!manifestPathOrNull()) {
     // An unmarked backend of the same binary (not started by Rhythm) is reported, blocks the start, and survives.
     foreign = spawn(stub.binary, ['serve', '--http', '--read-only', '--port', '9', '--host', '127.0.0.1'],
       { env: { HOME: path.join(stub.dir, 'foreign-home'), PATH: process.env.PATH ?? '' }, stdio: 'ignore' });
+    foreignClosed = new Promise<void>(resolve => foreign!.once('close', () => resolve()));
     const foreignPid = foreign.pid!;
     await expect.poll(() => stub.calls().some(call => call.cmd === 'serve' && call.pid === foreignPid && call.configured === false)).toBe(true);
     expect((await status()).backends).toEqual([{ pid: foreignPid, classification: 'stray', state: 'unknown', action: 'inspect-manually' }]);
@@ -103,9 +113,8 @@ if (!manifestPathOrNull()) {
       lastFailureMessage: 'an unmarked Engraph backend may use this managed home; inspect it manually before retrying' });
     expect(alive(foreignPid), 'the foreign backend must never be signalled').toBe(true);
     expect(stub.calls().filter(call => call.cmd === 'index'), 'nothing indexed while ownership is unproven').toEqual([]);
-    foreign.kill('SIGTERM');
+    await stopOwnedForeign();
     await expect.poll(() => alive(foreignPid)).toBe(false);
-    foreign = null;
 
     // Index failure, then a health check refused by the backend; each fails visibly and Retry recovers.
     stub.setMode('index-fail');
@@ -216,7 +225,7 @@ if (!manifestPathOrNull()) {
     expect(await fts()).toEqual([content]);
   } finally {
     const errors: string[] = [];
-    if (foreign?.pid && alive(foreign.pid)) foreign.kill('SIGKILL');
+    await stopOwnedForeign();
     try {
       if (enabled || (await status()).enabled) {
         const off = await post('/disable');

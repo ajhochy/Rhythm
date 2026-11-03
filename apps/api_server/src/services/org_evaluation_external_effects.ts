@@ -159,6 +159,9 @@ export async function vetToolInstallCandidateAsync(input: {
     },
     scenarioIds: change.testPrompts as string[],
   }, { runtime: new DockerSandboxRuntime({ scratchRoot,
+    ...(process.env.RHYTHM_EVALUATION_LIFECYCLE_DIR ? { evaluationLifecycle: {
+      directory: process.env.RHYTHM_EVALUATION_LIFECYCLE_DIR, workerRoot: scratchRoot,
+    } } : {}),
     artifactRoot: input.artifactRoot ?? resolveManagedToolArtifactRoot() }) });
   const status = ['safe', 'conditional'].includes(report.verdict) &&
     report.testPromptsRunCount === (change.testPrompts as string[]).length

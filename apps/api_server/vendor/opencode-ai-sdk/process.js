@@ -1,4 +1,56 @@
 import { spawnSync } from "node:child_process";
+// Evaluation-only ownership: retain the exact ChildProcess, never discover a
+// signal target by port, and never acknowledge shutdown before its close event.
+export function createOwnedProcessShutdown(proc) {
+    let closed = false;
+    let requested = false;
+    let signalled = false;
+    let pending;
+    let timer;
+    let settled = false;
+    let resolveClose;
+    let rejectClose;
+    // An error after spawn is not proof of closure. Readiness has its own
+    // error handler; keep this custody handle alive until close even if setup
+    // fails before that handler is installed.
+    proc.on("error", () => {});
+    const finish = (cause) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (cause) {
+            const error = new Error("Evaluation engine close is unconfirmed", { cause });
+            error.code = "EVALUATION_ENGINE_CLOSE_UNCONFIRMED";
+            rejectClose(error);
+        } else resolveClose();
+    };
+    const send = () => {
+        if (!requested || closed || signalled || !proc.pid || proc.exitCode !== null || proc.signalCode !== null)
+            return;
+        signalled = true;
+        try { proc.kill("SIGINT"); }
+        catch { /* Only close proves termination; the bounded wait fails closed. */ }
+    };
+    proc.once("spawn", send);
+    proc.once("close", () => {
+        closed = true;
+        proc.off("spawn", send);
+        if (pending) finish();
+    });
+    return () => {
+        if (pending)
+            return pending;
+        requested = true;
+        pending = new Promise((resolve, reject) => {
+            resolveClose = resolve;
+            rejectClose = reject;
+            timer = setTimeout(() => finish(new Error("Owned engine did not close within 10 seconds")), 10_000);
+            if (closed) void Promise.resolve().then(() => finish());
+            else send();
+        });
+        return pending;
+    };
+}
 // Duplicated from `packages/opencode/src/util/process.ts` because the SDK cannot
 // import `opencode` without creating a cycle (`opencode` depends on `@opencode-ai/sdk`).
 //

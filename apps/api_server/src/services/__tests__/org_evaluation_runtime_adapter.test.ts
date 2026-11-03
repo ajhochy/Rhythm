@@ -31,14 +31,14 @@ vi.mock('node:child_process', async (importOriginal) => {
       child.signalCode = null;
       child.stdout = new EventEmitter();
       child.stderr = new EventEmitter();
-      child.stdio = [null, child.stdout, child.stderr, new EventEmitter()];
+      child.stdio = [null, child.stdout, child.stderr, new EventEmitter(), new EventEmitter()];
       child.kill = () => true;
       child.stdin = {
         destroyed: false,
         end(value: string) {
           this.destroyed = true;
           queueMicrotask(() => {
-            const request = JSON.parse(value) as { routeAttestation?: { token?: unknown };
+            const request = JSON.parse(value) as { shutdownToken?: string; routeAttestation?: { token?: unknown };
               task?: { key?: unknown } };
             if (typeof request.routeAttestation?.token === 'string' && typeof request.task?.key === 'string') {
               const execution = worker.execution;
@@ -48,6 +48,7 @@ vi.mock('node:child_process', async (importOriginal) => {
                 outputHash: execution?.outputHash ?? '0'.repeat(64) }) + '\n'));
             }
             child.stdout.emit('data', Buffer.from(`RHYTHM_EVALUATION_RESULT:${JSON.stringify(worker.execution)}\n`));
+            child.stdio[4]?.emit('data', Buffer.from(JSON.stringify({ token: request.shutdownToken, closed: true }) + '\n'));
             child.exitCode = 0;
             child.emit('close', 0, null);
           });
