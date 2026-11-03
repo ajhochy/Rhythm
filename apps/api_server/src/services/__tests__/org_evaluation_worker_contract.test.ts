@@ -137,6 +137,7 @@ vi.mock('../opencode_client_service', () => ({
     }
     async listChildren() { return [{ id: 'child-session', parentID: 'root-session' }]; }
     dispose(): void {}
+    async disposeEvaluationAsync(): Promise<void> {}
   },
 }));
 

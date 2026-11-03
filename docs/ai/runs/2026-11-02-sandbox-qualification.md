@@ -85,3 +85,11 @@ See the new2026-11-02 decisions for synthetic port/environment authority, native
 - Read-only preflight again observed healthy daily API39728/engine39812 under app39450 with unchanged start times, and all4097–4100 sandbox listeners vacant. No packaged app has launched.
 
 - Final web app/node, all-packaged, Electron and MCP TypeScript checks each exited0 (`handoff/final-static-mkmzmt5i/receipt.json`); API typecheck had already exited0 after the final product edits.
+
+## Corrected API remainder result
+
+- `python3 <handoff>/run-source-check.py api-vitest-except-relay` completed in586.95s:1179files (972pass/7fail/200skip),9844tests (9405pass/12fail/427skip),exit1. Log:`api-vitest-except-relay-yg0pi_qi/check.log`. It started at3df plus the frozen source subsequently committed as7acfd05d06; no product edits occurred during the run.
+- Eleven failures match the documented baseline. The only additional failure is the pre-existing worker receipt-contract mock lacking the newly required `disposeEvaluationAsync` method. The actual runtime adapter, new SDK25 and Docker10 tests pass in the remainder run. A narrow mock-interface correction is pending, retaining all receipt assertions; the relay file remains excluded pending user authorization.
+- Local checkpoint7acfd05d06 contains the final lifecycle/probe product changes. Both independent source reviews found no additional blocker to the first smoke after an exact-source rebuild. Staged GitNexus detected33files/61indexed symbols/1evaluation execution flow,medium risk; new symbol indexing limits remain. Nothing has been launched or qualified from this checkpoint.
+
+- Receipt-contract mock correction: one async no-op interface method added; all existing outcome assertions retained. Focused guarded private-env Vitest1/1pass,exit0 (`worker-contract-focused-5i2vwxpb/check.log`). The remainder suite was not rerun after this test-only correction. Its19protected-port attempts were intercepted before the socket primitive. Final read-only daily health and process identities remained unchanged.
