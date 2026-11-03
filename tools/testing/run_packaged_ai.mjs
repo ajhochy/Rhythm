@@ -92,7 +92,9 @@ if (app !== localApp) throw new Error('AI qualification requires this worktreeâ€
 const identity = JSON.parse(readFileSync(path.join(app, 'Contents/Resources/api_server/build-identity.json'), 'utf8'));
 const revision = identity.sourceRevision;
 if (identity.schemaVersion !== 1 || !/^[a-f0-9]{40}$/.test(revision)) throw new Error('Missing exact packaged source identity');
-execFileSync('git', ['merge-base', '--is-ancestor', 'mega/2026-09-29-consolidation', revision], { cwd: root });
+// The sandbox handoff pins its starting commit; the shared mega branch can advance independently.
+const ancestryBase = sandboxMode ? 'e3ce7acd8dac2e0c0cef36e741c20336f0f4ff07' : 'mega/2026-09-29-consolidation';
+execFileSync('git', ['merge-base', '--is-ancestor', ancestryBase, revision], { cwd: root });
 // Tests/docs can advance without rebuilding unchanged product bits. Refuse source drift.
 const productPaths = [
   'apps/api_server/src', 'apps/web/src', 'apps/electron/src', 'apps/shared',
