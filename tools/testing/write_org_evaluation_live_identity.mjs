@@ -12,6 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assertForkWorkspaceResolution, createForkBuildInputAttestation } from '../build/assert-fork-workspace-resolution.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const apiRoot = join(repo, 'apps/api_server');
@@ -19,6 +20,7 @@ const distRoot = join(apiRoot, 'dist');
 const srcRoot = join(apiRoot, 'src');
 const forkRoot = join(repo, 'apps/opencode_fork/packages/opencode');
 if (process.argv.length !== 2) throw new Error('The live identity writer rebuilds its own reviewed fork binary; pass no arguments');
+const workspaceResolution = JSON.stringify(assertForkWorkspaceResolution({ repoRoot: repo }));
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const sourceRevision = () => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
@@ -40,7 +42,8 @@ if (!/^[a-f0-9]{40}$/.test(revision) || !/^[a-f0-9]{40}$/.test(forkSourceTree)) 
 }
 assertCleanInputs();
 const expectedForkVersion = forkProvenanceVersion(revision, forkSourceTree);
-execFileSync('bun', ['--no-env-file', 'run', './script/build.ts', '--single', '--skip-install', '--skip-embed-web-ui'], {
+const forkBuildArgs = ['--no-env-file', 'run', './script/build.ts', '--single', '--skip-install', '--skip-embed-web-ui'];
+execFileSync('bun', forkBuildArgs, {
   cwd: forkRoot,
   stdio: 'inherit',
   env: {
@@ -48,6 +51,9 @@ execFileSync('bun', ['--no-env-file', 'run', './script/build.ts', '--single', '-
     OPENCODE_CHANNEL: 'rhythm', OPENCODE_VERSION: expectedForkVersion, OPENCODE_RELEASE: '',
   },
 });
+if (JSON.stringify(assertForkWorkspaceResolution({ repoRoot: repo })) !== workspaceResolution) {
+  throw new Error('Fork workspace resolution changed while rebuilding the live engine');
+}
 const expectedEngine = resolve(forkRoot, 'dist', `opencode-${process.platform}-${process.arch}`, 'bin', 'opencode');
 if (!existsSync(expectedEngine)) throw new Error('Atomic fork rebuild produced no canonical binary');
 const engine = realpathSync(expectedEngine);
@@ -97,6 +103,14 @@ const forkBinarySha256 = sha256(readFileSync(engine));
 const contentDigest = sha256(JSON.stringify({ sourceRevision: revision, entries, forkSourceTree, forkBinarySha256 }));
 const out = join(distRoot, 'org-evaluation-live-build-identity.json');
 const temporaryOut = `${out}.${process.pid}.tmp`;
+assertCleanInputs();
+if (sourceRevision() !== revision || forkSourceTreeFor(revision) !== forkSourceTree ||
+    JSON.stringify(assertForkWorkspaceResolution({ repoRoot: repo })) !== workspaceResolution) {
+  throw new Error('Reviewed source or fork workspace resolution changed before live identity publication');
+}
+console.log(JSON.stringify(createForkBuildInputAttestation({
+  repoRoot: repo, sourceRevision: revision, workspaceResolution, buildArgs: forkBuildArgs, enginePath: engine,
+})));
 writeFileSync(temporaryOut, `${JSON.stringify({ schemaVersion: 1, sourceRevision: revision, entries, forkSourceTree, forkBinarySha256, contentDigest }, null, 2)}\n`, {
   encoding: 'utf8', mode: 0o600, flag: 'wx',
 });

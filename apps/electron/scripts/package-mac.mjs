@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { ensureBuildGuard } from '../../../tools/build/ensure-guard.mjs';
+import { assertForkWorkspaceResolution, createForkBuildInputAttestation } from '../../../tools/build/assert-fork-workspace-resolution.mjs';
 import { createHash } from 'node:crypto';
 import { access, cp, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -99,19 +100,24 @@ export async function buildAndStageFork({ electronRoot, resources, run: execute 
   }
   const repoRoot = resolve(electronRoot, '../..');
   const forkRoot = resolve(electronRoot, '../opencode_fork/packages/opencode');
+  const workspaceResolution = JSON.stringify(assertForkWorkspaceResolution({ repoRoot }));
   const commit = (await execute('git', ['rev-parse', 'HEAD'], { cwd: repoRoot })).stdout.trim();
   if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error('Cannot determine fork commit');
   const dirty = await execute('git', ['status', '--porcelain', '--', 'apps/opencode_fork'], { cwd: repoRoot });
   if (dirty.stdout.trim()) throw new Error('Fork source must match the checked-out commit');
   const version = `0.0.0-rhythm-${commit}`;
   const source = resolve(forkRoot, `dist/opencode-darwin-${arch}/bin/opencode`);
+  const forkBuildArgs = ['--no-env-file', 'run', 'build', '--single', '--skip-install'];
   // No prebuilt/PATH fallback: a failed or empty build cannot reuse yesterday's engine.
   await rm(resolve(forkRoot, 'dist'), { recursive: true, force: true });
-  await execute('bun', ['run', 'build', '--single', '--skip-install'], {
+  await execute('bun', forkBuildArgs, {
     cwd: forkRoot,
     // The fork embeds a Vite UI too; caller gateway values must not become engine bytes.
     env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('VITE_RHYTHM_'))), OPENCODE_CHANNEL: 'rhythm', OPENCODE_VERSION: version, OPENCODE_RELEASE: '' },
   });
+  if (JSON.stringify(assertForkWorkspaceResolution({ repoRoot })) !== workspaceResolution) {
+    throw new Error('Fork workspace resolution changed while building');
+  }
   if (!(await lstat(source)).isFile()) throw new Error('Fork must be a regular executable file');
   await access(source, constants.X_OK).catch(() => { throw new Error('Fork is not executable'); });
   const architecture = (await execute('lipo', ['-archs', source])).stdout.trim();
@@ -120,6 +126,15 @@ export async function buildAndStageFork({ electronRoot, resources, run: execute 
   }
   const actual = (await execute(source, ['--version'], { timeout: 30_000 })).stdout.trim();
   if (actual !== version) throw new Error(`Fork identity mismatch: expected ${version}, received ${actual}`);
+  const finalDirty = await execute('git', ['status', '--porcelain', '--', 'apps/opencode_fork'], { cwd: repoRoot });
+  const finalCommit = (await execute('git', ['rev-parse', 'HEAD'], { cwd: repoRoot })).stdout.trim();
+  if (finalDirty.stdout.trim() || finalCommit !== commit) throw new Error('Fork source changed while building');
+  if (JSON.stringify(assertForkWorkspaceResolution({ repoRoot })) !== workspaceResolution) {
+    throw new Error('Fork workspace resolution changed before staging');
+  }
+  console.log(JSON.stringify(createForkBuildInputAttestation({
+    repoRoot, sourceRevision: commit, workspaceResolution, buildArgs: forkBuildArgs, enginePath: source,
+  })));
   const destination = resolve(resources, 'opencode_bin/opencode');
   await mkdir(dirname(destination), { recursive: true });
   await cp(source, destination);
