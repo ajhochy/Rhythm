@@ -149,6 +149,30 @@ export namespace EffectFlock {
       const isStale = Effect.fnUntraced(function* (lockDir: string, heartbeatPath: string, metaPath: string) {
         const now = wall()
 
+        // A stopped local engine cannot update its heartbeat. Recheck ownership
+        // on every attempt, including under the breaker, before early recovery.
+        const owner = yield* fs.readFileString(metaPath).pipe(
+          Effect.map(Schema.decodeUnknownOption(LockMetaJson)),
+          Effect.orElseSucceed(() => Option.none()),
+        )
+        if (
+          Option.isSome(owner) &&
+          owner.value.hostname === hostname &&
+          owner.value.token.length > 0 &&
+          Number.isFinite(Date.parse(owner.value.createdAt)) &&
+          Number.isSafeInteger(owner.value.pid) &&
+          owner.value.pid > 1 &&
+          owner.value.pid <= 0x7fffffff
+        ) {
+          try {
+            process.kill(owner.value.pid, 0)
+          } catch (error) {
+            // EPERM and unknown outcomes do not prove death. An occupied reused
+            // PID is equally conservative: it keeps the existing age policy.
+            if (typeof error === "object" && error !== null && "code" in error && error.code === "ESRCH") return true
+          }
+        }
+
         const hb = yield* safeStat(heartbeatPath)
         if (hb) return now - mtimeMs(hb) > STALE_MS
 
