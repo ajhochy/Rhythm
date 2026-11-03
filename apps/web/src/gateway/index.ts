@@ -137,14 +137,18 @@ export function createLiveGateway(config: LiveGatewayConfig, fetcher: Fetcher = 
   const apiBase = validateLiveBase(config.apiBase, 'api', config.expectedApiBase);
   const engineBase = validateLiveBase(config.engineBase, 'engine', config.expectedEngineBase);
   if (apiBase === engineBase) throw new Error('Live configuration error: API and engine expected bases must use distinct ports');
-  // The native host grants this one origin only after validating a private, exact-build fixture.
+  // The native host grants a local origin only after validating a private, exact-build fixture.
   // Browser/Vite configuration has no path to supply the grant in main.tsx. Keep every other
   // production origin subject to the normal remote HTTPS validator.
   const fixtureLocalBase = 'http://127.0.0.1:4001';
-  const qualificationLocalOrigin = config.qualificationLocalProductionApiBase === fixtureLocalBase
-    && apiBase === fixtureLocalBase && config.productionApiBase === fixtureLocalBase;
+  const sandboxApiBase = `http://127.0.0.1:${QUALIFICATION_SANDBOX_PORTS.api}`;
+  const sandboxEngineBase = `http://127.0.0.1:${QUALIFICATION_SANDBOX_PORTS.engine}`;
+  const qualificationLocalOrigin = config.qualificationLocalProductionApiBase === apiBase
+    && config.productionApiBase === apiBase && (apiBase === fixtureLocalBase
+      || (apiBase === sandboxApiBase && engineBase === sandboxEngineBase
+        && config.expectedApiBase === sandboxApiBase && config.expectedEngineBase === sandboxEngineBase));
   const productionApiBase = qualificationLocalOrigin
-    ? fixtureLocalBase : validateProductionApiBase(config.productionApiBase);
+    ? apiBase : validateProductionApiBase(config.productionApiBase);
   const localFetcher: Fetcher = (input, init) => {
     const headers = new Headers(init?.headers);
     // Only the validated private actor uses its seeded ordinary session for owner-scoped local
@@ -262,6 +266,7 @@ import { createLiveAutomationsGateway } from './automations';
 import { createLiveIntegrationsGateway } from './integrations';
 import { createLiveArtifactsGateway, type LiveArtifactsGateway } from './live-artifacts';
 import { normalizeRemoteProductionApiBase } from '../../../shared/production-api-base.mjs';
+import { QUALIFICATION_SANDBOX_PORTS } from '../../../shared/qualification-runtime-ports.mjs';
 import { createLiveUserPreferencesGateway } from './user-preferences';
 import { createLiveNotificationsGateway } from './notifications';
 import { createLiveMemoryGateway } from './memory';
