@@ -261,8 +261,36 @@ test('CROSS-C15: actual log inventory propagates permission refusal and refuses 
   }
   const absent = vm.runInNewContext(code, { path, readdir: async () => { throw Object.assign(new Error('absent'), { code: 'ENOENT' }); } });
   assert.equal((await absent('/inert')).length, 0);
-  const deep = vm.runInNewContext(code, { path, readdir: async () => [{ name: 'nested', isDirectory: () => true, isFile: () => false }] });
+  // Regression caught: ordinary plugin dependency trees reached depth 14, so a
+  // depth-8 guard failed before discovering every log even without a privacy leak.
+  for (const maximumDepth of [14, 32]) {
+    const directories = ['/inert'];
+    for (let depth = 1; depth <= maximumDepth; depth++)
+      directories.push(path.join(directories.at(-1), depth === maximumDepth ? 'logs' : 'nested'));
+    const entries = new Map(directories.map((directory, index) => [directory, index < maximumDepth
+      ? [{ name: path.basename(directories[index + 1]), isDirectory: () => true, isFile: () => false }]
+      : [{ name: 'engine.log', isDirectory: () => false, isFile: () => true }]]));
+    entries.get('/inert').push({ name: 'logs', isDirectory: () => true, isFile: () => false });
+    entries.set('/inert/logs', [{ name: 'shallow.log', isDirectory: () => false, isFile: () => true }]);
+    const visited = [];
+    const complete = vm.runInNewContext(code, { path, readdir: async (directory, options) => {
+      assert.equal(options.withFileTypes, true); assert.ok(entries.has(directory));
+      visited.push(directory); return entries.get(directory);
+    } });
+    assert.deepEqual(Array.from(await complete('/inert')).sort(),
+      ['/inert/logs/shallow.log', path.join(directories.at(-1), 'engine.log')].sort());
+    assert.deepEqual(visited, [...directories, '/inert/logs']);
+  }
+  const attempted = [];
+  const deep = vm.runInNewContext(code, { path, readdir: async directory => {
+    const depth = path.relative('/inert', directory).split(path.sep).filter(Boolean).length;
+    assert.ok(depth <= 32, 'depth 33 must refuse before reading that directory');
+    attempted.push(directory);
+    return [{ name: depth === 32 ? 'logs' : 'nested', isDirectory: () => true, isFile: () => false }];
+  } });
   await assert.rejects(deep('/inert'), /inventory depth limit/);
+  assert.equal(attempted.length, 33); // root through depth 32, with no silent truncation.
+  assert.equal(attempted.at(-1), path.join('/inert', ...Array(32).fill('nested')));
 });
 
 test('CROSS-C16: pre-begin stderr uses exact file attribution and preserves ordinary associated output', async () => {

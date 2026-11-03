@@ -31,7 +31,7 @@ const HERMES_TRANSCRIPT = ['[smoke] Private history request', '[smoke] Private h
 async function logFiles(root: string): Promise<string[]> {
   const found: string[] = [];
   const visit = async (directory: string, inLog: boolean, depth: number): Promise<void> => {
-    if (depth > 8) throw new Error('CROSS-01 log inventory depth limit exceeded');
+    if (depth > 32) throw new Error('CROSS-01 log inventory depth limit exceeded');
     let entries;
     try { entries = await readdir(directory, { withFileTypes: true }); } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
