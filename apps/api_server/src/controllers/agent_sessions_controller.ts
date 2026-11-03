@@ -1588,7 +1588,26 @@ export class AgentSessionsController {
       if (!session) throw AppError.notFound('AgentSession');
       const sdkSessionId = resolveSdkSessionId(session);
       if (!sdkSessionId) throw AppError.badRequest('Session has no SDK mapping for permission.');
+      const qualificationTransport = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST !== undefined ||
+        process.env.RHYTHM_QUALIFICATION_SANDBOX === '1';
+      const generation = opencodeClient.catalogGeneration;
+      if (qualificationTransport && !opencodeClient.hasOwnedEngine) {
+        res.status(503).json({ error: 'Opencode engine not ready' });
+        return;
+      }
+      const scope = { ownerUserId: session.ownerUserId, cwd: session.cwd, sdkSessionId };
       const pending = await opencodeClient.listPermissions(session.cwd);
+      if (qualificationTransport) {
+        // A restarted engine can reuse its port. Neither its predecessor's
+        // pending rows nor an unavailable read is an authoritative empty list.
+        const current = repo.findById(session.id);
+        if (!current || current.ownerUserId !== scope.ownerUserId) throw AppError.notFound('AgentSession');
+        if (!opencodeClient.hasOwnedEngine || opencodeClient.catalogGeneration !== generation ||
+            current.cwd !== scope.cwd || resolveSdkSessionId(current) !== scope.sdkSessionId) {
+          res.status(503).json({ error: 'Opencode engine not ready' });
+          return;
+        }
+      }
       const createdAt = new Date().toISOString();
       res.json(
         pending

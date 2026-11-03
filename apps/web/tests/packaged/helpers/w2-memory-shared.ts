@@ -3,8 +3,8 @@
 // validated disposable qualification fixture.
 import { lstatSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import type { Page } from '@playwright/test';
-import { expect, API, ENGINE, ObservedApi, expectedRevision, localRows, responseFor } from '../feature-test';
+import type { Frame, Page, Request } from '@playwright/test';
+import { expect, API, ENGINE, ObservedApi, expectedRevision, localRows } from '../feature-test';
 import { OwnedMemoryFixture } from '../private-memory-fixture';
 import { readQualificationFixture, type QualificationManifest } from '../../../../../tools/testing/qualification_fixture.mjs';
 
@@ -70,13 +70,38 @@ export async function w2EnsureLuna(api: ObservedApi) {
 /** First boot can attach before auth restore; observe the renderer's own Rhythm MCP registration. */
 export async function w2EnsureRhythmMcp(page: Page, token: string) {
   await page.goto('rhythm://app/index.html#/tools/agent-tools');
-  const ensurePending = responseFor(page, 'POST', '/opencode/mcp/rhythm/ensure');
-  await page.reload();
-  const ensure = await ensurePending;
-  expect(ensure.status()).toBe(200);
-  expect(ensure.request().headers().authorization).toBe(`Bearer ${token}`);
-  expect(await ensure.json()).toMatchObject({ registered: true });
-  return ObservedApi.from(ensure);
+  // A previous document's in-flight registration can answer during reload.
+  // Match the new main document's own request, then consume its body immediately.
+  const currentDocumentRequests = new Set<Request>();
+  let documentCommits = 0;
+  const markDocument = (frame: Frame) => {
+    if (frame === page.mainFrame()) { documentCommits += 1; currentDocumentRequests.clear(); }
+  };
+  const captureRequest = (request: Request) => {
+    if (documentCommits !== 1 || request.method() !== 'POST') return;
+    // Service-worker requests may have no frame; none can establish this document's registration.
+    try { if (request.frame() !== page.mainFrame()) return; } catch { return; }
+    const url = new URL(request.url());
+    if (url.origin === API && url.pathname === '/opencode/mcp/rhythm/ensure') currentDocumentRequests.add(request);
+  };
+  page.on('framenavigated', markDocument);
+  page.on('request', captureRequest);
+  try {
+    const captured = page.waitForResponse(response => documentCommits === 1
+      && currentDocumentRequests.has(response.request()), { timeout: 20_000 })
+      .then(async response => ({ response, body: await response.json() }));
+    void captured.catch(() => {});
+    await page.reload();
+    const { response: ensure, body } = await captured;
+    expect(documentCommits, 'registration must belong to the single owned reload').toBe(1);
+    expect(ensure.status()).toBe(200);
+    expect(ensure.request().headers().authorization === `Bearer ${token}`, 'registration authorization must match the fixture').toBe(true);
+    expect(body).toMatchObject({ registered: true });
+    return ObservedApi.from(ensure);
+  } finally {
+    page.off('framenavigated', markDocument);
+    page.off('request', captureRequest);
+  }
 }
 
 export async function w2EngineJson<T>(route: string): Promise<T> {

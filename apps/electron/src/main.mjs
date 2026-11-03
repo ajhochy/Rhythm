@@ -297,6 +297,8 @@ if (hasSingleInstanceLock) {
   let accountsHermesHome;
   let accountsBlocked = false;
   let accountsTransition = Promise.resolve();
+  /** @type {{contents: Electron.WebContents, frame: Electron.WebFrameMain | null, generation: number} | undefined} */
+  let qualificationLogoutTransition;
   /** @type {AgentServerService | undefined} */
   let agentServer;
   const bridgeHost = createAgentBridgeHost({
@@ -1011,12 +1013,24 @@ if (hasSingleInstanceLock) {
   });
   ipcMain.handle('rhythm:auth:logout', async (event, ...args) => {
     requireOwnedDocument(event); requireNoPayload(args);
-    invalidateAuthentication(); await accountsTransition;
-    if (!rebuildMainWindow) return;
-    // Destroying the only window fires window-all-closed; changingServer keeps that from quitting.
-    changingServer = true;
-    try { mainWindow?.destroy(); mainWindow = undefined; await rebuildMainWindow(); }
-    finally { changingServer = false; }
+    // Main alone records this exact authenticated document's logout. While its
+    // owned Hermes teardown is pending, the old shell can still issue read polls.
+    // This interval grants no signing authority and never survives its generation.
+    const transition = qualificationSyntheticActor?.approvalSigner && productionSessionToken
+      && qualificationActorSignedIn() && accountsAuth.getSnapshot().authenticated && !accountsBlocked
+      && !shuttingDown && agentServer?.status?.status === 'ready' && agentServer.status.owned === true
+      ? { contents: event.sender, frame: event.senderFrame, generation: authGeneration + 1 } : undefined;
+    if (transition) qualificationLogoutTransition = transition;
+    try {
+      invalidateAuthentication(); await accountsTransition;
+      if (!rebuildMainWindow) return;
+      // Destroying the only window fires window-all-closed; changingServer keeps that from quitting.
+      changingServer = true;
+      try { mainWindow?.destroy(); mainWindow = undefined; await rebuildMainWindow(); }
+      finally { changingServer = false; }
+    } finally {
+      if (transition && qualificationLogoutTransition === transition) qualificationLogoutTransition = undefined;
+    }
   });
   ipcMain.handle('rhythm:updates:open-download', async (event, ...args) => {
     requireOwnedDocument(event); requireNoPayload(args);
@@ -1203,8 +1217,21 @@ if (hasSingleInstanceLock) {
     requireOwnedApprovalRuntime();
     if (qualificationSyntheticActor) {
       const signer = qualificationSyntheticActor.approvalSigner;
-      if (!signer || !productionSessionToken || !qualificationActorSignedIn()
-        || agentServer?.status?.status !== 'ready' || agentServer?.status?.owned !== true) {
+      const logout = qualificationLogoutTransition;
+      if (signer && logout && !shuttingDown && accountsBlocked
+        && logout.contents === event.sender && logout.frame === event.senderFrame && logout.generation === authGeneration
+        && !productionSessionToken && !productionSessionUser && !accountsAuth.getSnapshot().authenticated
+        && agentServer?.status?.status === 'ready' && agentServer.status.owned === true) return '';
+      if (!signer || !productionSessionToken || !qualificationActorSignedIn()) {
+        throw new Error('qualification fixture approval signer unavailable');
+      }
+      const runtime = agentServer?.status;
+      if (runtime?.status !== 'ready' || runtime?.owned !== true) {
+        // A read poll can overlap this document's explicit owned-runtime restart.
+        // Empty capability is the gateway's existing unavailable/503 result:
+        // release no authority and never read the signer during this interval.
+        if (intentionalAgentServerRestart && !shuttingDown && runtime?.owned === true
+          && ['stopping', 'stopped', 'starting'].includes(runtime.status)) return '';
         throw new Error('qualification fixture approval signer unavailable');
       }
       const generation = authGeneration;

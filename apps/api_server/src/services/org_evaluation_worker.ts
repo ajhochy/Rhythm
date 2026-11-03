@@ -15,6 +15,7 @@ import type { McpRoleConfig } from './agent_profile_scope';
 import type { DelegationEngineHistory, DelegationEngineMessage } from './org_evaluation_delegation_effects';
 import type { EvaluationParentHeldOutReceipt } from './org_evaluation_mcp_fixture';
 import { stripFrontmatterBlock } from './skill_frontmatter';
+import { createAgentServingProfileEvent } from './org_evaluation_create_agent_effects';
 
 export interface EvaluationValidationHeldout {
   server: 'evaluation-heldout';
@@ -1016,6 +1017,38 @@ export async function executeOrgEvaluationTaskAsync(request: EvaluationExecuteRe
         kind: 'profile-projected', source: 'worker-file', subject: profileId,
         evidenceHash: sha256(readFileSync(projectedFile)),
       });
+    }
+    if (request.kind === 'create-agent') {
+      // A projected file plus plausible output is insufficient: bind the selected copied
+      // policy and exact file bytes to the persisted assistant that returned this answer.
+      if (!profileId) throw new Error('Create-agent serving profile is missing');
+      const file = projectedProfilePath(profileId);
+      if (!existsSync(file) || lstatSync(file).isSymbolicLink() || !lstatSync(file).isFile()) {
+        throw new Error('Create-agent serving profile projection is unavailable');
+      }
+      const policyHashes = new Map<string, string>();
+      for (const id of new Set([...(request.profileIds ?? []), profileId])) {
+        const row = db.prepare(`SELECT id, label, system_prompt AS systemPrompt,
+          allowed_mcps_json AS allowedMcpsJson, allowed_skills_json AS allowedSkillsJson,
+          core_permissions_json AS corePermissionsJson, allowed_delegates_json AS allowedDelegatesJson,
+          is_manager AS isManager, model_provider AS modelProvider, model_id AS modelId
+          FROM agent_configs WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+        if (!row || row.id !== id || (row.isManager !== 0 && row.isManager !== 1)) {
+          throw new Error('Create-agent serving profile policy is unavailable');
+        }
+        const evidenceHash = sha256(JSON.stringify({ ...row, isManager: row.isManager === 1 }));
+        policyHashes.set(id, evidenceHash);
+        observedEffects.push({ kind: 'create-agent-profile-policy', source: 'worker-db', subject: id, evidenceHash });
+      }
+      const targetId = createAgentTargetProfileId(request)!;
+      const unrelated = db.prepare('SELECT * FROM agent_configs WHERE id <> ? ORDER BY id').all(targetId);
+      observedEffects.push({ kind: 'create-agent-unrelated-profiles', source: 'worker-db', subject: targetId,
+        evidenceHash: sha256(canonicalRows(unrelated, 'agent_configs')) });
+      const served = createAgentServingProfileEvent({ profileId, sessionId: session.id,
+        profilePolicyHash: policyHashes.get(profileId)!, projectedFileHash: sha256(readFileSync(file)),
+        output, history: rootHistory });
+      if (!served) throw new Error('Create-agent actual serving profile proof is unavailable');
+      observedEffects.push(served);
     }
     if (!selectedRouteUsesHeldout && !absentRoutedBaseline && output.trim()) observedEffects.push({
       kind: 'agent-output', source: 'engine-session', subject: session.id, evidenceHash: sha256(output),

@@ -8,7 +8,8 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test as unverified } from '@playwright/test';
-import { OwnedRecords, expect, localRows, test, type ObservedApi } from './feature-test';
+import { API, OwnedRecords, expect, expectOwnedEngineRestart, localRows, test, waitForApiEngineReadiness, type ObservedApi } from './feature-test';
+import { API_PORT, ENGINE_PORT, listeningPid } from './packaged-app';
 import { completedAssistants, engineMessages, requireDisposableFixture, textOf } from './helpers/w2-sessions-fixture';
 import { ScriptedSessionTransport } from './helpers/session-transport-provider';
 import {
@@ -37,7 +38,7 @@ if (!relayLoopback) {
     // streamed message (unbounded growth); a half-open relay never detected (no heartbeat idle terminate/redial, the
     // Mac stays "connected" while phones fall into a hole); resync after redial missing, duplicating or reordering the
     // transcript rows produced while the relay was unreachable; or an ack not pruning what it acknowledged.
-    test.setTimeout(600_000);
+    test.setTimeout(900_000);
     const manifest = requireDisposableFixture();
     const match = /^ws:\/\/127\.0\.0\.1:(\d+)\/relay\/uplink$/.exec(relayLoopback.url);
     expect(match, 'the fixture relay must be a loopback stub').not.toBeNull();
@@ -92,6 +93,29 @@ if (!relayLoopback) {
       const reply = `W5-HOP-${nonce}`;
       const body = { messageID: clientId, agent: transport.profileId, model, parts: [{ type: 'text', text }] };
 
+      // Regression caught: an oversized attachment reaches the engine/provider or reserves a successful
+      // client message before rejection, or leaves the same relay connection unable to accept the next small turn.
+      // mobile_gateway_surface.ts caps prompt JSON at 15 MiB (not the PTY limit). The attachment's valid base64
+      // alone fills that budget; its data URL and JSON envelope put this request over the real prompt parser cap.
+      const oversizeId = `w5large${nonce}`;
+      device.clientMessageIds.add(oversizeId);
+      const beforeOversize = (await engineMessages(sdk, project.dir)).map(message => message.info.id);
+      const oversizeStarted = Date.now();
+      const oversized = await first.rpc('POST', promptPath, deviceHeaders, {
+        ...body, messageID: oversizeId,
+        parts: [...body.parts, { type: 'file', mime: 'text/plain', filename: `${oversizeId}.txt`,
+          url: `data:text/plain;base64,${'eHh4'.repeat((15 * 1024 * 1024) / 4)}` }],
+      });
+      expect(oversized!.status, 'an oversized attachment is refused through the real hop').toBe(413);
+      expect(Date.now() - oversizeStarted, 'refusal is bounded by the uplink RPC budget plus local delivery headroom').toBeLessThan(45_000);
+      expect(Buffer.byteLength(oversized!.text, 'utf8'), 'refusal never echoes the attachment').toBeLessThan(8 * 1024);
+      expect(oversized!.text).not.toContain(oversizeId);
+      expect((await engineMessages(sdk, project.dir)).map(message => message.info.id), 'no engine turn for the rejected payload').toEqual(beforeOversize);
+      expect(localRows('SELECT client_message_id FROM mobile_prompt_idempotency WHERE owner_user_id=? AND session_id=? AND client_message_id=?',
+        manifest.ownerUserId, sdk, oversizeId), 'refusal reserves no client message').toEqual([]);
+      expect(transport.turnLog, 'no rejected attachment reaches the scripted provider').toEqual([]);
+      expect(transport.unexpected).toEqual([]);
+
       // Accepted at the Mac, then the relay vanishes before the phone could see the acknowledgement.
       const turn = transport.turn(text, `${reply} `, 'done', { hold: true });
       await first.rpc('POST', promptPath, deviceHeaders, body, { awaitResponse: false });
@@ -144,8 +168,62 @@ if (!relayLoopback) {
       expect(transport.turnLog.filter(entry => entry.includes(text))).toHaveLength(1);
       expect(localRows('SELECT client_message_id FROM mobile_prompt_idempotency WHERE session_id=?', sdk)).toEqual([{ client_message_id: clientId }]);
 
-      applied = resynced.throughSeq;
-      third.send({ ch: 'ctrl', t: 'ack', seq: applied });
+      // Regression caught: pending replication or the client->engine idempotency mapping lives only in
+      // the uplink process, or restart silently re-pairs a device and accepts its retried turn a second time.
+      // Use the existing signed-host Settings control: it restarts only its owned API/engine, retains the
+      // renderer and its audit log, and refuses external runtimes. No test signals a PID or changes a port.
+      const beforeRestartConnections = stub.connections.length;
+      const apiPid = listeningPid(API_PORT);
+      const enginePid = listeningPid(ENGINE_PORT);
+      expect(apiPid).toMatch(/^\d+$/);
+      expect(enginePid).toMatch(/^\d+$/);
+      const durableMapping = localRows('SELECT owner_user_id,project_id,session_id,client_message_id,engine_message_id FROM mobile_prompt_idempotency WHERE owner_user_id=? AND session_id=?',
+        manifest.ownerUserId, sdk);
+      expect(durableMapping).toHaveLength(1);
+      expect(localRows(`SELECT pk FROM relay_outbox WHERE tbl='agent_session_messages' AND pk IN (${messageIds.map(() => '?').join(',')})`, ...messageIds)
+        .map(row => String(row.pk)).sort(), 'the acknowledged cursor has not advanced before restart').toEqual([...messageIds].sort());
+      expectOwnedEngineRestart();
+      await page.goto('rhythm://app/index.html#/tools/agent-settings?settingsSection=runtime');
+      await page.getByRole('button', { name: 'Restart local runtime', exact: true }).click();
+      await expect(page.getByText('Local runtime restarted.', { exact: true })).toBeVisible({ timeout: 180_000 });
+      await waitForApiEngineReadiness(API, { timeoutMs: 150_000, requireBridge: true });
+      expect(listeningPid(API_PORT), 'the uplink-owning API process was replaced').not.toBe(apiPid);
+      expect(listeningPid(API_PORT)).toMatch(/^\d+$/);
+      expect(listeningPid(ENGINE_PORT), 'the owned engine process was replaced').not.toBe(enginePid);
+      expect(listeningPid(ENGINE_PORT)).toMatch(/^\d+$/);
+      await expect.poll(() => third.closedAt, { timeout: 15_000, message: 'the prior uplink connection closed' }).not.toBeUndefined();
+      const { connection: fourth, hello: restartedHello } = await stub.connection(beforeRestartConnections, 120_000);
+      expect(restartedHello.machineId).toBe(hello.machineId);
+      expect(restartedHello.health).toMatchObject({ status: 'ready', hostId: gatewayHealth.hostId });
+      expect(stub.refused).toEqual([]);
+      const restoredDevices = await fourth.waitFor<UplinkFrame & { devices: Array<Record<string, unknown>> }>(
+        frame => frame.ch === 'repl' && frame.t === 'devices'
+          && (frame.devices as Array<Record<string, unknown>>).some(row => row.id === device!.deviceId),
+        30_000, 'the same paired device after process restart');
+      expect(restoredDevices.devices.find(row => row.id === device!.deviceId)).toMatchObject({ user_id: manifest.ownerUserId, revoked_at: null });
+      expect(JSON.stringify(restoredDevices), 'restart replicates only device verifiers').not.toContain(token);
+      expect(localRows('SELECT id,role,raw_text FROM agent_session_messages WHERE session_id=? ORDER BY id', session.id),
+        'durable desktop transcript survives the restart unchanged').toEqual(live);
+      expect(localRows('SELECT owner_user_id,project_id,session_id,client_message_id,engine_message_id FROM mobile_prompt_idempotency WHERE owner_user_id=? AND session_id=?',
+        manifest.ownerUserId, sdk), 'the accepted mapping survives process replacement').toEqual(durableMapping);
+      expect(localRows(`SELECT pk FROM relay_outbox WHERE tbl='agent_session_messages' AND pk IN (${messageIds.map(() => '?').join(',')})`, ...messageIds)
+        .map(row => String(row.pk)).sort(), 'every unacked message is still durably pending').toEqual([...messageIds].sort());
+      const restartedReplay = await fourth.resync(applied);
+      expect(restartedReplay.rows.map(row => row.seq), 'restart replay retains outbox order')
+        .toEqual(restartedReplay.rows.map(row => row.seq).sort((a, b) => a - b));
+      const restartedMessages = restartedReplay.rows.filter((row): row is UplinkFrame & ReplRow => row.tbl === 'agent_session_messages'
+        && row.op === 'upsert' && row.row?.session_id === session!.id);
+      expect(restartedMessages.map(row => row.pk).sort(), 'one replay row for each durable message after restart').toEqual([...messageIds].sort());
+      expect([...restartedMessages].sort((a, b) => Number(a.row!.id) - Number(b.row!.id))
+        .map(row => ({ id: row.row!.id, role: row.row!.role, raw_text: row.row!.raw_text })), 'restarted replica equals the same transcript').toEqual(live);
+      expect((await fourth.rpc('POST', promptPath, deviceHeaders, body))!.status, 'the same device retries the accepted message after restart').toBe(204);
+      expect((await engineMessages(sdk, project.dir)).filter(message => message.info.role === 'user' && textOf(message).includes(text))).toHaveLength(1);
+      expect(transport.turnLog.filter(entry => entry.includes(text))).toHaveLength(1);
+      expect(localRows('SELECT owner_user_id,project_id,session_id,client_message_id,engine_message_id FROM mobile_prompt_idempotency WHERE owner_user_id=? AND session_id=?',
+        manifest.ownerUserId, sdk), 'retry creates no second accepted mapping').toEqual(durableMapping);
+
+      applied = restartedReplay.throughSeq;
+      fourth.send({ ch: 'ctrl', t: 'ack', seq: applied });
       await expect.poll(() => localRows(`SELECT pk FROM relay_outbox WHERE pk IN (${messageIds.map(() => '?').join(',')}) OR pk=?`, ...messageIds, session!.id).length,
         { timeout: 15_000, message: 'the ack prunes everything it acknowledged' }).toBe(0);
       expect(transport.unexpected).toEqual([]);

@@ -3578,17 +3578,36 @@ function validFiniteExecutionPermissionRules(
     stream: AsyncIterable<import('@opencode-ai/sdk').RhythmEvent & { __directory?: string }>;
     abort: () => void;
   } | null> {
+    // Qualification transport must wait for the owned lifetime's verified ready
+    // boundary. The bridge already owns bounded retry; never start or await a
+    // new initialization from an SSE subscription.
+    const qualificationTransport = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST !== undefined ||
+      process.env.RHYTHM_QUALIFICATION_SANDBOX === '1';
+    if (qualificationTransport && !this.hasOwnedEngine) return null;
+    const generation = this.lifecycleGeneration;
+    const boundClient = this.client;
+    const boundServer = this.server;
+    const boundAttachment = this.attachedEngineUrl;
+    let boundUrl: string | undefined;
+    const bindingIsCurrent = () => !qualificationTransport || (
+      generation === this.lifecycleGeneration && this.hasOwnedEngine &&
+      this.client === boundClient && this.server === boundServer &&
+      this.attachedEngineUrl === boundAttachment && this.serverUrl === boundUrl
+    );
     const controller = new AbortController();
     let res: Response;
     try {
-      res = await fetch(`${this.serverUrl}/global/event`, {
+      boundUrl = this.serverUrl;
+      res = await fetch(`${boundUrl}/global/event`, {
         headers: { accept: 'text/event-stream' },
         signal: controller.signal,
       });
     } catch (err) {
+      if (!bindingIsCurrent()) { controller.abort(); return null; }
       logger.error('[OpencodeClientService] subscribeToGlobalEvents failed:', err);
       return null;
     }
+    if (!bindingIsCurrent()) { controller.abort(); return null; }
     if (!res.ok || !res.body) {
       logger.warn('[OpencodeClientService] subscribeToGlobalEvents HTTP %s', res.status);
       return null;
@@ -3602,9 +3621,11 @@ function validFiniteExecutionPermissionRules(
     async function* iterate(): AsyncIterable<
       import('@opencode-ai/sdk').RhythmEvent & { __directory?: string }
     > {
+      if (controller.signal.aborted || !bindingIsCurrent()) { controller.abort(); return; }
       const decoder = new TextDecoder();
       let buffer = '';
       for await (const chunk of body) {
+        if (controller.signal.aborted || !bindingIsCurrent()) { controller.abort(); return; }
         buffer += decoder.decode(chunk, { stream: true });
         // SSE frames are separated by a blank line; each `data:` line is JSON.
         let idx: number;
@@ -3627,6 +3648,7 @@ function validFiniteExecutionPermissionRules(
             continue;
           }
           if (!envelope.payload) continue;
+          if (controller.signal.aborted || !bindingIsCurrent()) { controller.abort(); return; }
           yield { ...envelope.payload, __directory: envelope.directory };
         }
       }
