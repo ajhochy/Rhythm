@@ -38,9 +38,11 @@ export default defineConfig({
     { name: 'no-model', testMatch: aiTestMatch, grep: noModelTag },
     { name: 'paid-model', testMatch: aiTestMatch, grep: paidModelTag },
   ],
-  reporter: [
-    ['list'],
-    ['json', { outputFile: fileURLToPath(new URL(`../../${aiReceiptPath}`, import.meta.url)) }],
-    ['html', { open: 'never', title: htmlReportTitle, outputFolder: fileURLToPath(new URL(`../../${aiReportRoot}`, import.meta.url)) }],
-  ],
+  // One adapter owns all sinks, so callback order cannot expose CROSS-01 before redaction.
+  reporter: [[fileURLToPath(new URL('./helpers/cross-01-privacy-reporter.ts', import.meta.url)), {
+    configDir: fileURLToPath(new URL('.', import.meta.url)),
+    jsonOutputFile: fileURLToPath(new URL(`../../${aiReceiptPath}`, import.meta.url)),
+    htmlOutputFolder: fileURLToPath(new URL(`../../${aiReportRoot}`, import.meta.url)),
+    htmlReportTitle,
+  }]],
 });

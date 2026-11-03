@@ -7,7 +7,7 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 
-// Only these two source files and the TypeScript compiler are read from disk. All runtime
+// Only these three source files and the TypeScript compiler are read from disk. All runtime
 // filesystem, HTTP, process, browser and credential boundaries below are sealed in-memory mocks.
 const source = new URL('./packaged/feature-test.ts', import.meta.url);
 const ts = createRequire(source)('typescript');
@@ -16,6 +16,7 @@ const compile = url => ts.transpileModule(readFileSync(url, 'utf8').replaceAll('
 }).outputText;
 const auditCode = compile(source);
 const switchCode = compile(new URL('./packaged/helpers/w4-identity-switch.ts', import.meta.url));
+const privacyCode = compile(new URL('./packaged/helpers/cross-01-privacy.ts', import.meta.url));
 const appPath = '/sealed/candidate/Rhythm.app';
 const logPath = '/sealed/fixture/logs/app.log';
 const hostUrl = pathToFileURL(`${appPath}/Contents/Resources/hermes-desktop/electron/embedded-host.mjs`).href;
@@ -116,7 +117,7 @@ function loadAudit(options = {}) {
     '../../../../tools/testing/qualification_fixture.mjs': { readQualificationFixture: () => ({ manifest }) },
     '../../../../../tools/testing/qualification_fixture.mjs': { readQualificationFixture: () => ({ manifest }) },
   };
-  const run = (code, filename) => {
+  const run = (code, filename, allowedModules = modules) => {
     const module = { exports: {} };
     const context = vm.createContext({ module, exports: module.exports, Buffer, URL, AbortSignal, console,
       process: { env: { RHYTHM_FEATURE_EXPECTED_REVISION: 'sealed-revision', RHYTHM_QUALIFICATION_FIXTURE_MANIFEST: '/sealed/manifest' } },
@@ -125,11 +126,15 @@ function loadAudit(options = {}) {
         return { ok: true, status: 200, json: async () => endpoint.endsWith('/global/health')
           ? { healthy: true, version: '0.0.0-rhythm-sealed-revision' } : { status: 'ready', bridgeLive: true } };
       },
-      require(name) { assert.ok(Object.hasOwn(modules, name), `Unexpected import ${name}`); return modules[name]; },
+      require(name) { assert.ok(Object.hasOwn(allowedModules, name), `Unexpected import ${name}`); return allowedModules[name]; },
     });
     vm.runInContext(code, context, { filename, timeout: 1000 });
     return module.exports;
   };
+  // Keep the new real audit dependency sealed; no generic or filesystem-backed importer.
+  modules['./helpers/cross-01-privacy'] = run(privacyCode, 'cross-01-privacy.ts', {
+    'node:crypto': { createHash }, 'node:path': { default: path },
+  });
   const feature = run(auditCode, 'feature-test.ts');
   modules['../feature-test'] = feature;
   const identity = run(switchCode, 'w4-identity-switch.ts');

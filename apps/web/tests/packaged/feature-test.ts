@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url';
 import type { Frame, Page, Request, Response } from '@playwright/test';
 import { test as packagedTest, expect, waitForSignedIn, API, ENGINE, PACKAGED_LOG_PATH } from './packaged-app';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
+import { crossPrivacyRuntimeAttachment } from './helpers/cross-01-privacy';
 
 export { expect } from '@playwright/test';
 export { API, ENGINE, GATEWAY, API_PORT, ENGINE_PORT, GATEWAY_PORT } from './packaged-app';
@@ -561,7 +562,9 @@ export const test = packagedTest.extend<{ tasks: OwnedRecords; sessions: OwnedRe
       const bytes = capturedLog.bytes;
       const freshStart = bytes.length < offset ? 0 : offset;
       const fresh = bytes.subarray(freshStart).toString('utf8');
-      await info.attach('runtime-output', { body: fresh, contentType: 'text/plain' });
+      // CROSS-01 keeps the same error predicates below; only its persisted diagnostic copy is counts/hash-only.
+      await info.attach('runtime-output', crossPrivacyRuntimeAttachment(info, bytes.subarray(freshStart))
+        ?? { body: fresh, contentType: 'text/plain' });
       expect(packaged.pageErrors, 'uncaught renderer errors during this test').toEqual([]);
       const signOutErrors = hermesSignOutErrorOffsets(capturedLog);
       let lineOffset = freshStart;

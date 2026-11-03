@@ -1655,9 +1655,10 @@ async function main() {
     const relayClient = new RelayUplinkClient({
       urls: env.relayUrls,
       bearer: env.relayBearer,
-      // Advisory only — the relay binds the uplink to the userId it resolves
-      // from the bearer via /auth/me, not to this claim.
+      // Pairing may happen after startup. Refresh each hello so its owner
+      // matches the bearer; the relay still validates identity and enrollment.
       userId: findSolePairedUserId(getDb()) ?? 0,
+      userIdProvider: () => findSolePairedUserId(getDb()) ?? 0,
       machineId: os.hostname(),
       hub: opencodeEventHub,
       healthProvider: async () => {

@@ -137,7 +137,9 @@ if (process.env.RHYTHM_QUALIFICATION_WINDOW_PHASE !== MODE) {
     let fault: { malformedSha256: string; changedRows: number } | undefined;
     let ambiguousHeld = false;
     const inputCounts: Record<string, number> = {};
-    const sockets = new Map<WebSocket, (frame: { payload: string | Buffer }) => void>();
+    let historyHoldFrames = 0; // Saturates at two; no received payload is retained.
+    type FrameObserver = (frame: { payload: string | Buffer }) => void;
+    const sockets = new Map<WebSocket, { sent: FrameObserver; received: FrameObserver }>();
     const observeSocket = (socket: WebSocket) => {
       const sent = (frame: { payload: string | Buffer }) => {
         try {
@@ -145,7 +147,18 @@ if (process.env.RHYTHM_QUALIFICATION_WINDOW_PHASE !== MODE) {
           if (event.type === 'session.input') inputCounts[String(event.id)] = (inputCounts[String(event.id)] ?? 0) + 1;
         } catch { /* Frames outside this protocol are not recorded. */ }
       };
-      sockets.set(socket, sent); socket.on('framesent', sent);
+      const received: FrameObserver = (frame) => {
+        if (!fault || !receivers.A || frame.payload.length > 1024) return;
+        try {
+          const event = JSON.parse(String(frame.payload));
+          if (event.v === 1 && event.type === 'error' && event.id === receivers.A.id
+            && event.message === 'SDK history is withheld because Dayflow dependencies changed.') {
+            historyHoldFrames = Math.min(2, historyHoldFrames + 1);
+          }
+        } catch { /* Only the exact bounded A-owned history-hold frame is counted. */ }
+      };
+      sockets.set(socket, { sent, received });
+      socket.on('framesent', sent); socket.on('framereceived', received);
     };
     page.on('websocket', observeSocket);
     const cleanupErrors: unknown[] = [];
@@ -392,14 +405,16 @@ if (process.env.RHYTHM_QUALIFICATION_WINDOW_PHASE !== MODE) {
       expect(ownedTransport.requests()).toBe(transport.turnLog.length + transport.auxiliaryRequests);
       const beforeHoldRequests = ownedTransport.requests();
       const beforeHoldAuxiliary = transport.auxiliaryRequests;
+      const beforeHoldDispatchRows = dispatchRows(receivers.A!);
+      expect(beforeHoldDispatchRows.map(row => row.id)).toEqual([exposed.A!.dispatchId]);
       fault = corruptOwnedDayflowManifest(custody, receivers.A!, exposed.A!);
       // A is already attached after its actual exposure. Do not reload and accidentally test attach instead of prompt.
       await expect(page.getByTestId('composer-input')).toBeEnabled();
       await page.getByTestId('composer-input').fill(`${records.prefix} A HOLD`);
       await page.getByTestId('composer-send').click();
-      await expect(page.getByRole('alert').filter({ hasText: /^Could not enqueue prompt in Opencode engine\.$/ })).toBeVisible({ timeout: 30_000 });
-      await expect.poll(() => dispatchRows(receivers.A!).map(row => row.outcome).sort(), { timeout: 30_000 })
-        .toEqual(['accepted', 'rejected']);
+      // The gateway revalidates retained history before promptAsync can allocate a new dispatch.
+      await expect(page.getByRole('alert').filter({ hasText: /^SDK history is withheld because Dayflow dependencies changed\.$/ })).toBeVisible({ timeout: 30_000 });
+      expect(dispatchRows(receivers.A!)).toEqual(beforeHoldDispatchRows);
       expect(localRows('SELECT dayflow_context_nonreuse_code,dayflow_context_nonreuse_at FROM agent_sessions WHERE id=?', receivers.A!.id))
         .toEqual([{ dayflow_context_nonreuse_code: 'dayflow_dependency_revalidation_failed', dayflow_context_nonreuse_at: expect.any(String) }]);
       const retained = localRows('SELECT dayflow_context_manifest_json,dayflow_context_manifest_revision FROM agent_turn_dispatches WHERE id=?', exposed.A!.dispatchId);
@@ -411,6 +426,7 @@ if (process.env.RHYTHM_QUALIFICATION_WINDOW_PHASE !== MODE) {
       expect(transport.auxiliaryRequests).toBe(beforeHoldAuxiliary);
       expect(transport.turnLog.length).toBe(6);
       expect(transport.unexpected.length).toBe(0); expect(transport.unauthorized).toBe(0);
+      expect(dispatchRows(receivers.A!)).toEqual(beforeHoldDispatchRows);
       expect(inputCounts).toEqual({ [receivers.B!.id]: 1, [receivers.U!.id]: 1, [receivers.A!.id]: 2 });
       expect(dispatchRows(receivers.B!).map(row => row.outcome)).toEqual(['accepted']);
       expect(dispatchRows(receivers.U!).map(row => row.outcome)).toEqual(['accepted']);
@@ -452,7 +468,9 @@ if (process.env.RHYTHM_QUALIFICATION_WINDOW_PHASE !== MODE) {
         await ownedTransport.close(); transportClosed = true;
       });
       page.off('websocket', observeSocket);
-      for (const [socket, sent] of sockets) socket.off('framesent', sent);
+      for (const [socket, observers] of sockets) {
+        socket.off('framesent', observers.sent); socket.off('framereceived', observers.received);
+      }
       page.off('request', observe);
       await attempt(async () => info.attach('dayflow-automatic-receivers', { contentType: 'application/json', body: JSON.stringify({
         schemaVersion: 2, sourceRevision: expectedRevision, scenario: SCENARIO, completed, stopped,
@@ -462,7 +480,8 @@ if (process.env.RHYTHM_QUALIFICATION_WINDOW_PHASE !== MODE) {
         exposure: Object.fromEntries(Object.entries(exposed).map(([label, row]) => [label, {
           dispatchId: row!.dispatchId, sdkTurnId: row!.sdkTurnId, sdkUserMessageId: row!.sdkUserMessageId,
           manifestSha256: row!.manifestSha256, revision: row!.revision }])),
-        observation: observationProof, journalHashes: journalHashProof, proofs, fault, ambiguousHeld, inputCounts, scriptedRequests: transport?.turnLog.length,
+        observation: observationProof, journalHashes: journalHashProof, proofs, fault, ambiguousHeld, inputCounts,
+        historyHoldFrames, scriptedRequests: transport?.turnLog.length,
         auxiliaryRequests: transport?.auxiliaryRequests, observedRequests: ownedTransport?.requests(),
         unauthorizedRequests: transport?.unauthorized, unexpectedRequests: transport?.unexpected.length,
         manualRequests, samples,

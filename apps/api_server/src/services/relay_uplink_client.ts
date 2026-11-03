@@ -20,6 +20,8 @@ export interface RelayUplinkClientOptions {
   urls: string[];
   bearer: string;
   userId: number;
+  /** Resolve the current owner for each hello; static callers may omit this. */
+  userIdProvider?: () => number;
   machineId: string;
   hub: OpencodeEventHub;
   healthProvider: () => Promise<unknown>;
@@ -384,7 +386,9 @@ export class RelayUplinkClient {
     if (!this.sendFrameOn(socket, {
       ch: 'ctrl',
       t: 'hello',
-      userId: this.options.userId,
+      userId: this.options.userIdProvider
+        ? this.options.userIdProvider()
+        : this.options.userId,
       machineId: enrolledHostId,
       health,
     })) {

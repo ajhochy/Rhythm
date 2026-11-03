@@ -9,11 +9,20 @@ import { existsSync } from 'node:fs';
 import { chmod, lstat, mkdtemp, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { PACKAGED_LOG_PATH } from './packaged-app';
-import { test, expect, expectedRevision, localRows, OwnedRecords, type Row } from './feature-test';
+import { test as packagedTest, expect, expectedRevision, localRows, OwnedRecords, type Row } from './feature-test';
 import { ScriptedSessionTransport } from './helpers/session-transport-provider';
 import { engineMessages, requireDisposableFixture } from './helpers/w2-sessions-fixture';
 import { companionFixture, hermesDesktop, hostInventory, railRecord, waitForHermesUsable, withColonyMode } from './helpers/w2-companions-fixture';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
+import { CROSS_PRIVACY_CAPTURE, CROSS_PRIVACY_TITLE, crossPrivacyArtifactSetup, privacySha256, registerCrossPrivacy } from './helpers/cross-01-privacy';
+
+// Regression caught: Playwright failure captures used to persist the private transcript under test.
+// Pinned internal fixture: keep timeout/context defaults, omit raw capture/API diagnostic steps.
+// This file contains exactly this one case; all behavioral assertions and the automatic audit still run.
+const test = packagedTest.extend({
+  _setupArtifacts: [crossPrivacyArtifactSetup, { auto: 'all-hooks-included', box: true, timeout: 0 }],
+} as any); // Playwright's public fixture type omits its internal all-hooks-included value.
+test.use(CROSS_PRIVACY_CAPTURE);
 
 // tools/testing/qualification_hermes_history.py: the owned Hermes session's private transcript.
 const HERMES_TRANSCRIPT = ['[smoke] Private history request', '[smoke] Private history response'];
@@ -22,9 +31,12 @@ const HERMES_TRANSCRIPT = ['[smoke] Private history request', '[smoke] Private h
 async function logFiles(root: string): Promise<string[]> {
   const found: string[] = [];
   const visit = async (directory: string, inLog: boolean, depth: number): Promise<void> => {
-    if (depth > 8) return;
+    if (depth > 8) throw new Error('CROSS-01 log inventory depth limit exceeded');
     let entries;
-    try { entries = await readdir(directory, { withFileTypes: true }); } catch { return; }
+    try { entries = await readdir(directory, { withFileTypes: true }); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw error;
+    }
     for (const entry of entries) {
       const full = path.join(directory, entry.name);
       if (entry.isDirectory()) await visit(full, inLog || /^logs?$/i.test(entry.name), depth + 1);
@@ -50,7 +62,7 @@ async function allFiles(root: string): Promise<string[]> {
   return found;
 }
 
-const title = '[AI GAP:CROSS-01] private transcript text from a real Rhythm turn and the embedded Hermes history never appears in the app, API, engine or Hermes logs or in the test evidence, although it reached durable storage and both companions read it @tier:no-model';
+const title = CROSS_PRIVACY_TITLE;
 
 test(title, async ({ page }, testInfo) => {
   // Bug: a request/WS/stream-bridge log line, an engine log, an Electron main log of a Hermes or Bot Crossing read, or a
@@ -65,7 +77,7 @@ test(title, async ({ page }, testInfo) => {
   if (!hermesIds) throw new Error('UNVERIFIED: the fixture seeded no Hermes history — requires a qualification fixture built with the bundled Hermes backend (hermesIntentSessions).');
   const hermesTitle = `[smoke] Private Hermes history ${hermesIds.ownedSessionId.replace(/^smoke-/, '').slice(0, 8)}`;
 
-  // Only these UUIDs are searched for, so a log that keeps any fragment of the private text is caught.
+  // These exact full needles are checked here and by the independent final-artifact verifier.
   const userSentinel = `w5-private-user-${randomUUID()}`;
   const replySentinel = `w5-private-reply-${randomUUID()}`;
   const prompt = `Private pastoral note ${userSentinel}`;
@@ -75,9 +87,18 @@ test(title, async ({ page }, testInfo) => {
     ['Hermes saved request', HERMES_TRANSCRIPT[0]], ['Hermes saved response', HERMES_TRANSCRIPT[1]],
   ];
 
+  const privacyInput = registerCrossPrivacy(testInfo, { sourceRevision: expectedRevision,
+    specSha256: privacySha256(await readFile(new URL(import.meta.url))),
+    fixtureIdentitySha256: privacySha256(JSON.stringify({ fixtureRoot: manifest.fixtureRoot, ownerId: manifest.ownerId })),
+    needles: needles.map(([, text]) => text),
+  });
+  await testInfo.attach('cross-01-privacy-input.json', { body: Buffer.from(JSON.stringify(privacyInput)), contentType: 'application/json' });
+
   const sessions = new OwnedRecords(page, 'sessions', 'w5-cross-private');
   let transport: ScriptedSessionTransport | undefined;
   let sessionName = '';
+  let primaryFailed = false;
+  let primaryError: unknown;
   try {
     await sessions.open();
     transport = new ScriptedSessionTransport(sessions.api!);
@@ -144,6 +165,9 @@ test(title, async ({ page }, testInfo) => {
       await railRecord(page, hermesTitle);
       expect((await hostInventory(page)).threads.length, 'the host inventory must read the stores').toBeGreaterThan(1);
     });
+  } catch (error) {
+    primaryFailed = true;
+    primaryError = error;
   } finally {
     const cleanupErrors: unknown[] = [];
     try { await page.goto('rhythm://app/index.html#/tasks'); } catch (error) { cleanupErrors.push(error); }
@@ -151,8 +175,9 @@ test(title, async ({ page }, testInfo) => {
     if (transport) {
       try { await transport.cleanup(); } catch (error) { cleanupErrors.push(error); }
     }
-    if (cleanupErrors.length) throw new AggregateError(cleanupErrors, 'owned transcript-privacy cleanup failed');
+    if (cleanupErrors.length) throw new AggregateError([...(primaryFailed ? [primaryError] : []), ...cleanupErrors], 'owned transcript-privacy cleanup failed');
   }
+  if (primaryFailed) throw primaryError;
 
   // Scanned after cleanup so delete paths are covered too. Findings name the file and the needle label, never the text.
   const appLog = PACKAGED_LOG_PATH;
@@ -170,7 +195,10 @@ test(title, async ({ page }, testInfo) => {
     for (const [label, needle] of needles) if (text.includes(needle)) leaks.push(`${source}: ${label}`);
   };
   for (const file of files) {
-    const info = await lstat(file).catch(() => null);
+    const info = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
     if (!info?.isFile()) continue;
     inspect(file, (await readFile(file)).toString('utf8'));
   }
