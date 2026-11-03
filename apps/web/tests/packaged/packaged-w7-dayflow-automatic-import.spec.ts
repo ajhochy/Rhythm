@@ -108,7 +108,9 @@ if (process.env.RHYTHM_QUALIFICATION_WINDOW_PHASE !== MODE) {
     const queryMarker = `Dayflow automatic ${nonce}`;
     const cardTitle = `[smoke] ${queryMarker}`;
     const canary = `dayflow-private-${randomUUID()}`;
-    const cardSummary = `${queryMarker} ${canary}`;
+    // A nonempty Dayflow summary is canonical; title is only the empty-summary fallback.
+    // Include the exact smoke title in that summary so both title/content checks are intentional.
+    const cardSummary = `${cardTitle} ${canary}`;
     const projectName = records.prefix;
     let projectDir: string | undefined;
     let controlDir: string | undefined;
@@ -341,6 +343,7 @@ if (process.env.RHYTHM_QUALIFICATION_WINDOW_PHASE !== MODE) {
       await assertOwnedFile(canonical);
       const bytes = await readFile(canonical);
       expect(bytes.toString('utf8').includes(cardTitle)).toBe(true);
+      expect(bytes.toString('utf8').includes(cardSummary)).toBe(true);
       expect(bytes.toString('utf8').includes(canary)).toBe(true);
       expect(createHash('sha256').update(bytes).digest('hex')).toBe(current.qualification?.canonicalContentHash);
       expect(current.canonicalSourceKey).toBe(`context/import-${memoryId.toLowerCase()}.md`);

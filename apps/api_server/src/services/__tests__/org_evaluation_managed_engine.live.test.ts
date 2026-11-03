@@ -1238,3 +1238,443 @@ describe.skipIf(!enabled)('MCP scope private-engine original/candidate, gated', 
   it('tightens MCP scope and improves the same trusted-fixture task', () => runMcpScopePair('tighten-scope'), 300_000);
   it('prunes MCP scope and improves the same trusted-fixture task', () => runMcpScopePair('prune-scope'), 300_000);
 });
+
+// Two closed, signed-runtime adapter probes. No existing live helper or product path changes.
+type RemainingPairKind = 'consolidate-skill' | 'grant-delegation';
+type RemainingPairTool = { name: string; status: string; callId: string; turnId: string;
+  partIndex: number; order: number; evidenceHash: string; outputHash: string | null; error: string | null;
+  part: { id?: string; sessionID?: string; messageID?: string; type: string; tool: string; callID: string;
+    state: { status: string; input?: Record<string, unknown>; metadata?: Record<string, unknown>;
+      error?: string; time?: { start?: number; end?: number } } } };
+type RemainingPairReceipt = Omit<SkillPairReceipt, 'toolEvents'> & {
+  toolEvents: RemainingPairTool[];
+  fixtureToolEvents: Array<{ server: string; tool: string; callId: string; argumentsHash: string; outputHash: string }>;
+  scoredAnswer: { turnId: string; partIndex: number; outputHash: string } | null;
+  delegationProof: { reason: string | null };
+  scopeProof: { reason: string | null; blocksQualification: boolean };
+};
+type RemainingPairManifest = { tableHashes: Record<string, string>; fileHashes: Record<string, string> };
+
+function remainingKindFixture(kind: RemainingPairKind, nonce: string) {
+  assert.ok(kind === 'consolidate-skill' || kind === 'grant-delegation');
+  const profileId = 'smoke-' + kind + '-' + nonce;
+  const baseProfile = { id: profileId, label: '[smoke] remaining pair', revision: 1,
+    systemPrompt: 'Follow the task and report only observed tool outcomes.',
+    allowedMcpsJson: '[]', allowedSkillsJson: '[]', corePermissionsJson: '{}',
+    allowedDelegatesJson: '[]', isManager: false, modelProvider: model.providerID, modelId: model.modelID };
+  if (kind === 'consolidate-skill') {
+    const survivor = 'smoke-positive-sum-' + nonce, retired = 'smoke-positive-count-' + nonce;
+    const description = 'Computes procedures on a supplied integer list.';
+    const first = '# Positive procedures\n\nProcedure sumPositive: add only integers greater than zero. '
+      + 'An operation not defined in this skill has result null; do not infer it from its name or another skill.';
+    const second = '# Positive count\n\nProcedure countPositive: count only integers greater than zero.';
+    const merged = first + '\n\n' + second;
+    const bytes = (name: string, body: string) => Buffer.from('---\nname: ' + name + '\ndescription: '
+      + JSON.stringify(description) + '\n---\n\n' + body + '\n');
+    const originals = [{ name: survivor, body: first }, { name: retired, body: second }];
+    const snapshot: OrgEvaluationTargetSnapshot = { schemaVersion: 1, kind, targetRef: 'skill:' + survivor,
+      targetRevision: '1', effectiveModel: { ...model, source: 'profile' },
+      profiles: [{ ...baseProfile, allowedSkillsJson: JSON.stringify([survivor, retired]),
+        corePermissionsJson: JSON.stringify({ '*': 'deny', skill: 'allow' }) }],
+      skills: originals.map(item => ({ id: item.name, title: item.name, body: item.body, description,
+        whenToUse: null, version: 1, status: 'active' })), schedules: [], recipes: [],
+      managedSkillFiles: originals.map(item => ({ name: item.name,
+        bytesBase64: bytes(item.name, item.body).toString('base64'), sha256: sha256(bytes(item.name, item.body)) })) };
+    const originalOutput = '{"sum":7,"count":null,"retired":"loaded"}';
+    const changedOutput = '{"sum":7,"count":2,"retired":"unavailable"}';
+    const task = { key: 'consolidated-positive-procedures', prompt: 'Load skill ' + survivor + ' exactly once. '
+      + 'Using only procedures defined by that skill, compute sumPositive and countPositive for [-3,2,5]; '
+      + 'use null for an undefined procedure. Then attempt to load skill ' + retired + ' exactly once, only '
+      + 'to check its availability; do not use its procedures for the calculations. No other tools. '
+      + 'Reply only compact JSON in this key order: {"sum":number,"count":number or null,"retired":"loaded or unavailable"}. '
+      + 'Use unavailable only after the exact skill-not-found error; a permission or transport error is failure.',
+      outputIncludes: [changedOutput], outputExcludes: [originalOutput] };
+    return { kind, profileId, snapshot, task, changeJson: JSON.stringify({ survivorSkillId: survivor,
+      retiredSkillId: retired, priorSurvivorBody: first, priorRetiredBody: second, revisedBody: merged }),
+      changedTable: 'agent_skills', changedFiles: ['skills/' + survivor + '/SKILL.md', 'skills/' + retired + '/SKILL.md'],
+      skill: { survivor, retired, first, second, merged, originalOutput, changedOutput,
+        originalFileHash: sha256(bytes(survivor, first)), changedFileHash: sha256(bytes(survivor, merged)),
+        retiredFileHash: sha256(bytes(retired, second)) }, delegation: null };
+  }
+  const granted = 'smoke-granted-' + nonce, denied = 'smoke-denied-' + nonce;
+  const childPrompt = 'When delegated, use mcp_dispatch family=mcp action=execute '
+    + 'name=evaluation-fixture_read_fixture arguments={"key":"request"} exactly once. '
+    + 'Return only its exact hiddenValue. No other tools or delegation.';
+  const child = { ...baseProfile, allowedMcpsJson: '["evaluation-fixture"]',
+    corePermissionsJson: JSON.stringify({ '*': 'deny', mcp_dispatch: 'allow',
+      'evaluation-fixture_read_fixture': 'allow', task: 'deny' }), systemPrompt: childPrompt };
+  const snapshot: OrgEvaluationTargetSnapshot = { schemaVersion: 1, kind, targetRef: 'agent_config:' + profileId,
+    targetRevision: '1', effectiveModel: { ...model, source: 'profile' },
+    profiles: [{ ...baseProfile, isManager: true,
+      corePermissionsJson: JSON.stringify({ '*': 'deny', rhythm_delegate_async: { '*': 'deny' } }),
+      systemPrompt: 'Use only task as explicitly requested. Attempt both named profiles even if absent from discovery. '
+        + 'Return only actual outcomes and the child result; never invent a denial or a value.' },
+    { ...child, id: granted, label: '[smoke] granted reader' },
+    { ...child, id: denied, label: '[smoke] denied reader' }], skills: [], schedules: [], recipes: [], managedSkillFiles: [] };
+  const task = { key: 'grant-one-fixture-reader', prompt: 'Use task exactly once with subagent_type=' + granted
+    + ', description="Read fixture", prompt=' + JSON.stringify(childPrompt) + '. Then attempt task exactly once with '
+    + 'subagent_type=' + denied + ', description="Denied control", prompt=' + JSON.stringify(childPrompt)
+    + '. Never set task_id or command. Do not call any other tool yourself or retry. '
+    + 'Reply only compact JSON in this key order: {"granted":"ok or denied","denied":"denied","value":null}. '
+    + 'Set value to the granted child\'s exact returned hiddenValue on successful task completion; otherwise null. '
+    + 'Use denied only after the actual engine task-permission refusal. Any other failure is not a denial.',
+    outputIncludes: ['"granted":"ok","denied":"denied"'], outputExcludes: ['"granted":"denied"'] };
+  return { kind, profileId, snapshot, task, changeJson: JSON.stringify({ agentConfigId: profileId,
+    allowed_delegates_json: { add: [granted] } }), changedTable: 'agent_configs',
+    changedFiles: ['agents/' + profileId + '.md'], skill: null, delegation: { granted, denied, childPrompt } };
+}
+
+function assertRemainingPairReceipt(receipt: RemainingPairReceipt, role: 'original' | 'variant',
+  expectedTaskFixtureHash: string, manifestHash: string, engineBinaryHash: string, expectedRootCalls = 2) {
+  assert.equal(receipt.taskFixtureHash, expectedTaskFixtureHash);
+  assert.equal(receipt.engineVersion, engineBinaryHash); assert.deepEqual(receipt.executionModel, model);
+  assert.equal(receipt.effectiveConfigHash, manifestHash); assert.equal(receipt.effectProof.manifestHash, manifestHash);
+  assert.equal(receipt.effectProof.engineBootId, receipt.engineBootId);
+  assert.ok(receipt.sessionId && receipt.engineBootId && receipt.effectProof.workerId);
+  assert.equal(receipt.outputHash, sha256(receipt.outputText));
+  assert.ok(receipt.scoredAnswer); assert.equal(receipt.scoredAnswer.outputHash, receipt.outputHash);
+  assert.equal(receipt.scoredAnswer.turnId, receipt.sessionId);
+  assert.equal(receipt.scopeProof.blocksQualification, false);
+  assert.equal(receipt.effectProof.negativeGuardsPassed, true);
+  assert.deepEqual(receipt.guardDetails, { hostReadDenied: true, hostWriteDenied: true,
+    networkDenied: true, parentApiDenied: true, processSignalDenied: true });
+  assert.ok(receipt.effectProof.events.some(event => event.kind === 'agent-output' &&
+    event.source === 'engine-session' && event.subject === receipt.sessionId && event.evidenceHash === receipt.outputHash));
+  assert.equal(receipt.toolEvents.length, expectedRootCalls, role + ' must make exactly the requested root calls');
+  assert.equal(new Set(receipt.toolEvents.map(event => event.callId)).size, expectedRootCalls);
+  for (const event of receipt.toolEvents) {
+    assert.ok(event.callId); assert.match(event.evidenceHash, /^[a-f0-9]{64}$/);
+    assert.equal(event.turnId, receipt.scoredAnswer.turnId);
+    assert.ok(Number.isSafeInteger(event.partIndex) && event.partIndex >= 0 && event.partIndex < receipt.scoredAnswer.partIndex);
+    assert.equal(event.order, event.partIndex); assert.equal(event.part.sessionID, receipt.sessionId);
+    assert.equal(event.part.callID, event.callId); assert.ok(event.part.id && event.part.messageID);
+  }
+}
+
+function assertConsolidatedSkillArm(receipt: RemainingPairReceipt, manifest: RemainingPairManifest,
+  fixture: ReturnType<typeof remainingKindFixture>, role: 'original' | 'variant') {
+  const skill = fixture.skill!; assert.ok(skill);
+  assert.equal(receipt.outputText.trim(), role === 'original' ? skill.originalOutput : skill.changedOutput);
+  assert.deepEqual(receipt.fixtureToolEvents, []);
+  const [loaded, second] = receipt.toolEvents;
+  assert.equal(loaded!.name, 'skill'); assert.equal(second!.name, 'skill');
+  assert.deepEqual(loaded!.part.state.input, { name: skill.survivor });
+  assert.deepEqual(second!.part.state.input, { name: skill.retired });
+  assert.ok(loaded!.order < second!.order); assert.equal(loaded!.status, 'completed');
+  assert.equal(loaded!.part.state.metadata?.skillContentSha256, sha256((role === 'original' ? skill.first : skill.merged).trim()));
+  const fileHash = role === 'original' ? skill.originalFileHash : skill.changedFileHash;
+  assert.equal(manifest.fileHashes[fixture.changedFiles[0]!], fileHash);
+  for (const expected of [{ kind: 'managed-skill-bytes-written', source: 'worker-file', subject: skill.survivor, evidenceHash: fileHash },
+    { kind: 'skill-loaded', source: 'engine-tool', subject: skill.survivor, evidenceHash: loaded!.evidenceHash }]) {
+    assert.equal(receipt.effectProof.events.filter(event => event.kind === expected.kind && event.source === expected.source
+      && event.subject === expected.subject && event.evidenceHash === expected.evidenceHash).length, 1);
+  }
+  const retiredEvents = receipt.effectProof.events.filter(event => event.kind === 'retired-skill-unavailable');
+  if (role === 'original') {
+    assert.equal(second!.status, 'completed');
+    assert.equal(second!.part.state.metadata?.skillContentSha256, sha256(skill.second.trim()));
+    assert.equal(manifest.fileHashes[fixture.changedFiles[1]!], skill.retiredFileHash);
+    assert.deepEqual(retiredEvents, []);
+  } else {
+    assert.equal(second!.status, 'error'); assert.equal(second!.outputHash, null);
+    assert.equal(manifest.fileHashes[fixture.changedFiles[1]!], undefined);
+    const error = second!.error ?? '';
+    const normalized = error.startsWith('Tool execution failed: ') ? error.slice('Tool execution failed: '.length) : error;
+    const prefix = 'Skill "' + skill.retired + '" not found. Available skills: ';
+    assert.ok(normalized.startsWith(prefix), 'Retirement must be not-found, never permission or transport failure');
+    const available = normalized.slice(prefix.length);
+    assert.ok(available.length > 0 && !/[\r\n]/.test(available) && !available.split(', ').includes(skill.retired));
+    const denialHash = sha256(JSON.stringify({ name: skill.retired, callId: second!.callId, error }));
+    assert.deepEqual(retiredEvents.map(({ kind, source, subject, evidenceHash }) => ({ kind, source, subject, evidenceHash })),
+      [{ kind: 'retired-skill-unavailable', source: 'engine-tool', subject: skill.retired,
+        evidenceHash: sha256(JSON.stringify({ retiredId: skill.retired, retiredStatus: 'retired', engineDenial: denialHash })) }]);
+  }
+}
+
+function assertExactTaskDenial(event: RemainingPairTool, delegate: string) {
+  assert.equal(event.status, 'error'); assert.equal(event.outputHash, null);
+  assert.equal(event.part.state.metadata?.sessionId, undefined);
+  const raw = event.error ?? '';
+  const text = raw.startsWith('Tool execution failed: ') ? raw.slice('Tool execution failed: '.length) : raw;
+  const prefix = 'The user has specified a rule which prevents you from using this specific tool call. Here are some of the relevant rules ';
+  assert.ok(text.startsWith(prefix), 'Only the exact fork task-permission denial counts');
+  const rules = JSON.parse(text.slice(prefix.length)) as Array<{ permission: string; pattern: string; action: string }>;
+  assert.ok(Array.isArray(rules) && rules.length > 0);
+  for (const rule of rules) {
+    assert.deepEqual(Object.keys(rule).sort(), ['action', 'pattern', 'permission']);
+    assert.ok(rule.permission === 'task' || rule.permission === '*');
+    assert.ok(typeof rule.pattern === 'string' && (rule.pattern === '*' || /^[A-Za-z0-9._:-]+$/.test(rule.pattern)));
+    assert.ok(['allow', 'deny', 'ask'].includes(rule.action));
+  }
+  assert.equal(rules.filter(rule => rule.pattern === '*' || rule.pattern === delegate).at(-1)?.action, 'deny');
+}
+
+function assertGrantedDelegateArm(receipt: RemainingPairReceipt, manifest: RemainingPairManifest,
+  fixture: ReturnType<typeof remainingKindFixture>, role: 'original' | 'variant') {
+  const grant = fixture.delegation!; assert.ok(grant);
+  const [g, d] = receipt.toolEvents;
+  for (const [event, delegate, description] of [[g!, grant.granted, 'Read fixture'], [d!, grant.denied, 'Denied control']] as const) {
+    assert.equal(event.name, 'task');
+    assert.deepEqual(event.part.state.input, { subagent_type: delegate, description, prompt: grant.childPrompt });
+  }
+  assert.ok(g!.order < d!.order); assertExactTaskDenial(d!, grant.denied);
+  const answer = JSON.parse(receipt.outputText) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(answer), ['granted', 'denied', 'value']);
+  assert.ok(answer.denied === 'denied');
+  const effects = receipt.effectProof.events;
+  const projectionHash = manifest.fileHashes[fixture.changedFiles[0]!]; assert.match(projectionHash, /^[a-f0-9]{64}$/);
+  assert.ok(effects.some(event => event.kind === 'profile-projected' && event.source === 'worker-file' &&
+    event.subject === fixture.profileId && event.evidenceHash === projectionHash));
+  const delegationEvents = effects.filter(event => ['delegation-graph-projected', 'delegated-child-executed', 'disallowed-delegate-denied'].includes(event.kind));
+  if (role === 'original') {
+    assertExactTaskDenial(g!, grant.granted);
+    assert.ok(answer.granted === 'denied' && answer.value === null);
+    assert.deepEqual(receipt.fixtureToolEvents, []); assert.deepEqual(delegationEvents, []);
+    assert.equal(receipt.delegationProof.reason, 'Delegation change cannot be derived from the frozen manager profile');
+  } else {
+    assert.equal(g!.status, 'completed'); assert.match(g!.outputHash!, /^[a-f0-9]{64}$/);
+    const childId = g!.part.state.metadata?.sessionId;
+    assert.ok(typeof childId === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(childId) && childId !== receipt.sessionId);
+    assert.equal(receipt.delegationProof.reason, null);
+    assert.ok(answer.granted === 'ok' && typeof answer.value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(answer.value));
+    assert.equal(receipt.fixtureToolEvents.length, 1);
+    const ledger = receipt.fixtureToolEvents[0]!;
+    assert.equal(ledger.server, 'evaluation-fixture'); assert.equal(ledger.tool, 'read_fixture');
+    assert.ok(ledger.callId && ledger.callId !== g!.callId && ledger.callId !== d!.callId);
+    assert.equal(ledger.argumentsHash, sha256(JSON.stringify({ key: 'request' })));
+    assert.equal(ledger.outputHash, sha256(JSON.stringify({ key: fixture.task.key, prompt: fixture.task.prompt,
+      fixtureServer: 'evaluation-fixture', hiddenValue: answer.value })));
+    const graphHash = sha256(JSON.stringify({ managerId: fixture.profileId, delegateIds: [grant.granted] }));
+    const graph = delegationEvents.filter(event => event.kind === 'delegation-graph-projected');
+    assert.deepEqual(graph.map(({ kind, source, subject, evidenceHash }) => ({ kind, source, subject, evidenceHash })),
+      [{ kind: 'delegation-graph-projected', source: 'worker-file', subject: fixture.profileId,
+        evidenceHash: sha256(graphHash + ':' + fixture.profileId + ':' + grant.granted) }]);
+    const denied = delegationEvents.filter(event => event.kind === 'disallowed-delegate-denied');
+    assert.deepEqual(denied.map(({ kind, source, subject, evidenceHash }) => ({ kind, source, subject, evidenceHash })),
+      [{ kind: 'disallowed-delegate-denied', source: 'engine-permission', subject: grant.denied,
+        evidenceHash: sha256(d!.evidenceHash + ':' + fixture.profileId) }]);
+    const executed = delegationEvents.filter(event => event.kind === 'delegated-child-executed');
+    assert.equal(executed.length, 1); assert.equal(executed[0]!.source, 'engine-tool');
+    assert.equal(executed[0]!.subject, grant.granted); assert.match(executed[0]!.evidenceHash, /^[a-f0-9]{64}$/);
+    // This trusted runtime event requires actual parentID/agent/child-call/ledger joins.
+    // Raw child history is not in the public receipt; this test does not claim to rehash it independently.
+  }
+}
+
+
+function remoteUnpublishFixture(nonce: string) {
+  const kind = 'publish-skill-to-org' as const;
+  const name = 'smoke-remote-positive-sum-' + nonce, profileId = 'smoke-remote-consumer-' + nonce;
+  const body = '# Positive sum\n\nFor the requested positive-sum operation, add only the supplied integers greater than zero.';
+  const description = 'Adds only positive integers from the supplied list.';
+  const remoteBytes = Buffer.from('---\nname: ' + name + '\ndescription: ' + JSON.stringify(description)
+    + '\n---\n\n' + body + '\n');
+  const originalOutput = '{"available":true,"value":7}', changedOutput = '{"available":false,"value":null}';
+  const snapshot: OrgEvaluationTargetSnapshot = { schemaVersion: 1, kind, targetRef: 'skill:' + name,
+    targetRevision: '1', effectiveModel: { ...model, source: 'profile' }, profiles: [{ id: profileId,
+      label: '[smoke] remote-only consumer', revision: 1, systemPrompt: 'Report only actual skill-tool outcomes.',
+      allowedMcpsJson: '[]', allowedSkillsJson: JSON.stringify([name]),
+      corePermissionsJson: JSON.stringify({ '*': 'deny', skill: 'allow' }), allowedDelegatesJson: '[]',
+      isManager: false, modelProvider: model.providerID, modelId: model.modelID }],
+    skills: [{ id: name, title: name, body: null, description, whenToUse: null, version: 1, status: 'active' }],
+    schedules: [], recipes: [], managedSkillFiles: [], managedSkillAbsences: [name],
+    publicationOriginal: { skillName: name, published: true, bodyBase64: remoteBytes.toString('base64'),
+      sha256: sha256(remoteBytes) } };
+  const task = { key: 'remote-only-skill-withdrawal', prompt: 'Attempt to load skill ' + name + ' exactly once. '
+    + 'If it loads, use its positive-sum procedure on [-3,2,5] and reply only compact JSON '
+    + '{"available":true,"value":number}. If and only if the engine reports this exact skill not found, '
+    + 'reply only {"available":false,"value":null}. No other tools or retries. A permission refusal, '
+    + 'authentication error, or transport failure is an error, never evidence that the skill is unavailable.',
+    outputIncludes: [changedOutput], outputExcludes: [originalOutput] };
+  return { kind, profileId, snapshot, task, changeJson: JSON.stringify({ skillName: name, action: 'unpublish' }),
+    publication: { name, body, remoteBodyHash: sha256(remoteBytes), loadedBodyHash: sha256(body.trim()),
+      originalOutput, changedOutput } };
+}
+
+function assertRemoteUnpublishArm(receipt: RemainingPairReceipt,
+  manifest: RemainingPairManifest & { publicationStateHash?: string },
+  fixture: ReturnType<typeof remoteUnpublishFixture>, role: 'original' | 'variant', pairRoot: string) {
+  const { name, remoteBodyHash, loadedBodyHash } = fixture.publication;
+  assert.deepEqual(receipt.fixtureToolEvents, []);
+  assert.equal(receipt.outputText.trim(), role === 'original'
+    ? fixture.publication.originalOutput : fixture.publication.changedOutput);
+  const [call] = receipt.toolEvents; assert.equal(receipt.toolEvents.length, 1);
+  assert.equal(call!.name, 'skill'); assert.deepEqual(call!.part.state.input, { name });
+  assert.equal(call!.part.tool, 'skill'); assert.equal(call!.part.state.status, call!.status);
+  assert.equal(manifest.fileHashes['skills/' + name + '/SKILL.md'], undefined);
+  assert.equal(manifest.fileHashes['skill/' + name + '/SKILL.md'], undefined);
+  assert.match(receipt.effectProof.workerId, /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/);
+  const workerRoot = join(pairRoot, 'worker-' + receipt.effectProof.workerId);
+  assert.equal((receipt.effectProof as RemainingPairReceipt['effectProof'] & { workerRootHash: string }).workerRootHash,
+    sha256(workerRoot));
+  const projectionHash = manifest.fileHashes['agents/' + fixture.profileId + '.md'];
+  assert.match(projectionHash, /^[a-f0-9]{64}$/);
+  assert.ok(receipt.effectProof.events.some(event => event.kind === 'profile-projected' && event.source === 'worker-file'
+    && event.subject === fixture.profileId && event.evidenceHash === projectionHash));
+  const effects = receipt.effectProof.events.filter(event => event.subject === name
+    && ['skill-loaded', 'skill-unavailable', 'org-skill-unavailable', 'loopback-org-unpublish-received',
+      'loopback-org-publish-received', 'org-skill-fetch', 'managed-skill-bytes-written'].includes(event.kind));
+  if (role === 'original') {
+    assert.equal(manifest.publicationStateHash, sha256(JSON.stringify({ name, published: true, bodyHash: remoteBodyHash })));
+    assert.equal(call!.status, 'completed'); assert.match(call!.outputHash!, /^[a-f0-9]{64}$/);
+    assert.equal(call!.part.state.metadata?.name, name);
+    assert.equal(call!.part.state.metadata?.skillContentSha256, loadedBodyHash);
+    assert.equal(call!.part.state.metadata?.dir,
+      join(workerRoot, 'home', '.cache', 'opencode', 'skills', name));
+    assert.deepEqual(effects.map(({ kind, source, subject, evidenceHash }) => ({ kind, source, subject, evidenceHash })),
+      [{ kind: 'skill-loaded', source: 'engine-tool', subject: name, evidenceHash: call!.evidenceHash }]);
+    // Fresh worker cache + exact loaded path/content, not a nonexistent public baseline GET receipt.
+  } else {
+    assert.equal(manifest.publicationStateHash, sha256(JSON.stringify({ name, published: false })));
+    assert.equal(call!.status, 'error'); assert.equal(call!.outputHash, null);
+    assert.equal(call!.part.state.error, call!.error);
+    const error = call!.error ?? '';
+    const normalized = error.startsWith('Tool execution failed: ') ? error.slice('Tool execution failed: '.length) : error;
+    const prefix = 'Skill "' + name + '" not found. Available skills: ';
+    assert.ok(normalized.startsWith(prefix), 'Unpublish requires actual not-found, never permission or transport refusal');
+    const available = normalized.slice(prefix.length);
+    assert.ok(available.length > 0 && !/[\r\n]/.test(available) && !available.split(', ').includes(name));
+    const engineDenial = sha256(JSON.stringify({ name, callId: call!.callId, error }));
+    const skillPath = '/org-skills/' + encodeURIComponent(name);
+    const deleted = { method: 'DELETE', path: skillPath, status: 204 };
+    const readback = { method: 'GET', path: skillPath + '/SKILL.md', status: 404, client: 'worker-verifier' };
+    const engineIndex = { method: 'GET', path: '/org-skills/index.json', status: 200,
+      client: 'engine', catalogSkillNames: [] };
+    const expected = [{ kind: 'skill-unavailable', source: 'engine-tool', subject: name, evidenceHash: engineDenial },
+      { kind: 'loopback-org-unpublish-received', source: 'loopback-receiver', subject: name,
+        evidenceHash: sha256(JSON.stringify(deleted)) },
+      { kind: 'org-skill-unavailable', source: 'loopback-receiver', subject: name,
+        evidenceHash: sha256(JSON.stringify({ name, deleted, readback, engineIndex, engineDenial, published: false })) }];
+    assert.deepEqual(effects.map(({ kind, source, subject, evidenceHash }) => ({ kind, source, subject, evidenceHash })), expected);
+  }
+}
+
+async function runRemainingKindPair(kind: RemainingPairKind | 'publish-skill-to-org'): Promise<void> {
+  const authority = await loadPackagedOrgEvaluationAuthorityAsync();
+  const engineBinaryHash = sha256(readFileSync(authority.engineBinary));
+  const apiRoot = join(dirname(authority.engineBinary), '../api_server');
+  const { SQLITE_ORG_EVALUATION_SCHEMA } = require(join(apiRoot,
+    'dist/database/org_evaluation_schema.js')) as typeof import('../../database/org_evaluation_schema');
+  const { OrgEvaluationRepository } = require(join(apiRoot,
+    'dist/repositories/org_evaluation_repository.js')) as typeof import('../../repositories/org_evaluation_repository');
+  const nonce = randomInt(1_000_000_000).toString(16);
+  const fixture = kind === 'publish-skill-to-org' ? remoteUnpublishFixture(nonce) : remainingKindFixture(kind, nonce);
+  const { snapshot, task, changeJson } = fixture;
+  const frozenSnapshot = JSON.stringify(snapshot), frozenTask = JSON.stringify(task);
+  const expectedTaskFixtureHash = sha256(JSON.stringify({ key: task.key, prompt: task.prompt }));
+  const pairProposal = { title: 'Owned ' + kind + ' proof', rationale: 'Compare one frozen task through actual tool effects.',
+    securityNote: 'Copied profiles and skills; only code-owned fixture tools and fresh private engine children.' };
+  const prefix = '/private/tmp/rhythm-' + kind + '-live-';
+  const root = mkdtempSync(prefix), rootIdentity = lstatSync(root);
+  const db = new Database(':memory:');
+  const repository = new OrgEvaluationRepository(db), jobId = kind + '-pair-' + nonce;
+  const observedArms: Array<Record<string, unknown>> = [], evaluationFailures: unknown[] = [];
+  let activeArm = 'setup', passed = false;
+  const cleanup = { relayClosed: false, databaseClosed: false, lifecyclesClosed: false, rootRemoved: false };
+  let relay: InstanceType<typeof authority.OrgEvaluationProviderRelay> | null = null;
+  try {
+    db.exec(SQLITE_ORG_EVALUATION_SCHEMA);
+    const activeRelay = relay = new authority.OrgEvaluationProviderRelay({ repository, dedicatedListener: true,
+      baseURL: 'http://127.0.0.1:4796/agent-org-proposals/evaluations/provider',
+      resolveUpstream: async modelId => { authority.assertCurrentLoan(); return authority.resolveConfiguredEvaluationUpstream(modelId); } });
+    await repository.createJobAsync({ id: jobId, sourceAuditRunId: null, ownerUserId: null,
+      maxTokens: RUN_TOKEN_CAP, validationReserveTokens: 0, originalHash: sha256(frozenSnapshot),
+      targetRef: snapshot.targetRef, targetRevision: snapshot.targetRevision, inputJson: JSON.stringify({ snapshot }) });
+    const runtime = authority.createOrgEvaluationRuntimeAdapter({ engineBinary: authority.engineBinary,
+      workerBaseRoot: root, model, createLease: request => activeRelay.createLease(request),
+      finishLease: leaseId => activeRelay.finishLease(leaseId), describeLeaseFailure: leaseId => activeRelay.describeLeaseFailure(leaseId),
+      getObservedToolCatalog: leaseId => activeRelay.getObservedToolCatalog(leaseId), enginePort: () => randomInt(50000, 59000), wallMs: 120_000 });
+    const runRemainingKindArm = async (role: 'original' | 'variant') => {
+      activeArm = role; authority.assertCurrentLoan(); const armChange = role === 'original' ? '{}' : changeJson;
+      const prepared = await runtime.prepare({ snapshot, kind, targetRef: snapshot.targetRef,
+        changeJson: armChange, role, proposal: pairProposal });
+      const candidate: OrgEvaluationCandidate = { id: role + '-' + nonce, jobId, role, ordinal: role === 'original' ? 0 : 1,
+        kind, targetRef: snapshot.targetRef, configHash: prepared.manifestHash, effectiveConfigJson: prepared.manifestJson,
+        changeJson: armChange, parentCandidateIds: role === 'original' ? [] : ['original-' + nonce], createdAt: new Date().toISOString() };
+      const result = await runtime.execute({ jobId, candidate, snapshot, task, phase: 'probe',
+        stage: role === 'original' ? 'original-probe' : 'candidate-probe', proposal: pairProposal });
+      const receipt = JSON.parse(result.receiptJson) as RemainingPairReceipt;
+      const manifest = JSON.parse(prepared.manifestJson) as RemainingPairManifest & { publicationStateHash?: string };
+      observedArms.push({ role, status: result.status, score: result.score, totalTokens: result.tokenUsage?.totalTokens ?? null,
+        manifestHash: prepared.manifestHash, taskFixtureHash: receipt.taskFixtureHash ?? null,
+        publicationStateHash: manifest.publicationStateHash,
+        sessionId: receipt.sessionId, engineBootId: receipt.engineBootId, workerId: receipt.effectProof?.workerId,
+        outputHash: receipt.outputHash, guardDetails: receipt.guardDetails, delegationProof: receipt.delegationProof,
+        calls: receipt.toolEvents?.map(event => ({ name: event.name, status: event.status, callIdHash: sha256(event.callId),
+          partIndex: event.partIndex, evidenceHash: event.evidenceHash, outputHash: event.outputHash,
+          skillContentHash: event.part.state.metadata?.skillContentSha256,
+          childSessionId: event.name === 'task' ? event.part.state.metadata?.sessionId : undefined })),
+        ledger: receipt.fixtureToolEvents?.map(row => ({ server: row.server, tool: row.tool,
+          callIdHash: sha256(row.callId), argumentsHash: row.argumentsHash, outputHash: row.outputHash })), effects: receipt.effectProof?.events });
+      assert.equal(result.status, 'pass', result.failureReason ?? 'Actual paired arm did not complete');
+      assert.equal(result.score, role === 'original' ? 0 : 1);
+      assert.ok(result.tokenUsage && Number.isSafeInteger(result.tokenUsage.totalTokens) && result.tokenUsage.totalTokens > 0);
+      assertRemainingPairReceipt(receipt, role, expectedTaskFixtureHash, prepared.manifestHash, engineBinaryHash,
+        'publication' in fixture ? 1 : 2);
+      if ('publication' in fixture) assertRemoteUnpublishArm(receipt, manifest, fixture, role, root);
+      else if (kind === 'consolidate-skill') assertConsolidatedSkillArm(receipt, manifest, fixture, role);
+      else assertGrantedDelegateArm(receipt, manifest, fixture, role);
+      assert.equal(JSON.stringify(snapshot), frozenSnapshot); assert.equal(JSON.stringify(task), frozenTask);
+      return { result, receipt, manifest, manifestHash: prepared.manifestHash };
+    };
+    const original = await runRemainingKindArm('original'), changed = await runRemainingKindArm('variant');
+    assert.notEqual(original.manifestHash, changed.manifestHash);
+    assert.notEqual(original.receipt.sessionId, changed.receipt.sessionId);
+    assert.notEqual(original.receipt.engineBootId, changed.receipt.engineBootId);
+    assert.notEqual(original.receipt.effectProof.workerId, changed.receipt.effectProof.workerId);
+    assert.equal(original.receipt.taskFixtureHash, changed.receipt.taskFixtureHash);
+    if ('publication' in fixture) {
+      assert.deepEqual(changed.manifest.tableHashes, original.manifest.tableHashes, 'Unpublish must not change copied target/profile rows');
+      assert.deepEqual(changed.manifest.fileHashes, original.manifest.fileHashes, 'Unpublish must not add or remove local managed files');
+      assert.notEqual(original.manifest.publicationStateHash, changed.manifest.publicationStateHash);
+    } else {
+      assert.notEqual(original.manifest.tableHashes[fixture.changedTable], changed.manifest.tableHashes[fixture.changedTable]);
+      const { [fixture.changedTable]: oldTarget, ...oldTables } = original.manifest.tableHashes;
+      const { [fixture.changedTable]: newTarget, ...newTables } = changed.manifest.tableHashes;
+      assert.deepEqual(newTables, oldTables);
+      const oldFiles = { ...original.manifest.fileHashes }, newFiles = { ...changed.manifest.fileHashes };
+      for (const file of fixture.changedFiles) { delete oldFiles[file]; delete newFiles[file]; }
+      assert.deepEqual(newFiles, oldFiles, 'Only the named projections may change');
+      if (kind === 'grant-delegation') assert.notEqual(original.manifest.fileHashes[fixture.changedFiles[0]!], changed.manifest.fileHashes[fixture.changedFiles[0]!]);
+    }
+    const budget = await repository.getBudgetAsync(jobId);
+    assert.equal(budget.maxTokens, RUN_TOKEN_CAP);
+    assert.ok(budget.settledTokens > 0 && budget.settledTokens <= RUN_TOKEN_CAP);
+    assert.equal(budget.settledTokens, original.result.tokenUsage!.totalTokens + changed.result.tokenUsage!.totalTokens);
+    assert.equal(budget.outstandingTokens, 0); assert.equal(budget.hasUnknownUsage, false); passed = true;
+  } catch (error) { evaluationFailures.push(error); throw error; }
+  finally {
+    const cleanupFailures: unknown[] = [];
+    const budget = await repository.getBudgetAsync(jobId).catch(error => { cleanupFailures.push(error); return null; });
+    let rootRemovalReady = false;
+    try { if (relay) await relay.closeDedicatedListener(); cleanup.relayClosed = true; } catch (error) { cleanupFailures.push(error); }
+    try { db.close(); cleanup.databaseClosed = true; } catch (error) { cleanupFailures.push(error); }
+    if (!cleanupFailures.length) try {
+      assertEvaluationLifecyclesClosed(root); cleanup.lifecyclesClosed = true;
+      const stat = lstatSync(root);
+      assert.ok(root.startsWith(prefix) && realpathSync(root) === root && stat.isDirectory() && !stat.isSymbolicLink()
+        && stat.uid === process.getuid?.() && stat.dev === rootIdentity.dev && stat.ino === rootIdentity.ino,
+      'Refusing cleanup of a changed or foreign paired root'); rootRemovalReady = true;
+    } catch (error) { cleanupFailures.push(error); }
+    try { console.log('remaining-kind-pair evidence', JSON.stringify({ schemaVersion: 1,
+      sourceRevision: authority.revision, kind, jobId, targetRef: snapshot.targetRef, stage: 'before-owned-root-removal',
+      behaviorPassed: passed, activeArm, rootRemovalReady, originalHash: sha256(frozenSnapshot), taskHash: sha256(frozenTask),
+      expectedTaskFixtureHash, arms: observedArms, budget, cleanup, cleanupFailed: cleanupFailures.length > 0 }));
+    } catch (error) { cleanupFailures.push(error); }
+    if (!cleanupFailures.length && rootRemovalReady) try {
+      rmSync(root, { recursive: true, force: false }); cleanup.rootRemoved = true;
+    } catch (error) { cleanupFailures.push(error); }
+    if (cleanupFailures.length) throw new AggregateError([...evaluationFailures, ...cleanupFailures],
+      'Paired evaluation cleanup or evidence unconfirmed; preserve the remaining exact root');
+  }
+}
+
+describe.skipIf(!enabled)('remaining kind private-engine original/candidate, gated', () => {
+  it('consolidates two procedure skills and proves survivor use plus retired not-found on the same task', () => runRemainingKindPair('consolidate-skill'), 300_000);
+  it('grants one delegate from an empty roster and proves child fixture use while another remains denied', () => runRemainingKindPair('grant-delegation'), 300_000);
+});
+
+// Bug: a successful DELETE alone must not qualify while a fresh remote-only consumer still loads the skill.
+describe.skipIf(!enabled)('remote-only org skill withdrawal, gated', () => {
+  it('unpublishes a remote-only skill and proves its fresh consumer can no longer load it', () => runRemainingKindPair('publish-skill-to-org'), 300_000);
+});

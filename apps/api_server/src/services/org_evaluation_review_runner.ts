@@ -1,5 +1,6 @@
-import { randomInt } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { createHash, randomInt } from 'node:crypto';
+import { lstatSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { AgentConfigsRepository } from '../repositories/agent_configs_repository';
 import { AgentOrgProposalsRepository } from '../repositories/agent_org_proposals_repository';
 import { AgentSessionsRepository } from '../repositories/agent_sessions_repository';
@@ -152,6 +153,18 @@ export function createOrgEvaluationWorkerRoot(): string {
   return mkdtempSync('/private/tmp/rhythm-org-evaluation-');
 }
 
+type ReviewerWorkerRootIdentity = { dev: number; ino: number; uid: number };
+
+function orgEvaluationWorkerRootIdentity(root: string): ReviewerWorkerRootIdentity {
+  const info = lstatSync(root);
+  if (dirname(root) !== '/private/tmp' || !root.startsWith('/private/tmp/rhythm-org-evaluation-') ||
+      !info.isDirectory() || info.isSymbolicLink() || realpathSync(root) !== root ||
+      info.uid !== process.getuid?.() || (info.mode & 0o777) !== 0o700) {
+    throw new Error('Org Reviewer worker root ownership is unconfirmed; retain worker files');
+  }
+  return { dev: info.dev, ino: info.ino, uid: info.uid };
+}
+
 /** Exact-profile AgentRunner branch. A real Rhythm background session records
  * this work, but the unbounded OpenCode parent turn is never started. */
 export async function runOrgEvaluationReview(opts: AgentRunOptions): Promise<AgentRunResult> {
@@ -172,6 +185,37 @@ export async function runOrgEvaluationReview(opts: AgentRunOptions): Promise<Age
     category: 'self_improvement', isSystem: true,
   }); } catch (error) { activeReviewerRun = false; throw error; }
   let workerBaseRoot: string | null = null;
+  let workerRootIdentity: ReviewerWorkerRootIdentity | null = null;
+  let reviewFailure: unknown;
+  let workerCleanupPromise: Promise<void> | null = null;
+  const cleanupReviewerWorkerRootOnce = (): Promise<void> => {
+    if (!workerBaseRoot) return Promise.resolve();
+    if (workerCleanupPromise) return workerCleanupPromise;
+    const root = workerBaseRoot;
+    // Keep the same settled promise even after failure: uncertainty never
+    // authorizes another read, another ownership decision, or a deletion retry.
+    workerCleanupPromise = (async () => {
+      if (!workerRootIdentity) throw new Error('Org Reviewer worker root ownership was never established');
+      const { assertEvaluationLifecyclesClosed } = await import('./org_evaluation_runtime');
+      const current = orgEvaluationWorkerRootIdentity(root);
+      if (current.dev !== workerRootIdentity.dev || current.ino !== workerRootIdentity.ino ||
+          current.uid !== workerRootIdentity.uid) {
+        throw new Error('Org Reviewer worker root identity changed; retain worker files');
+      }
+      // The coordinator may convert a disposal rejection into an inconclusive
+      // result, including a qualified cycle with an inconclusive child.
+      assertEvaluationLifecyclesClosed(root);
+      console.info('Org Reviewer worker cleanup evidence', JSON.stringify({
+        phase: 'before-owned-root-removal',
+        workerRootHash: createHash('sha256').update(root).digest('hex'),
+        ownershipChecked: true,
+        lifecycleGuardChecked: true,
+        lifecycleCustodyEnabled: Boolean(process.env.RHYTHM_EVALUATION_LIFECYCLE_DIR),
+      }));
+      rmSync(root, { recursive: true, force: false });
+    })();
+    return workerCleanupPromise;
+  };
   let revisionRequest: OrgProposalRevisionRequest | null = null;
   let revisionRequests: OrgProposalRevisionRepository | null = null;
   let revisionOutcomeCompleted = false;
@@ -321,6 +365,7 @@ export async function runOrgEvaluationReview(opts: AgentRunOptions): Promise<Age
     const relay = getOrgEvaluationProviderRelay();
     const engineBinary = resolveEvaluationEngineBinary();
     workerBaseRoot = createOrgEvaluationWorkerRoot();
+    workerRootIdentity = orgEvaluationWorkerRootIdentity(workerBaseRoot);
     const { createOrgEvaluationRuntimeAdapter } = await import('./org_evaluation_runtime');
     const runtime = createOrgEvaluationRuntimeAdapter({
       engineBinary, workerBaseRoot,
@@ -400,6 +445,10 @@ export async function runOrgEvaluationReview(opts: AgentRunOptions): Promise<Age
       ...(revisionRequest ? { revisionOfProposalId: revisionRequest.proposalId } : {}) });
     assertRevisionLeaseIsCurrent();
     if (result.cycle.status !== 'qualified') throw new Error(result.cycle.failureReason ?? 'Evaluation was inconclusive');
+    // Complete the one owned cleanup attempt before the revision/session can
+    // claim completion. finally observes the same promise without retrying it.
+    await cleanupReviewerWorkerRootOnce();
+    assertRevisionLeaseIsCurrent();
     if (revisionRequest && revisionRequests) {
       if (result.proposals.length !== 1) {
         // A qualified cycle can hold an inconclusive child; keep its exact reason visible.
@@ -428,6 +477,7 @@ export async function runOrgEvaluationReview(opts: AgentRunOptions): Promise<Age
     void recordTerminalOutcome({ sessionId: session.id, terminalStatus: 'completed', producedArtifact: result.proposals.length > 0 });
     return { sessionId: session.id, result: message, status: 'done' };
   } catch (error) {
+    reviewFailure = error;
     stopRevisionLeaseHeartbeat();
     let message = error instanceof Error ? error.message : String(error);
     if (revisionRequest?.leaseId && revisionRequests && !revisionOutcomeCompleted) {
@@ -444,7 +494,13 @@ export async function runOrgEvaluationReview(opts: AgentRunOptions): Promise<Age
   } finally {
     try {
       stopRevisionLeaseHeartbeat();
-      if (workerBaseRoot) rmSync(workerBaseRoot, { recursive: true, force: true });
+      await cleanupReviewerWorkerRootOnce();
+    } catch (cleanupError) {
+      throw Object.assign(new AggregateError(
+        reviewFailure === undefined || reviewFailure === cleanupError ? [cleanupError] : [reviewFailure, cleanupError],
+        'Org Reviewer worker cleanup incomplete; preserve remaining worker files',
+        { cause: cleanupError },
+      ), { evaluationCleanupUncertain: true });
     } finally { activeReviewerRun = false; }
   }
 }

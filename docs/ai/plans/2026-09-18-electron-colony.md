@@ -95,15 +95,13 @@ protocol request field) without a separate reviewed runtime upgrade.
 
 ## Pinned build inputs
 
-- Bot Crossing source: `a1f113340e643c50325ac1c1e0fc1ed0ed2e066b`
-- Previous source: `2bb12c46b8a7c3392d627acf416cedb857d49dbb`; October 20 adds pending inventory-generation coalescing without changing limits.
+- Bot Crossing source: `24f124730026bfc20043a7e50473a64a646c8d55`
+- Previous source: `a1f113340e643c50325ac1c1e0fc1ed0ed2e066b`; November 3 adds named source-read failures and isolated embedded build inputs without changing inventory limits.
 - Electron 40.10.2 (`electronMajor: 40`)
 - Node 22.23.0, matching the Electron release packager and providing `node:sqlite`
 - Minimum macOS 12.0
 
-These values are one qualified input set. Release CI must build the exact source revision with
-the exact packaged Node patch and must reject an artifact whose manifest reports different input
-versions.
+This is a local source/artifact candidate: 318 source tests pass and two clean embedded builds have byte-identical complete manifests. The derived commit is preserved in a local Git bundle; remote CI cannot assume it is fetchable. New Rhythm packaging and native behavioral qualification remain pending. Release CI must build the exact source revision with the exact packaged Node patch and reject a manifest with different inputs.
 
 Research was performed in this thread using existing source and primary documentation because
 the requested research subagent could not start: the session's agent-thread limit was reached.

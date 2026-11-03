@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import {
   existsSync,
@@ -46,6 +46,10 @@ let index: MemoryIndexService;
 let savedSubdir: string | undefined;
 
 beforeEach(() => {
+  // Keep the fixed July lifecycle fixtures inside the real 90-day retention window.
+  // Only Date is controlled; locks, timers and asynchronous filesystem work stay real.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-07-27T12:00:00.000Z'));
   savedSubdir = process.env.MEMORY_VAULT_SUBDIR;
   delete process.env.MEMORY_VAULT_SUBDIR;
   setDb(makeDb());
@@ -57,10 +61,14 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  await flushMemoryVaultLog(memoryDir);
-  if (savedSubdir === undefined) delete process.env.MEMORY_VAULT_SUBDIR;
-  else process.env.MEMORY_VAULT_SUBDIR = savedSubdir;
-  rmSync(vaultRoot, { recursive: true, force: true });
+  try {
+    await flushMemoryVaultLog(memoryDir);
+    if (savedSubdir === undefined) delete process.env.MEMORY_VAULT_SUBDIR;
+    else process.env.MEMORY_VAULT_SUBDIR = savedSubdir;
+    rmSync(vaultRoot, { recursive: true, force: true });
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 function readLog(filename = 'log.md'): string {

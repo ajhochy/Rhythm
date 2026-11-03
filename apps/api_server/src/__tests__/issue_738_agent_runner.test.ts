@@ -1,7 +1,7 @@
 /**
  * #738 — AgentRunner service tests
  *
- * All tests mock opencode_engine so nothing real launches.
+ * External engine/evaluation transports are controlled so nothing real launches.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -31,10 +31,33 @@ vi.mock('../services/opencode_engine', () => ({
     prompt: mockPrompt,
     abortSession: mockAbortSession,
     listMcp: mockListMcp,
+    listMcpToolIds: vi.fn().mockResolvedValue([]),
+    listSkills: vi.fn().mockResolvedValue([]),
     createWorktree: mockCreateWorktree,
     ensureReady: mockEnsureReady,
   },
   opencodeSessionMap: new Map<string, string>(),
+}));
+
+// Only external evaluation boundaries are controlled. The real runner, policy,
+// owner-scoped context, coordinator and SQLite session/budget ledger still run.
+const boundedReview = vi.hoisted(() => ({
+  runBoundedText: vi.fn(), createRuntime: vi.fn(), resolveEngineBinary: vi.fn(),
+  prepare: vi.fn(), execute: vi.fn(),
+}));
+vi.mock('../services/org_evaluation_provider_relay', () => ({
+  getOrgEvaluationProviderRelay: () => ({ runBoundedText: boundedReview.runBoundedText }),
+}));
+vi.mock('../services/org_evaluation_engine_binary', () => ({
+  resolveEvaluationEngineBinary: boundedReview.resolveEngineBinary,
+}));
+vi.mock('../services/org_evaluation_runtime', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/org_evaluation_runtime')>(),
+  createOrgEvaluationRuntimeAdapter: boundedReview.createRuntime,
+}));
+vi.mock('../services/org_evaluation_tool_inputs', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/org_evaluation_tool_inputs')>(),
+  listOrgEvaluationToolArtifacts: () => [],
 }));
 
 // ── Import after mock ─────────────────────────────────────────────────────────
@@ -46,6 +69,10 @@ import { getDb, setDb } from '../database/db';
 import { AgentSessionsRepository } from '../repositories/agent_sessions_repository';
 import { AgentConfigsRepository } from '../repositories/agent_configs_repository';
 import { AgentScheduledTasksRepository } from '../repositories/agent_scheduled_tasks_repository';
+import { OrgEvaluationRepository } from '../repositories/org_evaluation_repository';
+import { OrgReviewerService } from '../services/org_reviewer_service';
+import { saveOrgEvaluationSettingsAsync } from '../services/org_evaluation_settings';
+
 import {
   ORG_REVIEWER_ALLOWED_MCPS_JSON,
   ORG_REVIEWER_ALLOWED_SKILLS_JSON,
@@ -66,6 +93,11 @@ function makePromptResponse(text: string): { info: Record<string, unknown>; part
 describe('#738 — AgentRunner', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    boundedReview.runBoundedText.mockReset().mockRejectedValue(new Error('Unexpected bounded reviewer request'));
+    boundedReview.prepare.mockReset().mockRejectedValue(new Error('No-diagnosis review must not prepare a worker'));
+    boundedReview.execute.mockReset().mockRejectedValue(new Error('No-diagnosis review must not execute a worker'));
+    boundedReview.createRuntime.mockReset().mockReturnValue({ prepare: boundedReview.prepare, execute: boundedReview.execute });
+    boundedReview.resolveEngineBinary.mockReset().mockReturnValue('/unavailable/unit-reviewer-engine');
     // Default: session creates fine, prompt resolves with a text reply
     mockCreateSession.mockResolvedValue({ id: 'sdk-session-1' });
     mockPrompt.mockResolvedValue(makePromptResponse('Hello from agent'));
@@ -420,7 +452,21 @@ describe('#738 — AgentRunner', () => {
   it('runs the scheduled Org Reviewer with durable reviewer identity and default engine permissions', async () => {
     setDb(new Database(':memory:'));
     runMigrations(getDb());
-    mockPrompt.mockResolvedValue(makePromptResponse('No verified proposal.'));
+    getDb().prepare("INSERT INTO users (id,name,email,role) VALUES (27,'Reviewer owner','reviewer-unit@example.invalid','member')").run();
+    await saveOrgEvaluationSettingsAsync({ tokenLimit: 100_000, candidateCount: 2, lookbackDays: 14 });
+    const context = vi.spyOn(OrgReviewerService.prototype, 'evaluationContext');
+    boundedReview.runBoundedText.mockImplementation(async ({ jobId, stage, model, prompt }) => {
+      expect(stage).toBe('generator');
+      expect(model).toBe('claude-sonnet-4-5');
+      expect(prompt).toContain('No owner-readable recent sessions with citable messages');
+      const ledger = new OrgEvaluationRepository();
+      const reservationKey = 'controlled-no-diagnosis-scan';
+      expect(await ledger.reserveTokensAsync({ jobId, stage, reservationKey, maxTokens: 32 })).not.toBeNull();
+      await ledger.settleTokensAsync({ jobId, reservationKey, usage: {
+        totalTokens: 3, inputTokens: 2, outputTokens: 1, cacheReadTokens: null, reasoningTokens: null,
+      } });
+      return { text: '{"diagnoses":[]}' };
+    });
     new AgentConfigsRepository().insert({
       id: ORG_REVIEWER_PROFILE_ID,
       label: 'Org Reviewer',
@@ -442,6 +488,7 @@ describe('#738 — AgentRunner', () => {
     });
     const task = await new AgentScheduledTasksRepository().createAsync({
       name: 'Org Reviewer',
+      createdByUserId: 27,
       scheduleType: 'weekly',
       scheduledDay: 1,
       scheduledTime: '08:30',
@@ -463,31 +510,41 @@ describe('#738 — AgentRunner', () => {
       ownerUserId: task.createdByUserId,
     });
 
+    expect(result.status).toBe('done');
+    expect(result.result).toBe('Reviewed 0 improvement targets; 0 test-qualified proposal(s) entered human review; 0 could not be verified and kept their original configuration.');
     expect(new AgentSessionsRepository().findById(result.sessionId)).toMatchObject({
       profileId: ORG_REVIEWER_PROFILE_ID,
       opencodeAgentId: ORG_REVIEWER_PROFILE_ID,
       scheduledTaskId: task.id,
       permissionMode: 'default',
       approvalBypassExplicit: false,
+      ownerUserId: 27, category: 'self_improvement', isSystem: true, status: 'closed', sdkSessionId: null,
     });
-    expect(mockPrompt).toHaveBeenCalledWith(
-      'sdk-session-1',
-      task.prompt,
-      { providerID: 'openai', modelID: 'gpt-5.6-sol' },
-      process.cwd(),
-      expect.objectContaining({
-        agent: ORG_REVIEWER_PROFILE_ID,
-        permissionMode: 'default',
-      }),
-      undefined,
-      expect.objectContaining({
-        origin: 'agent_runner',
-        sessionId: result.sessionId,
-        sdkSessionId: 'sdk-session-1',
-        resolvedProviderId: 'openai',
-        resolvedModelId: 'gpt-5.6-sol',
-      }),
-    );
+    // Regression caught: scheduled reviewer ownership/default permissions must
+    // survive the dedicated route without starting an unbounded parent turn.
+    expect(context).toHaveBeenCalledWith(27, 14);
+    expect(mockCreateSession).not.toHaveBeenCalled();
+    expect(mockPrompt).not.toHaveBeenCalled();
+    expect(new AgentConfigsRepository().getById(ORG_REVIEWER_PROFILE_ID)).toMatchObject({
+      ocAgent: 'build', modelProvider: 'openai', modelId: 'gpt-5.6-sol',
+    });
+    expect(await new AgentScheduledTasksRepository().findByIdAsync(task.id)).toMatchObject({
+      createdByUserId: 27, agentConfigId: ORG_REVIEWER_PROFILE_ID, agentKind: 'opencode',
+      scheduleType: 'weekly', scheduledDay: 1, scheduledTime: '08:30', timezone: 'America/Los_Angeles',
+    });
+    expect(boundedReview.runBoundedText).toHaveBeenCalledOnce();
+    expect(boundedReview.createRuntime).toHaveBeenCalledOnce();
+    expect(boundedReview.prepare).not.toHaveBeenCalled();
+    expect(boundedReview.execute).not.toHaveBeenCalled();
+    const ledger = new OrgEvaluationRepository();
+    const jobs = await ledger.listJobsAsync(27);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).toMatchObject({ ownerUserId: 27, status: 'qualified', maxTokens: 100_000, budgetRootId: null });
+    expect(JSON.parse(jobs[0].inputJson).context.metadata.windowDays).toBe(14);
+    expect(await ledger.getBudgetAsync(jobs[0].id)).toMatchObject({
+      maxTokens: 100_000, settledTokens: 3, outstandingTokens: 0, hasUnknownUsage: false,
+    });
+    expect(getDb().prepare('SELECT COUNT(*) AS count FROM agent_org_proposals').get()).toEqual({ count: 0 });
   });
 
   // ── F. Concurrency cap rejects (N+1)th run ────────────────────────────────

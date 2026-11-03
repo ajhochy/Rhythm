@@ -2,14 +2,44 @@
 import Database from 'better-sqlite3';
 import express from 'express';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { SQLITE_ORG_EVALUATION_SCHEMA } from '../../database/org_evaluation_schema';
 import { OrgEvaluationRepository } from '../../repositories/org_evaluation_repository';
 import { OrgEvaluationProviderRelay } from '../org_evaluation_provider_relay';
 import { evaluationSandboxPolicy } from '../org_evaluation_runtime';
+
+/** Keep the parent's single audited preload active inside the existing private read root. */
+function sandboxChildEnvironment(workerRoot: string): NodeJS.ProcessEnv {
+  const childEnv = { ...process.env };
+  const options = process.env.NODE_OPTIONS;
+  const guardPath = process.env.RHYTHM_UNIT_GUARD_PATH;
+  const guardHash = process.env.RHYTHM_UNIT_GUARD_SHA256;
+  if (!options && !guardPath && !guardHash) return childEnv;
+  if (!options || !guardPath || !guardHash || !/^[a-f0-9]{64}$/.test(guardHash) ||
+      !/^--import=\/[^\s"'\\]+$/.test(options) || options !== '--import=' + guardPath ||
+      realpathSync(guardPath) !== guardPath) {
+    throw new Error('Sandbox child requires one parent-audited absolute --import guard');
+  }
+  // Parent metadata names the reviewed, self-contained module; never discover other paths.
+  const descriptor = openSync(guardPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+  let bytes: Buffer;
+  try {
+    const info = fstatSync(descriptor);
+    if (!info.isFile() || info.uid !== process.getuid?.() || (info.mode & 0o022) !== 0 ||
+        info.size <= 0 || info.size > 65_536) throw new Error('Audited preload is not an owned bounded regular file');
+    bytes = readFileSync(descriptor);
+  } finally { closeSync(descriptor); }
+  if (createHash('sha256').update(bytes).digest('hex') !== guardHash)
+    throw new Error('Audited preload digest changed');
+  const copiedGuard = join(workerRoot, 'audited-preload.mjs');
+  writeFileSync(copiedGuard, bytes, { mode: 0o400, flag: 'wx' });
+  childEnv.NODE_OPTIONS = '--import=' + copiedGuard;
+  return childEnv;
+}
 
 const handles: Database.Database[] = [];
 afterEach(() => { for (const db of handles.splice(0)) db.close(); });
@@ -76,13 +106,31 @@ const response = await fetch(request.url, { method: 'POST', headers: {
   body: JSON.stringify({ model: 'claude-sonnet-4-5', messages: [{ role: 'user', content: 'synthetic' }],
     max_tokens: 16 }) });
 process.exit(response.status === 200 ? 0 : 1);\n`, { mode: 0o600 });
-        const exitCode = await new Promise<number | null>((resolve, reject) => {
+        // Bug: an inherited safety preload outside workerRoot is denied before the request runs.
+        // Copy exact audited bytes; do not drop NODE_OPTIONS or widen the sandbox's read policy.
+        const childEnv = sandboxChildEnvironment(root);
+        const childResult = await new Promise<{ code: number | null; signal: NodeJS.Signals | null;
+          stderr: string }>((resolve, reject) => {
           const child = spawn('/usr/bin/sandbox-exec', ['-f', policyPath, process.execPath,
-            scriptPath, requestPath], { stdio: 'ignore' });
+            scriptPath, requestPath], { env: childEnv, stdio: ['ignore', 'ignore', 'pipe'] });
+          let stderr = Buffer.alloc(0);
+          let truncated = false;
+          child.stderr!.on('data', (chunk: Buffer) => {
+            const combined = Buffer.concat([stderr, chunk]);
+            truncated ||= combined.length > 8192;
+            stderr = combined.subarray(-8192);
+          });
           child.once('error', reject);
-          child.once('exit', resolve);
+          child.once('close', (code, signal) => {
+            let diagnostic = stderr.toString('utf8');
+            // A truncated first line may contain only a token suffix: discard that whole line.
+            if (truncated) diagnostic = diagnostic.includes('\n')
+              ? diagnostic.slice(diagnostic.indexOf('\n') + 1) : '';
+            diagnostic = diagnostic.replaceAll(second.token, '[synthetic-token-redacted]');
+            resolve({ code, signal, stderr: (truncated ? '[stderr truncated]\n' : '') + diagnostic });
+          });
         });
-        expect(exitCode).toBe(0);
+        expect(childResult.code, `Sandbox request failed (${childResult.signal ?? 'no signal'}): ${childResult.stderr}`).toBe(0);
         expect(relay.finishLease(second.leaseId)).toMatchObject({ totalTokens: 15 });
         expect(await repository.getBudgetAsync('routed-root')).toMatchObject({
           settledTokens: 30, outstandingTokens: 0, hasUnknownUsage: false });

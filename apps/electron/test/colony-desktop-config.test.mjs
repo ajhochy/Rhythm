@@ -7,7 +7,7 @@ import test from 'node:test'
 
 import { resolveColonyArtifact } from '../src/colony-desktop-artifact.mjs'
 
-const QUALIFIED_SOURCE_COMMIT = 'a1f113340e643c50325ac1c1e0fc1ed0ed2e066b'
+const QUALIFIED_SOURCE_COMMIT = '24f124730026bfc20043a7e50473a64a646c8d55'
 
 let config
 let configImportError

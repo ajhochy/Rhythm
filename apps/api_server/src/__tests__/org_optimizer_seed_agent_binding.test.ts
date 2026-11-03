@@ -30,8 +30,9 @@ afterEach(() => { setDb(null); db.close(); vi.unstubAllEnvs(); });
 const scheduled = () => new AgentScheduledTasksRepository().listAllAsync();
 const REVIEW_TOOLS_V1 = ['rhythm_read_org_review_context', 'rhythm_submit_org_review_proposal'];
 const REVIEW_TOOLS_V2 = ['rhythm_read_org_review_context', 'rhythm_read_org_review_session', 'rhythm_read_org_review_catalog', 'rhythm_submit_org_review_proposal'];
-const permissions = (tools: string[]) => ({
+const permissions = (tools: string[], includeDispatcher = true) => ({
   '*': 'deny', task: 'deny', skill: { '*': 'deny', [ORG_REVIEWER_SKILL]: 'allow' },
+  ...(includeDispatcher ? { mcp_dispatch: 'allow' } : {}),
   ...Object.fromEntries(tools.map((tool) => [`rhythm_${tool}`, 'allow'])),
 });
 
@@ -40,7 +41,7 @@ async function downgradeToV1(): Promise<string> {
   const configs = new AgentConfigsRepository();
   configs.update(ORG_REVIEWER_PROFILE_ID, {
     allowedMcpsJson: JSON.stringify({ rhythm: REVIEW_TOOLS_V1 }),
-    corePermissionsJson: JSON.stringify(permissions(REVIEW_TOOLS_V1)),
+    corePermissionsJson: JSON.stringify(permissions(REVIEW_TOOLS_V1, false)),
   });
   const [task] = await scheduled();
   await new AgentScheduledTasksRepository().updateAsync(task.id, { allowedMcpsJson: JSON.stringify({ rhythm: REVIEW_TOOLS_V1 }) });

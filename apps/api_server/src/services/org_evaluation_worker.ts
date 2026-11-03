@@ -726,11 +726,14 @@ export async function materializeOrgEvaluationCandidateAsync(
     const effectEvents: string[] = [];
     if (request.profileIds?.length) {
       const { AgentConfigsRepository } = await import('../repositories/agent_configs_repository');
-      const { writeAgentProfileFile } = await import('./opencode_agent_writer');
+      const { projectLatestAgentProfile } = await import('./agent_profile_projection_service');
       const profiles = new AgentConfigsRepository();
       for (const id of request.profileIds) {
         const profile = profiles.getById(id);
-        if (!profile || writeAgentProfileFile(profile) !== 'written') {
+        const projection = profile && projectLatestAgentProfile({
+          profileId: id, expectedRevision: profile.revision, cause: 'sync',
+        });
+        if (!projection || projection.kind !== 'projected' || projection.write !== 'written') {
           throw new Error(`Evaluation baseline profile '${id}' could not be projected`);
         }
       }

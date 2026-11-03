@@ -43,8 +43,10 @@ describe('#1491-W2 — trigger SQL is safe for deployment roles without webhook 
     for (const statement of sql) {
       expect(statement).toContain('LEFT JOIN agent_webhook_endpoints awe');
       expect(statement).toContain('awe.name AS webhook_endpoint_name');
+      expect(statement).toContain('LEFT JOIN agent_cookbook ac ON ac.id = pct.recipe_id');
+      expect(statement).toContain('COALESCE(st.agent_config_id, ac.bound_config_id) AS profile_id');
       expect(statement).toContain(
-        'COALESCE(t.title, st.name, awe.name, CAST(awe.id AS TEXT)) AS task_title',
+        'COALESCE(t.title, st.name, ac.title, awe.name, CAST(awe.id AS TEXT)) AS task_title',
       );
     }
   });

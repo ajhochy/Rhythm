@@ -172,7 +172,8 @@ beforeEach(async () => {
   vi.doMock('../org_evaluation_engine_binary', () => ({
     resolveEvaluationEngineBinary: () => '/private/tmp/controlled-revision-engine',
   }));
-  vi.doMock('../org_evaluation_runtime', () => ({
+  vi.doMock('../org_evaluation_runtime', async (importOriginal) => ({
+    ...await importOriginal<typeof import('../org_evaluation_runtime')>(),
     createOrgEvaluationRuntimeAdapter: () => runtime,
   }));
   vi.doMock('../org_evaluation_fixture', async (importOriginal) => ({
