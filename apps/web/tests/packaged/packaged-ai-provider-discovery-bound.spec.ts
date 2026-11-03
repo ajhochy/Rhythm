@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { test as unverified } from '@playwright/test';
-import { test, expect, API, ENGINE, API_PORT, ENGINE_PORT, expectOwnedEngineRestart, waitForApiEngineReadiness } from './feature-test';
+import { test, expect, API, ENGINE, API_PORT, ENGINE_PORT, expectOwnedEngineRestart } from './feature-test';
 import { listeningPid } from './packaged-app';
 import { w2Fixture, w2AssertOwner } from './helpers/w2-memory-shared';
 import { providerDiscoveryGate } from './helpers/provider-discovery-gate';
@@ -54,7 +54,17 @@ else test(title, async function boundedProviderDiscovery({ page }) {
   const stableIdentity = async () => {
     let last = '', since = 0, result: Identity | undefined;
     await expect.poll(async () => {
-      result = await engine<Identity>('/global/health');
+      expect(listeningPid(API_PORT), 'credential reload must keep the API process').toBe(apiPid);
+      try {
+        result = await engine<Identity>('/global/health');
+      } catch (error) {
+        // The owned credential watcher closes the old engine before opening its
+        // replacement. A refused socket is not a stable identity observation.
+        if (!(error instanceof TypeError && error.message === 'fetch failed'
+          && (error.cause as { code?: string } | undefined)?.code === 'ECONNREFUSED')) throw error;
+        last = ''; since = 0;
+        return false;
+      }
       const key = `${result.pid}:${result.bootId}`;
       if (key !== last) { last = key; since = Date.now(); }
       const runtime = await api.json<{ engine: { pid: number; bootId: string; status: string; bridgeLive: boolean } }>('/opencode/runtime');
@@ -153,6 +163,7 @@ else test(title, async function boundedProviderDiscovery({ page }) {
     } catch (error) { errors.push(error); }
     if (authAttempted) try {
       // Only the one credential absent at admission was authored by this case.
+      await stableIdentity();
       expect(await engine('/auth/anthropic', { method: 'DELETE' })).toBe(true);
       await stableIdentity();
       expect(await api.json('/opencode/auth')).toEqual({ ready: true, providers: [] });
@@ -162,7 +173,11 @@ else test(title, async function boundedProviderDiscovery({ page }) {
       for (const key of ['backend', 'remoteDataConsent', 'features', 'routing', 'tierOverrides', 'excludedModels'])
         expect(isDeepStrictEqual(restored[key], originalSettings[key]), `original ${key} settings must survive the case`).toBe(true);
     } catch (error) { errors.push(error); }
-    try { await waitForApiEngineReadiness(API, { timeoutMs: 30_000, requireBridge: true }); } catch (error) { errors.push(error); }
+    try {
+      const finalHealth = await api.fetch('/opencode/health');
+      expect(finalHealth.status).toBe(200);
+      expect(await finalHealth.json()).toMatchObject({ status: 'ready', bridgeLive: true });
+    } catch (error) { errors.push(error); }
     // Gate/plugin/receipt files stay in the whole retained fixture. No recursive removal.
   }
   if (errors.length) throw new AggregateError(errors, 'Provider discovery behavioral regression failed; fixture retained');
