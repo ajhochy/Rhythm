@@ -2,7 +2,6 @@
  * starts disposable Docker containers only when explicitly gated. It must use
  * the exact locally signed qualification bundle and a fresh selected loan. */
 import assert from 'node:assert/strict';
-import { assertEvaluationLifecyclesClosed } from '../org_evaluation_runtime';
 import { createHash, randomInt } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -140,6 +139,7 @@ function boundedArmDiagnostic(input: { role: string; status: string; score: numb
 
 async function runPair(): Promise<void> {
   const authority = await loadPackagedOrgEvaluationAuthorityAsync();
+  const { assertEvaluationLifecyclesClosed } = authority;
   const apiRoot = join(dirname(authority.engineBinary), '../api_server');
   const { OrgEvaluationProviderRelay, resolveConfiguredEvaluationUpstream } = authority;
   const { SQLITE_ORG_EVALUATION_SCHEMA } = require(join(apiRoot,
@@ -295,6 +295,7 @@ async function runPair(): Promise<void> {
 
 async function runHeldoutScopePair(): Promise<void> {
   const authority = await loadPackagedOrgEvaluationAuthorityAsync();
+  const { assertEvaluationLifecyclesClosed } = authority;
   const apiRoot = join(dirname(authority.engineBinary), '../api_server');
   const { OrgEvaluationProviderRelay, resolveConfiguredEvaluationUpstream } = authority;
   const { SQLITE_ORG_EVALUATION_SCHEMA } = require(join(apiRoot,
@@ -460,6 +461,7 @@ function skillPairFixture(kind: SkillPairKind, nonce: string) {
 
 async function runSkillPair(kind: SkillPairKind): Promise<void> {
   const authority = await loadPackagedOrgEvaluationAuthorityAsync();
+  const { assertEvaluationLifecyclesClosed } = authority;
   const engineBinaryHash = sha256(readFileSync(authority.engineBinary));
   const apiRoot = join(dirname(authority.engineBinary), '../api_server');
   const { SQLITE_ORG_EVALUATION_SCHEMA } = require(join(apiRoot,
@@ -667,6 +669,7 @@ function expectedCreateAgentProjection(label: string, prompt: string): string {
 
 async function runCreateAgentPair(): Promise<void> {
   const authority = await loadPackagedOrgEvaluationAuthorityAsync();
+  const { assertEvaluationLifecyclesClosed } = authority;
   const engineBinaryHash = sha256(readFileSync(authority.engineBinary));
   const apiRoot = join(dirname(authority.engineBinary), '../api_server');
   const { SQLITE_ORG_EVALUATION_SCHEMA } = require(join(apiRoot,
@@ -1050,6 +1053,7 @@ function assertMcpScopeArm(receipt: McpScopePairReceipt, input: {
 async function runMcpScopePair(kind: McpScopePairKind): Promise<void> {
   assert.ok(['broaden-scope', 'refine-scope', 'tighten-scope', 'prune-scope'].includes(kind));
   const authority = await loadPackagedOrgEvaluationAuthorityAsync();
+  const { assertEvaluationLifecyclesClosed } = authority;
   const engineBinaryHash = sha256(readFileSync(authority.engineBinary));
   const apiRoot = join(dirname(authority.engineBinary), '../api_server');
   const { SQLITE_ORG_EVALUATION_SCHEMA } = require(join(apiRoot,
@@ -1922,6 +1926,7 @@ async function runRemainingKindPair(kind: RemainingPairKind | 'publish-skill-to-
   publicationAction: 'unpublish' | 'publish' = 'unpublish'): Promise<void> {
   const externalSkillSource = kind === 'external-adoption' ? await reviewedExternalSkillSource() : null;
   const authority = await loadPackagedOrgEvaluationAuthorityAsync();
+  const { assertEvaluationLifecyclesClosed } = authority;
   const engineBinaryHash = sha256(readFileSync(authority.engineBinary));
   const apiRoot = join(dirname(authority.engineBinary), '../api_server');
   const { SQLITE_ORG_EVALUATION_SCHEMA } = require(join(apiRoot,

@@ -3,7 +3,6 @@
  * authority and RHYTHM_ORG_EVALUATION_ROUTED_LIVE=1. Never runs by default.
  */
 import Database from 'better-sqlite3';
-import { assertEvaluationLifecyclesClosed } from '../org_evaluation_runtime';
 import express from 'express';
 import { createServer } from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -83,6 +82,7 @@ function assertRoutedParentHeldoutReceipt(receiptJson: string, jobId: string, ta
 
 async function runScenario(input: Scenario): Promise<void> {
   const authority = await loadPackagedOrgEvaluationAuthorityAsync();
+  const { assertEvaluationLifecyclesClosed } = authority;
   const apiRoot = join(dirname(authority.engineBinary), '../api_server');
   const { SQLITE_ORG_EVALUATION_SCHEMA } = require(join(apiRoot,
     'dist/database/org_evaluation_schema.js')) as typeof import('../../database/org_evaluation_schema');

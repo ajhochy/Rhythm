@@ -10,6 +10,7 @@ import { projectAgentProfileAfterWrite } from './agent_profile_projection_servic
 import { configSeedsSourceDir } from './config_seeds_seeder';
 import { readManagedSkillBytes, writeManagedSkill } from './rhythm_managed_skills';
 import { recordSeedMarker, seedMarkerExists } from './seed_once';
+import { computeNextRun } from './schedule_next_run';
 import { parseFrontmatter } from './skill_seed_importer';
 
 export const ORG_REVIEWER_PROFILE_ID = 'org-reviewer';
@@ -230,10 +231,15 @@ export async function seedOrgReviewerTask(): Promise<{ seeded: boolean; legacyRe
       .map((task) => task.createdByUserId));
     if (auditOwners.size > 1) throw new Error('legacy audit tasks have ambiguous owners');
     const owner = [...auditOwners][0];
+    const schedule = {
+      scheduleType: 'weekly' as const, scheduledDay: 1, scheduledTime: '08:30', timezone: 'America/Los_Angeles',
+    };
+    const nextRunAt = computeNextRun(schedule);
+    if (!nextRunAt) throw new Error('reviewer schedule has no next occurrence');
     await tasks.createAsync({
       name: ORG_REVIEWER_TASK_NAME,
       description: 'Weekly review of verified recurring session failures; proposals require human approval.',
-      scheduleType: 'weekly', scheduledDay: 1, scheduledTime: '08:30', timezone: 'America/Los_Angeles',
+      ...schedule, nextRunAt,
       prompt: REVIEW_PROMPT, agentKind: 'opencode', agentConfigId: config.id,
       allowedMcpsJson: ORG_REVIEWER_ALLOWED_MCPS_JSON,
       allowedSkillsJson: ORG_REVIEWER_ALLOWED_SKILLS_JSON,

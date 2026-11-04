@@ -75,6 +75,21 @@ describe('Org Reviewer owned profile and skill seed', () => {
     expect(await scheduled()).toHaveLength(1);
   });
 
+  it('persists the first weekly Reviewer occurrence at Monday 08:30 Pacific', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-11-04T20:00:00.000Z'));
+      expect((await seedOrgOptimizerTask()).reviewerTaskSeeded).toBe(true);
+      const [task] = await scheduled();
+      expect(task.nextRunAt).toBe('2026-11-09T16:30:00.000Z');
+      expect(await new AgentScheduledTasksRepository().findDueAsync()).toEqual([]);
+      vi.setSystemTime(new Date('2026-11-09T16:30:00.000Z'));
+      expect((await new AgentScheduledTasksRepository().findDueAsync()).map((due) => due.id)).toEqual([task.id]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('seeds its asset when the older broad config-assets marker is already present', async () => {
     db.prepare('INSERT INTO schema_meta (key,value) VALUES (?,?)').run('config_seeds_v3', 'existing');
     expect((await seedOrgOptimizerTask()).reviewerTaskSeeded).toBe(true);

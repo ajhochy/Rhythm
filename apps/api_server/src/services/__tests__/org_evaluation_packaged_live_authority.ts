@@ -30,6 +30,7 @@ const productPaths = [
 export interface PackagedOrgEvaluationAuthority {
   revision: string;
   engineBinary: string;
+  assertEvaluationLifecyclesClosed: typeof import('../org_evaluation_runtime').assertEvaluationLifecyclesClosed;
   createOrgEvaluationRuntimeAdapter: typeof import('../org_evaluation_runtime').createOrgEvaluationRuntimeAdapter;
   OrgEvaluationProviderRelay: typeof import('../org_evaluation_provider_relay').OrgEvaluationProviderRelay;
   resolveConfiguredEvaluationUpstream: typeof import('../org_evaluation_provider_relay').resolveConfiguredEvaluationUpstream;
@@ -104,13 +105,13 @@ export async function loadPackagedOrgEvaluationAuthorityAsync(): Promise<Package
   process.env.DB_PATH = initial.dbPath;
   process.env.RHYTHM_ACCOUNTS_FILE = loan.accountPath;
   assertCurrentLoan();
-  const { createOrgEvaluationRuntimeAdapter } = require(runtimePath) as typeof import('../org_evaluation_runtime');
+  const { createOrgEvaluationRuntimeAdapter, assertEvaluationLifecyclesClosed } = require(runtimePath) as typeof import('../org_evaluation_runtime');
   const { OrgEvaluationProviderRelay, resolveConfiguredEvaluationUpstream } =
     require(relayPath) as typeof import('../org_evaluation_provider_relay');
   const { anthropicAccountsService } = require(accountsPath) as typeof import('../anthropic_accounts_service');
   if (anthropicAccountsService.storePath !== loan.accountPath) {
     throw new Error('Packaged provider singleton is outside the private selected account');
   }
-  return { revision, engineBinary, createOrgEvaluationRuntimeAdapter,
+  return { revision, engineBinary, createOrgEvaluationRuntimeAdapter, assertEvaluationLifecyclesClosed,
     OrgEvaluationProviderRelay, resolveConfiguredEvaluationUpstream, assertCurrentLoan };
 }
