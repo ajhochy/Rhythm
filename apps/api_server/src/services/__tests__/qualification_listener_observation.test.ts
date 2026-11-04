@@ -126,4 +126,21 @@ describe('qualification listener observation resource', () => {
       expect(() => reader.read(ports)).toThrow(); expect(reader.calls).toHaveLength(0);
     }
   });
+
+  it('accepts unknown process names only for non-LISTEN sockets without granting an owner', () => {
+    // Regression caught: an exited health client leaves a blank-name socket,
+    // which must not invalidate the complete listener table or become an owner.
+    for (const [state, pid] of [['TIME_WAIT', '4645'], ['FIN_WAIT_1', '4807'], ['FIN_WAIT_2', '4807']] as const) {
+      const reader = loadReader({ stdout: header + row()
+        + row('127.0.0.1.4001', `:${pid}`, 'tcp4', state, '127.0.0.1.4098') });
+      expect(JSON.parse(JSON.stringify(reader.read([4001, 4097])))).toEqual({ 4001: [5082], 4097: [] });
+      expect(reader.calls).toHaveLength(1);
+    }
+  });
+
+  it('still refuses blank-name listeners at requested or unrelated ports', () => {
+    for (const address of ['127.0.0.1.4001', '127.0.0.1.50000']) {
+      expectFailure(loadReader({ stdout: header + row() + row(address, ':4645') }), 'parse');
+    }
+  });
 });

@@ -52,8 +52,8 @@ function parseDarwinTcpTable(text, ports) {
   for (const line of lines) {
     // Parse from both ends so a printable process name may contain spaces or
     // colons; the final colon before its decimal PID remains unambiguous.
-    const match = /^(tcp4|tcp6|tcp46)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+([A-Z_0-9]+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(.+):(\d+)\s+([a-fA-F0-9]+)\s+([a-fA-F0-9]+)\s+([a-fA-F0-9]+)\s+([a-fA-F0-9]+)\s+([a-fA-F0-9]+)\s+(\d+)\s+(\d+)\s+([a-fA-F0-9]+)\s*$/.exec(line);
-    if (!match || !STATES.has(match[6]) || !match[11].trim() || /[\x00-\x1f\x7f]/.test(match[11]))
+    const match = /^(tcp4|tcp6|tcp46)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+([A-Z_0-9]+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(.*):(\d+)\s+([a-fA-F0-9]+)\s+([a-fA-F0-9]+)\s+([a-fA-F0-9]+)\s+([a-fA-F0-9]+)\s+([a-fA-F0-9]+)\s+(\d+)\s+(\d+)\s+([a-fA-F0-9]+)\s*$/.exec(line);
+    if (!match || !STATES.has(match[6]) || (match[6] === 'LISTEN' && !match[11].trim()) || /[\x00-\x1f\x7f]/.test(match[11]))
       throw listenerObservationError('parse');
     for (const index of [2, 3, 7, 8, 9, 10, 18, 19]) {
       if (match[index].length > 20 || BigInt(match[index]) > 18446744073709551615n)
