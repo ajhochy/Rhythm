@@ -2,17 +2,17 @@
 
 ## Current focus
 
-Finish isolated feature qualification. The current source checkpoint repairs hidden Hermes inbox reads; rebuilt packaged proof is pending. Daily Rhythm is excluded from launch, signal, store and port mutation. Qualification ports remain API4098/engine4097/gateway4099/relay4100.
+Finish isolated feature qualification. The hidden Hermes inbox repair now passes both original packaged regression cases in a fresh signed sandbox. Daily Rhythm is excluded from launch, signal, store and port mutation. Qualification ports remain API4098/engine4097/gateway4099/relay4100. Overall qualification is unfinished.
 
 ## Branch / artifacts
 
-`test/feature-playwright-2026-10-19`, qualification checkout only; local commits, no push/merge/install/release. Last signed Rhythm source is `bc7ee85b637333e9666f9f3fa61bafe1f8e55aad`. Hermes source/artifacts remain `806ccb7ff5ff70f0181e8d9c273c0d9b5fd42c09`. Current source differs by the narrow Electron inbox repair, owning tests and checkpoint documentation.
+`test/feature-playwright-2026-10-19`, qualification checkout only; local commits, no push/merge/install/release. Signed Rhythm source is `1873169e798c7b34bbe0a8ddf78e14d2b58b6f8f`. Hermes source is now `e4fd13874523a270227a386f107fa2f1bb9eb2ba` with a source-only late-presentation repair; current signed app still contains806 artifacts. A separate guarded e4 artifact rebuild passed after finite cleanup (H/hermes-final-build-0uitqpm3/receipt.json, closureQualified=true); new packaging remains pending. The source checkpoint contains the narrow Electron inbox repair, owning tests and documentation.
 
 ## Latest runtime result
 
 Complete unfiltered bc7 no-model: **254 passed / 53 failed / 1 skipped**,308 cases, zero flaky/top-level errors. All2,696 recorded daily listener/ancestor observations were unchanged; child closed, sandbox drained, group0, no signal or guardian permission denial. Complete case/HTML/JSON originals are retained at `H/bc7-full-no-model-originals-ae858ae4c547d168`; before/after hashes and inode inventories agree. Entire fixture/logs retained. Full qualification and blanket privacy qualification remain false.
 
-Failures:34 inventory markers;19 others comprising2 confirmed Hermes inbox errors,1 unresolved sanitized CROSS auto-audit failure,5 dedicated-mode prerequisites,8 native/isolation prerequisites and3 explicit missing checks. Dayflow Open's synthetic launch guard refused before its PATH shim; this is not a TCC denial. [Current run](runs/2026-11-04-hidden-hermes-inbox-read-repair.md).
+Failures:34 inventory markers;19 others comprising2 confirmed Hermes inbox errors,1 sanitized CROSS auto-audit failure now passed in a current-revision dedicated case,5 dedicated-mode prerequisites,8 native/isolation prerequisites and3 explicit missing checks. Dayflow Open's synthetic launch guard refused before its PATH shim; this is not a TCC denial. [Current run](runs/2026-11-04-hidden-hermes-inbox-read-repair.md).
 
 ## Source repair / checks
 
@@ -21,13 +21,17 @@ Only identity/list now select internal read admission for the existing trusted a
 - Unchanged composed-main regression19: RED15pass/4intended assertions → GREEN19/19. Inert OS/HTTP boundaries, not native/packaged proof.
 - Current Electron typecheck0; full Electron767pass/5gatedskip/0fail (772total). Closed/input-stable/group0.
 - Unchanged API/web/MCP/packaged source evidence retains its bc7 scope: API9499pass/440gatedskip/0fail, sealed255, web377, required types0. API source transfer binds715 unique files (708non-test+7tests); no API source change here.
-- Signed bc7 build/smoke retained. Sealed mobile export73public assets/8,850,256bytes; browser/relay behavior still untested.
+- Guarded current signed build closed successfully, input/source stable, group0; strict codesign and current build identity passed. Current source/signed adapter and main bytes match the tested repair. API transfer rechecked715 current/Git blobs and9 unchanged compiled/signed joins; this is not blanket import-audit qualification.
+- Fresh smoke passed; both original companions135/241 passed with zero retries,87 unchanged daily listener/ancestor observations, owned child closed and sandbox drained. Evidence: `H/hermes-hidden-1873169e79-closed-review.json`. This is a two-case diagnostic, not the full window.
+- Current-revision mobile export closed/sealed:73public assets/8,850,256bytes. Real static reader accepted manifest `9ee9045634d0eb53c117cff77da2cdc21557186244a0287ca242fc84ec798fbc`. Browser behavior remains unqualified; the first external case failed collection on an absolute-directory ESM import, with zero cases executed. The loader correction is typechecked and source-frozen. Subsequent experiments reached the real relay/browser but exposed blocked development sockets and a route-selection error. An optimized development-qualification export (66 assets/7,914,139bytes, manifest5789dc99e3be40827ad74cf0619186b5c87bee23e194d4f0b95bdb14fb28d69e) and corrected SPA navigation are now under a fresh browser experiment; no mobile coverage credit yet.
 
 ## Remaining work / limits
 
-Commit source checkpoint, rebuild/sign under unchanged10GiB cap, fresh coexistence smoke, both original Hermes cases and dedicated CROSS, then complete unfiltered rerun. External T3/H3 Recon drafts remain revision-gated/unreviewed and earn no runtime credit. Trigger Open/Send, embedded/native confirmation, mobile browser, remote-web gateway and isolated Flutter Settings remain automatable work. Inventory34user-feature+2audit rows still needs passing-body reconciliation.
+T3 Open → explicit Send is observed through actual UI, API and engine: zero execution before Send, one user turn after Send and matching completed reply. Its ordinary314-line test is now adopted with relative imports and packaged types0; it has not run as an ordinary case, so no inventory credit yet. H3 repeatedly renders a visible card without ACK. A meaningful late-reveal regression reproduced the lifecycle hole (RED7/8), then passed8/8 with strict types0 after the narrow e4 source repair. Packaged/native validation remains pending. Native confirmation remains unproved.
 
-Remaining model queue:26original paid+2org paid+8original live+13managed+1canonical+1exact-owner snapshot. One nonrenewable10min loan,100k whole-evaluation cap, no automatic retries/cap increase. Snapshot raw disposal immediately after confirmed close/scrub. No model/snapshot ran in this repair.
+Dedicated CROSS passed at187 with87 files/916,353bytes scanned, exact needles absent, runtime audit attached and zero unexpected/opaque captures. Verdict H/cross-original-admission-1873169e79-ef837570f6f14e429c50e644bbe42583/privacy-verdict.json. Three exact shared original roots were renamed with inode/hash equality into H/cross-1873169e79-originals-mt0nwnhg. This controlled privacy pass does not establish blanket privacy or full qualification. A complete unfiltered rerun remains. Remote-web gateway and isolated Flutter Settings also remain automatable work. Inventory34user-feature+2audit rows still needs passing-body reconciliation.
+
+Remaining model queue:26original paid+2org paid+8original live+13managed+1canonical+1exact-owner snapshot. One nonrenewable10min loan,100k whole-evaluation cap, no automatic retries/cap increase. Snapshot raw disposal immediately after confirmed close/scrub. The canonical attempt ran once and failed137ms into its body on a nonexistent mobile_devices table, before the canonical trigger. The table is lazily initialized by mobile pairing; the corrected test now accepts absence or emptiness while rejecting all paired rows. It has not been rerun. Guardian recorded27 unchanged daily observations, closed/drained/group0, no signal/denial. Whole fixture retained and exact shared original reports renamed into H/canonical-1873169e79-originals-npzsmhkb. Completion unproved; no retry, renewal or manual scrub. Other model/snapshot queue items have not run in this continuation.
 
 Finite generated-output cleanup reclaimed only the oldest658 Hermes artifacts (373,047,783bytes), retaining806/current+c9/previous, source/dependencies and all evidence; signed app identity unchanged. Three subagents reached usage limits; parent continues, with partial drafts unqualified.
 

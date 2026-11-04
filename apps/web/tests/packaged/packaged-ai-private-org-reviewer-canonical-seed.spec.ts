@@ -38,6 +38,13 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1' || process.env.RHY
   const Database = requireApi('better-sqlite3') as new (file: string) => Db;
   const database = <T,>(operation: (db: Db) => T): T => withFixtureDatabase(custody, (file: string) => new Database(file), operation);
   const rows = (sql: string, ...args: unknown[]): Row[] => database(db => db.prepare(sql).all(...args));
+  // Pairing owns lazy schema initialization. Absence and an empty table both
+  // prove that no paired device can narrow this ownerless canonical scan.
+  const assertNoPairedDevices = () => {
+    const tables = rows("SELECT name FROM sqlite_master WHERE type='table' AND name='mobile_devices'");
+    expect(tables.length).toBeLessThanOrEqual(1);
+    if (tables.length) expect(rows('SELECT id FROM mobile_devices')).toEqual([]);
+  };
   const logs = join(manifest.fixtureRoot, 'logs'), logsInfo = lstatSync(logs);
   expect(logsInfo.isDirectory() && !logsInfo.isSymbolicLink() && realpathSync(logs) === logs &&
     logsInfo.uid === process.getuid?.() && (logsInfo.mode & 0o777) === 0o700).toBe(true);
@@ -54,7 +61,7 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1' || process.env.RHY
   expect(seed).toMatchObject({ name: 'Org Reviewer', created_by_user_id: null, enabled: 1, agent_kind: 'opencode',
     schedule_type: 'weekly', scheduled_day: 1, scheduled_time: '08:30', timezone: 'America/Los_Angeles' });
   expect(rows("SELECT key FROM schema_meta WHERE key='seeded_task:Org Reviewer:v1'")).toHaveLength(1);
-  expect(rows('SELECT id FROM mobile_devices')).toEqual([]);
+  assertNoPairedDevices();
   expect(rows('SELECT id FROM agent_sessions')).toEqual([]);
   expect(rows('SELECT id FROM org_evaluation_jobs')).toEqual([]);
   expect(rows('SELECT id FROM agent_org_proposals')).toEqual([]);
@@ -117,7 +124,7 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1' || process.env.RHY
     for (const target of targets) expect(rows(`SELECT projection_state,file_projected_revision FROM agent_profile_projections WHERE profile_id=?`, target.id))
       .toEqual([{ projection_state: 'projected', file_projected_revision: target.revision }]);
     const sources = sourceRows(), sourceHashBefore = hash(sources), configBefore = configSnapshot();
-    expect(sources).toHaveLength(8); expect(rows('SELECT id FROM mobile_devices')).toEqual([]);
+    expect(sources).toHaveLength(8); assertNoPairedDevices();
     expect(rows('SELECT id,owner_user_id FROM agent_sessions')).toHaveLength(4);
     settingsTouched = true;
     const changed = await api.fetch('/agent-org-proposals/evaluations/settings', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(settings) });
@@ -153,7 +160,7 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1' || process.env.RHY
       configBefore, configAfter: configSnapshot(), sourceHashBefore, sourceHashAfter: hash(sourceRows()),
       allCandidateJobIds: rows('SELECT job_id FROM org_evaluation_candidates').map(row => row.job_id),
       allResultJobIds: rows('SELECT job_id FROM org_evaluation_results').map(row => row.job_id) });
-    expect(rows('SELECT id FROM mobile_devices')).toEqual([]);
+    assertNoPairedDevices();
     evidence.proof = proof; evidence.status = 'qualified-canonical-fixed-control'; verified = true;
   } catch (error) { primary = error; evidence.status = 'failed-retained'; evidence.failureSha256 = hash(String(error)); }
   finally {
