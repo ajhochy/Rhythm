@@ -1214,7 +1214,7 @@ if (hasSingleInstanceLock) {
     && [qualificationSyntheticActor.ownerUserId, qualificationSyntheticActor.secondary?.userId].includes(productionSessionUser.id));
   function inboxHostOptions() {
     return { rhythmInbox: createHermesInboxMain({
-      getContext: () => {
+      getContext: (access = 'interaction') => {
         requireOwnedApprovalRuntime();
         const auth = accountsAuth.getSnapshot();
         const ownerUserId = productionSessionUser?.id;
@@ -1223,7 +1223,11 @@ if (hasSingleInstanceLock) {
           || !productionSessionToken || typeof ownerUserId !== 'number' || !Number.isSafeInteger(ownerUserId) || ownerUserId <= 0
           || auth.userId !== String(ownerUserId) || auth.serverOrigin !== productionApiBase
           || !window || window.isDestroyed() || window.webContents.isDestroyed()
-          || !/^rhythm:\/\/app\/index\.html#\/hermes(?:\?.*)?$/.test(window.webContents.mainFrame.url)) throw new Error('Rhythm inbox owner unavailable');
+          // Retained guests may poll on another trusted hash route. ACKs and
+          // decisions still require the foreground Hermes route at every await.
+          || !(access === 'read'
+            ? /^rhythm:\/\/app\/index\.html(?:#.*)?$/.test(window.webContents.mainFrame.url)
+            : /^rhythm:\/\/app\/index\.html#\/hermes(?:\?.*)?$/.test(window.webContents.mainFrame.url))) throw new Error('Rhythm inbox owner unavailable');
         const signer = qualificationSyntheticActor ? qualificationSyntheticActor.approvalSigner : humanApprovalSigner;
         if (!signer || (qualificationSyntheticActor && !qualificationActorSignedIn())) throw new Error('Rhythm inbox signer unavailable');
         return { serverOrigin: AGENT_SERVER_BASE_URL, ownerUserId, token: productionSessionToken,

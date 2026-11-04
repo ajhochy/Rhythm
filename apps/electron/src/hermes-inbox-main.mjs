@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 /** Main-only adapter. Guest IDs select a previously listed event; they never
  * supply an origin, approval tuple, signer or capability.
- * @param {{getContext: () => any, verifySession: (id: string) => Promise<string | null>,
+ * @param {{getContext: (access?: 'read' | 'interaction') => any, verifySession: (id: string) => Promise<string | null>,
  * confirm: (window: any, options: any) => Promise<{response: number}>}} options */
 export function createHermesInboxMain(options) {
   const generation = randomUUID();
@@ -10,9 +10,9 @@ export function createHermesInboxMain(options) {
   /** @type {Map<string, any>} */ const listed = new Map();
   const deciding = new Set();
   const attempted = new Set();
-  /** @param {any} [expected] */
-  function assertContext(expected) {
-    const current = options.getContext();
+  /** @param {any} [expected] @param {'read' | 'interaction'} [access] */
+  function assertContext(expected, access = 'interaction') {
+    const current = options.getContext(access);
     if (!initial) initial = current;
     for (const previous of [initial, expected].filter(Boolean)) {
       for (const key of ['serverOrigin', 'ownerUserId', 'token', 'authGeneration', 'accountGeneration', 'documentEpoch', 'window', 'signer']) {
@@ -29,12 +29,13 @@ export function createHermesInboxMain(options) {
     if (!exact(input, [...keys, 'signal']) || !(input.signal instanceof AbortSignal) || input.signal.aborted) throw new Error('Invalid Rhythm inbox request');
     return input.signal;
   };
-  /** @param {any} context @param {AbortSignal} signal */
-  const current = (context, signal) => { if (signal.aborted) throw new Error('Rhythm inbox request cancelled'); assertContext(context); };
+  /** @param {any} context @param {AbortSignal} signal @param {'read' | 'interaction'} [access] */
+  const current = (context, signal, access = 'interaction') => { if (signal.aborted) throw new Error('Rhythm inbox request cancelled'); assertContext(context, access); };
   /** @param {any} context @param {AbortSignal} signal @param {string} route
-   * @param {{method?: string, body?: any, capability?: string}} [request] */
-  async function readJson(context, signal, route, request = {}) {
-    current(context, signal);
+   * @param {{method?: string, body?: any, capability?: string}} [request]
+   * @param {'read' | 'interaction'} [access] */
+  async function readJson(context, signal, route, request = {}, access = 'interaction') {
+    current(context, signal, access);
     const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
     const response = await fetch(`${context.serverOrigin}${route}`, {
       method: request.method ?? 'GET', redirect: 'error', signal: requestSignal,
@@ -44,20 +45,20 @@ export function createHermesInboxMain(options) {
     });
     /** @type {ReadableStreamDefaultReader<Uint8Array> | undefined} */ let reader;
     try {
-      current(context, signal);
+      current(context, signal, access);
       if (!response.ok || Number(response.headers.get('content-length') ?? 0) > 1048576) throw new Error('Rhythm inbox request unavailable');
       reader = response.body?.getReader();
       if (!reader) throw new Error('Rhythm inbox response unavailable');
       const chunks = []; let size = 0;
       while (true) {
         const { done, value } = await reader.read();
-        current(context, signal);
+        current(context, signal, access);
         if (done) break;
         size += value.byteLength;
         if (size > 1048576) throw new Error('Rhythm inbox response too large');
         chunks.push(value);
       }
-      current(context, signal);
+      current(context, signal, access);
       return JSON.parse(new TextDecoder().decode(Buffer.concat(chunks)));
     } catch (error) {
       // Headers can arrive after retirement, before a reader exists. Close the
@@ -89,24 +90,24 @@ export function createHermesInboxMain(options) {
   };
   return {
     identity() {
-      const context = assertContext();
+      const context = assertContext(undefined, 'read');
       return { serverOrigin: context.serverOrigin, ownerUserId: context.ownerUserId, authGeneration: generation };
     },
     /** @param {any} value */
     async list(value) {
       const signal = input(value, ['after']);
       if (!Number.isSafeInteger(value.after) || value.after < 0 || value.after >= 1e15) throw new Error('Invalid Rhythm inbox cursor');
-      const context = assertContext();
-      const identity = await readJson(context, signal, '/hermes-notify/identity');
+      const context = assertContext(undefined, 'read');
+      const identity = await readJson(context, signal, '/hermes-notify/identity', {}, 'read');
       if (!exact(identity, ['version', 'ownerUserId']) || identity.version !== 1 || identity.ownerUserId !== context.ownerUserId) throw new Error('Rhythm inbox owner mismatch');
-      const result = await readJson(context, signal, `/hermes-notify/events?after=${value.after}`);
+      const result = await readJson(context, signal, `/hermes-notify/events?after=${value.after}`, {}, 'read');
       if (!exact(result, ['version', 'events']) || result.version !== 1 || !Array.isArray(result.events) || result.events.length > 100) throw new Error('Invalid Rhythm inbox page');
       for (const event of result.events) {
         if (!exact(event, ['version', 'eventId', 'cursor', 'sessionId', 'hermesSessionId', 'workflowId', 'kind', 'text', 'referenceId', 'state'])
           || event.version !== 1 || ![event.eventId, event.sessionId, event.hermesSessionId].every(id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id))
           || (event.referenceId !== null && (typeof event.referenceId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(event.referenceId)))) throw new Error('Invalid Rhythm inbox event');
       }
-      current(context, signal);
+      current(context, signal, 'read');
       for (const event of result.events) listed.set(event.eventId, Object.freeze({ ...event }));
       return result;
     },
