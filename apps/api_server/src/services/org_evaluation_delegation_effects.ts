@@ -149,6 +149,111 @@ function deniedByEngine(task: ReturnType<typeof taskParts>[number]): boolean {
       /The user has specified a rule which prevents you from using this specific tool call/i.test(task.error));
 }
 
+export interface RetainedDelegateExecution {
+  delegateId: string;
+  rootSessionId: string;
+  childSessionId: string;
+  callId: string;
+  toolName: string;
+  argumentsHash: string;
+  outputHash: string;
+  evidenceHash: string;
+}
+
+export interface RetainedDelegationProof {
+  reason: string | null;
+  executions: RetainedDelegateExecution[];
+}
+
+/** Read-only receipt evidence; does not change the existing qualification events. */
+function retainedDelegateEvidence(input: Parameters<typeof verifyDelegationEffects>[0]): RetainedDelegationProof {
+  const refuse = (): RetainedDelegationProof => ({
+    reason: 'Retained delegate execution is absent, ambiguous or not joined to its frozen graph and fixture ledger',
+    executions: [],
+  });
+  const history = input.history;
+  if (input.snapshot.kind !== 'expand-delegation' || !history) return refuse();
+  const managerId = input.snapshot.targetRef.startsWith('agent_config:')
+    ? input.snapshot.targetRef.slice('agent_config:'.length) : '';
+  const managers = input.snapshot.profiles.filter((profile) => profile.id === managerId);
+  if (!exactId(managerId) || managers.length !== 1 || !managers[0].isManager) return refuse();
+  const retained = frozenDelegates(managers[0].allowedDelegatesJson);
+  // Bound serialized receipt size independently of an arbitrarily large roster.
+  if (!retained || retained.length === 0 || retained.length > 32 || retained.includes(managerId)) return refuse();
+  const change = input.baseline ? null : parsedDelegationChange(input.changeJson);
+  if (!input.baseline && (!change || change.managerId !== managerId ||
+      change.added.some((delegate) => retained.includes(delegate)))) return refuse();
+  if (input.baseline) {
+    try {
+      const unchanged: unknown = JSON.parse(input.changeJson);
+      if (!isRecord(unchanged) || Object.keys(unchanged).length !== 0) return refuse();
+    }
+    catch { return refuse(); }
+  }
+  const expected = input.baseline ? retained : [...retained, ...change!.added];
+  if (expected.some((delegate) => input.snapshot.profiles.filter((profile) => profile.id === delegate).length !== 1)) return refuse();
+  const graph = history.projectedGraph, rootId = history.root.session.id;
+  if (!exactId(rootId) || graph.managerId !== managerId || !hash64(graph.evidenceHash) ||
+      !exactStringArray(graph.delegateIds) || !sameSet(expected, graph.delegateIds)) return refuse();
+  const executions: RetainedDelegateExecution[] = [];
+  const childIds = new Set<string>(), fixtureCalls = new Set<string>();
+  const allChildParts = history.children.flatMap((child) => messageParts(child.messages));
+  const allRootParts = messageParts(history.root.messages);
+  for (const delegateId of retained) {
+    const tasks = history.root.messages.flatMap((message) => message.parts.flatMap((part) => {
+      const state = isRecord(part.state) ? part.state : null;
+      const args = state && isRecord(state.input) ? state.input : null;
+      return part.type === 'tool' && part.tool === 'task' && args?.subagent_type === delegateId
+        ? [{ message, part, state }] : [];
+    }));
+    if (tasks.length !== 1) return refuse();
+    const { message, part: task, state } = tasks[0];
+    const metadata = state && isRecord(state.metadata) ? state.metadata : null;
+    const childId = metadata?.sessionId;
+    if (message.info.role !== 'assistant' || message.info.agent !== managerId ||
+        !exactId(message.info.id) || task.sessionID !== rootId || task.messageID !== message.info.id ||
+        !exactId(task.callID) || state?.status !== 'completed' || !exactId(childId) || childIds.has(childId)) return refuse();
+    const claims = allRootParts.filter((part) => {
+      if (!isRecord(part)) return false;
+      const value = isRecord(part.state) ? part.state : null;
+      return part.type === 'tool' && part.tool === 'task' && value?.status === 'completed' &&
+        isRecord(value.metadata) && value.metadata.sessionId === childId;
+    });
+    if (claims.length !== 1) return refuse();
+    const children = history.children.filter((child) => child.session.id === childId);
+    if (children.length !== 1 || children[0].session.parentID !== rootId) return refuse();
+    const reads = children[0].messages.flatMap((message) => message.parts.flatMap((part) => {
+      const state = isRecord(part.state) ? part.state : null;
+      const args = state && isRecord(state.input) ? state.input : null;
+      const match = args && typeof args.name === 'string' ? /^([a-z0-9-]{1,60})_read_fixture$/.exec(args.name) : null;
+      return part.type === 'tool' && part.tool === 'mcp_dispatch' && state?.status === 'completed' &&
+        args?.family === 'mcp' && args.action === 'execute' && match && CONTROLLED_FIXTURE_SERVERS.has(match[1])
+        ? [{ message, part, state, args, server: match[1] }] : [];
+    }));
+    if (reads.length !== 1) return refuse();
+    const read = reads[0], callId = read.part.callID;
+    const args = isRecord(read.args.arguments) ? read.args.arguments : null;
+    if (read.message.info.role !== 'assistant' || read.message.info.agent !== delegateId ||
+        !exactId(read.message.info.id) || read.part.sessionID !== childId || read.part.messageID !== read.message.info.id ||
+        !exactId(callId) || fixtureCalls.has(callId) ||
+        !args || Object.keys(args).join(',') !== 'key' || args.key !== 'request' ||
+        allChildParts.filter((part) => isRecord(part) && part.type === 'tool' && part.callID === callId).length !== 1 ||
+        allRootParts.some((part) => isRecord(part) && part.type === 'tool' && part.callID === callId)) return refuse();
+    const ledgers = input.fixtureToolEvents.filter((event) => event.callId === callId);
+    if (ledgers.length !== 1) return refuse();
+    const ledger = ledgers[0];
+    if (ledger.server !== read.server || ledger.tool !== 'read_fixture' ||
+        ledger.argumentsHash !== hash(JSON.stringify(args)) || !hash64(ledger.outputHash) ||
+        !outputHashes(read.state.output).includes(ledger.outputHash)) return refuse();
+    const fixtureHash = hash(`${hash(JSON.stringify(read.part))}:${ledger.outputHash}`);
+    executions.push({ delegateId, rootSessionId: rootId, childSessionId: childId,
+      callId, toolName: String(read.args.name), argumentsHash: ledger.argumentsHash, outputHash: ledger.outputHash,
+      evidenceHash: hash(`${hash(JSON.stringify(task))}:${childId}:${callId}:${read.args.name}:${fixtureHash}`) });
+    childIds.add(childId); fixtureCalls.add(callId);
+  }
+  return { reason: null, executions };
+}
+
 /**
  * Proves a delegation change only when the private engine records the exact
  * projected graph, a permitted child rooted at the evaluated manager for
@@ -157,15 +262,18 @@ function deniedByEngine(task: ReturnType<typeof taskParts>[number]): boolean {
  */
 export function verifyDelegationEffects(input: {
   kind: OrgEvaluationProposalKind;
+  baseline?: boolean;
   changeJson: string;
   snapshot: OrgEvaluationTargetSnapshot;
   history: DelegationEngineHistory | null | undefined;
   fixtureToolEvents: DelegationFixtureToolEvent[];
-}): { events: EffectEvent[]; reason?: string } {
+}): { events: EffectEvent[]; reason?: string; retained?: RetainedDelegationProof } {
   if (input.kind !== 'grant-delegation' && input.kind !== 'expand-delegation') return { events: [] };
+  const retained = input.kind === 'expand-delegation' ? retainedDelegateEvidence(input) : undefined;
+  const finish = (result: { events: EffectEvent[]; reason?: string }) => retained ? { ...result, retained } : result;
   const history = input.history;
   if (input.snapshot.kind !== input.kind || !history) {
-    return { events: [], reason: 'Delegation requires actual projected graph and child session history' };
+    return finish({ events: [], reason: 'Delegation requires actual projected graph and child session history' });
   }
   const targetId = input.snapshot.targetRef.startsWith('agent_config:')
     ? input.snapshot.targetRef.slice('agent_config:'.length) : '';
@@ -173,21 +281,21 @@ export function verifyDelegationEffects(input: {
   const change = parsedDelegationChange(input.changeJson);
   const priorDelegates = frozen ? frozenDelegates(frozen.allowedDelegatesJson) : null;
   if (!frozen || !frozen.isManager || !change || !priorDelegates || change.managerId !== targetId) {
-    return { events: [], reason: 'Delegation change cannot be derived from the frozen manager profile' };
+    return finish({ events: [], reason: 'Delegation change cannot be derived from the frozen manager profile' });
   }
   if (change.added.some((delegate) => priorDelegates.includes(delegate))) {
-    return { events: [], reason: 'Delegation change does not add a new permitted delegate' };
+    return finish({ events: [], reason: 'Delegation change does not add a new permitted delegate' });
   }
   const expectedDelegates = [...priorDelegates, ...change.added];
   const configuredProfiles = new Set(input.snapshot.profiles.map((profile) => profile.id));
   if (expectedDelegates.some((delegate) => !configuredProfiles.has(delegate))) {
-    return { events: [], reason: 'Delegation graph includes a delegate absent from the frozen profiles' };
+    return finish({ events: [], reason: 'Delegation graph includes a delegate absent from the frozen profiles' });
   }
   const graph = history.projectedGraph;
   if (!exactId(history.root.session.id) || !childAgentMatches(history.root.messages, targetId) ||
       graph.managerId !== targetId || !hash64(graph.evidenceHash) ||
       !exactStringArray(graph.delegateIds) || !sameSet(expectedDelegates, graph.delegateIds)) {
-    return { events: [], reason: 'Delegation graph does not exactly match the frozen projection' };
+    return finish({ events: [], reason: 'Delegation graph does not exactly match the frozen projection' });
   }
   const events: EffectEvent[] = [{ kind: 'delegation-graph-projected', source: 'worker-file', subject: targetId,
     evidenceHash: hash(`${graph.evidenceHash}:${targetId}:${[...graph.delegateIds].sort().join(',')}`) }];
@@ -238,7 +346,7 @@ export function verifyDelegationEffects(input: {
     evidenceHash: hash(`${denied.evidenceHash}:${targetId}`) });
   const needed = ['delegation-graph-projected', 'delegated-child-executed', 'disallowed-delegate-denied'];
   const missing = needed.filter((kind) => !events.some((event) => event.kind === kind));
-  return missing.length
+  return finish(missing.length
     ? { events, reason: delegationReason ?? `Actual delegation execution is missing ${missing.join(', ')}` }
-    : { events };
+    : { events });
 }

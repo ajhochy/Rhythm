@@ -1572,6 +1572,7 @@ export function createOrgEvaluationRuntimeAdapter(options: OrgEvaluationRuntimeA
         execution.observedEffects.push(...scopeProof.events);
         const delegationProof = verifyDelegationEffects({
           kind: input.candidate.kind,
+          baseline: input.candidate.role === 'original',
           changeJson: input.candidate.changeJson,
           snapshot: input.snapshot,
           history: execution.delegationHistory,
@@ -1663,7 +1664,8 @@ export function createOrgEvaluationRuntimeAdapter(options: OrgEvaluationRuntimeA
           routedInconclusiveReason: execution.routedInconclusiveReason,
           scopeProof: { reason: scopeProof.reason ?? null,
             blocksQualification: scopeProof.blocksQualification === true },
-          delegationProof: { reason: delegationProof.reason ?? null },
+          delegationProof: { reason: delegationProof.reason ?? null,
+            ...(delegationProof.retained ? { retained: delegationProof.retained } : {}) },
           ...(managedToolVetting ? { dockerVetting: managedToolVetting } : {}),
           managedReceiverObservations: execution.managedReceiverObservations,
           guardDetails: execution.guardDetails,

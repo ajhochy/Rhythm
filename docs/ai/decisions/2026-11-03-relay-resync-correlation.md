@@ -1,7 +1,7 @@
 ---
 date: 2026-11-03
 repo: rhythm
-status: adopted-runtime-pending
+status: runtime-diagnostic-passed
 tags: [decision, rhythm]
 index: "[[Rhythm]]"
 ---
@@ -40,4 +40,4 @@ The actual client/protocol/helper controls changed from **3 pass / 23 intended f
 
 The sealed server control uses the actual post-upgrade admission boundary with an injected authenticated owner. It does not independently prove HTTP bearer verification, TLS, real sockets or full gateway authentication. The historical case summary is `/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/relay-5376-case-summary.json`; original evidence custody is preserved separately.
 
-This checkpoint includes the adopted optional protocol extension and helper. The [run record](../runs/2026-11-03-provider-relay-qualification-repair.md) records integrated source checks. The unchanged three-case relay diagnostic must still pass against a newly built signed client and current helper after a matching-source coexistence smoke. Neither the controlled pass nor the separate Dayflow pass grants this runtime proof.
+This checkpoint includes the adopted optional protocol extension and helper. The [run record](../runs/2026-11-03-provider-relay-qualification-repair.md) records integrated source checks. After a matching-source coexistence smoke, the signed9ed3 client and current helper passed all three unchanged relay diagnostic bodies: real-offline recovery, restart/replay and grant-hop. Exact parent/guardian/original-custody evidence is in the run note. This establishes the diagnostic behavior and preserves the full-suite and physical-device limits.

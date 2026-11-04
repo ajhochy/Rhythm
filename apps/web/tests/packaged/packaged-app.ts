@@ -9,6 +9,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
 import { packagedRuntimeConfiguration } from './packaged-runtime.mjs';
+import { readQualificationListenerPids } from '../../../api_server/resources/qualification-listener-observation.cjs';
 
 const appPath = process.env.RHYTHM_PACKAGED_APP ?? '';
 // A qualification fixture supplies private HOME and Chromium profile authority. Only explicit
@@ -32,6 +33,7 @@ const userData = fixture?.userDataPath ?? process.env.RHYTHM_SMOKE_USER_DATA
 export const loginMode = process.env.RHYTHM_SMOKE_LOGIN === '1';
 
 export function listeningPid(port: number): string {
+  if (process.platform === 'darwin') return readQualificationListenerPids([port])[port].join('\n');
   let output: string;
   try {
     output = execFileSync('/usr/sbin/lsof', ['-w', '-nP', '-a', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'], { encoding: 'utf8', timeout: 5_000 }).trim();

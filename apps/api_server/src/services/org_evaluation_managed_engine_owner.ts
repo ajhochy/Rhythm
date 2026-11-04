@@ -2,6 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { readQualificationListenerPids } from '../../resources/qualification-listener-observation.cjs';
 
 type ProcessIdentity = { pid: number; ppid: number; uid: number; sec: number; usec: number };
 const metadataScript = String.raw`
@@ -53,8 +54,7 @@ export function attestPrivateEngineListener(input: {
       createHash('sha256').update(readFileSync(binary)).digest('hex') !== input.binarySha256)
     throw Error('Pinned private engine binary changed');
   const workerBefore = identity(workerPid);
-  const raw = execFileSync('/usr/sbin/lsof', ['-nP', `-tiTCP:${enginePort}`, '-sTCP:LISTEN'],
-    { encoding: 'utf8', timeout: 5000, maxBuffer: 4096 }).trim();
+  const raw = readQualificationListenerPids([enginePort])[enginePort].join('\n');
   if (!/^\d+$/.test(raw)) throw Error('Private engine listener is ambiguous');
   const enginePid = Number(raw);
   if (enginePid === workerPid) throw Error('Private engine listener is not a child process');

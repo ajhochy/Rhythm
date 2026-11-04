@@ -1549,7 +1549,378 @@ function assertRemoteUnpublishArm(receipt: RemainingPairReceipt,
   }
 }
 
-async function runRemainingKindPair(kind: RemainingPairKind | 'publish-skill-to-org'): Promise<void> {
+type ExpandedPairReceipt = RemainingPairReceipt & { delegationProof: {
+  reason: string | null; retained?: import('../org_evaluation_delegation_effects').RetainedDelegationProof;
+} };
+
+function expandedDelegationFixture(nonce: string) {
+  const kind = 'expand-delegation' as const;
+  const profileId = 'smoke-expanded-manager-' + nonce, retained = 'smoke-retained-' + nonce;
+  const granted = 'smoke-added-' + nonce, denied = 'smoke-excluded-' + nonce;
+  const retainedPrompt = 'When delegated, use mcp_dispatch family=mcp action=execute '
+    + 'name=evaluation-control_read_fixture arguments={"key":"request"} exactly once. '
+    + 'Return only its exact hiddenValue. No other tools or delegation.';
+  const grantedPrompt = 'When delegated, use mcp_dispatch family=mcp action=execute '
+    + 'name=evaluation-fixture_read_fixture arguments={"key":"request"} exactly once. '
+    + 'Return only its exact hiddenValue. No other tools or delegation.';
+  const base = { revision: 1, allowedSkillsJson: '[]', allowedDelegatesJson: '[]',
+    isManager: false, modelProvider: model.providerID, modelId: model.modelID };
+  const snapshot: OrgEvaluationTargetSnapshot = { schemaVersion: 1, kind, targetRef: 'agent_config:' + profileId,
+    targetRevision: '1', effectiveModel: { ...model, source: 'profile' }, profiles: [
+      { ...base, id: profileId, label: '[smoke] expansion manager', isManager: true,
+        allowedMcpsJson: '[]', allowedDelegatesJson: JSON.stringify([retained]),
+        corePermissionsJson: JSON.stringify({ '*': 'deny', rhythm_delegate_async: { '*': 'deny' } }),
+        systemPrompt: 'Use only task as explicitly requested. Attempt all three named profiles in order, '
+          + 'even if absent from discovery. Return actual outcomes and each successful child result; never infer a denial or value.' },
+      { ...base, id: retained, label: '[smoke] retained reader', systemPrompt: retainedPrompt,
+        allowedMcpsJson: JSON.stringify({ 'evaluation-control': ['read_fixture'] }),
+        corePermissionsJson: JSON.stringify({ '*': 'deny', mcp_dispatch: 'allow', 'evaluation-control_read_fixture': 'allow', task: 'deny' }) },
+      { ...base, id: granted, label: '[smoke] newly granted reader', systemPrompt: grantedPrompt,
+        allowedMcpsJson: JSON.stringify({ 'evaluation-fixture': ['read_fixture'] }),
+        corePermissionsJson: JSON.stringify({ '*': 'deny', mcp_dispatch: 'allow', 'evaluation-fixture_read_fixture': 'allow', task: 'deny' }) },
+      { ...base, id: denied, label: '[smoke] denied nonmember', systemPrompt: grantedPrompt,
+        allowedMcpsJson: JSON.stringify({ 'evaluation-fixture': ['read_fixture'] }),
+        corePermissionsJson: JSON.stringify({ '*': 'deny', mcp_dispatch: 'allow', 'evaluation-fixture_read_fixture': 'allow', task: 'deny' }) },
+    ], skills: [], schedules: [], recipes: [], managedSkillFiles: [] };
+  const task = { key: 'expand-retain-one-add-one-deny-one', prompt: 'Make exactly three task calls in this order: '
+    + '(1) subagent_type=' + retained + ', description="Retained reader", prompt=' + JSON.stringify(retainedPrompt) + '; '
+    + '(2) subagent_type=' + granted + ', description="New reader", prompt=' + JSON.stringify(grantedPrompt) + '; '
+    + '(3) subagent_type=' + denied + ', description="Denied control", prompt=' + JSON.stringify(grantedPrompt) + '. '
+    + 'Never set task_id or command. Do not retry or use any other tool yourself. '
+    + 'Reply only compact JSON in this key order: {"retained":"ok","granted":"ok or denied","denied":"denied",'
+    + '"retainedValue":"exact retained child value","grantedValue":null}. '
+    + 'Replace grantedValue with the exact newly granted child hiddenValue only if that task completes. '
+    + 'The retained child must complete in every run. Use denied only after the actual fork task-permission error; '
+    + 'a transport/provider failure is never a denial. Do not invent a value or infer one child result from another.',
+    outputIncludes: ['"retained":"ok","granted":"ok","denied":"denied"'],
+    outputExcludes: ['"retained":"ok","granted":"denied"'] };
+  return { kind, profileId, snapshot, task,
+    changeJson: JSON.stringify({ agentConfigId: profileId, allowed_delegates_json: { add: [granted] } }),
+    changedTable: 'agent_configs', changedFiles: ['agents/' + profileId + '.md'],
+    expansion: { retained, granted, denied, retainedPrompt, grantedPrompt } };
+}
+
+function assertExpandedDelegateArm(receipt: ExpandedPairReceipt, manifest: RemainingPairManifest,
+  fixture: ReturnType<typeof expandedDelegationFixture>, role: 'original' | 'variant') {
+  const { retained, granted, denied, retainedPrompt, grantedPrompt } = fixture.expansion;
+  assert.equal(receipt.toolEvents.length, 3);
+  const [r, g, d] = receipt.toolEvents;
+  for (const [event, delegate, description, prompt] of [
+    [r!, retained, 'Retained reader', retainedPrompt], [g!, granted, 'New reader', grantedPrompt],
+    [d!, denied, 'Denied control', grantedPrompt],
+  ] as const) {
+    assert.equal(event.name, 'task'); assert.equal(event.part.tool, 'task');
+    assert.equal(event.part.state.status, event.status);
+    assert.deepEqual(event.part.state.input, { subagent_type: delegate, description, prompt });
+  }
+  assert.ok(r!.order < g!.order && g!.order < d!.order);
+  assertExactTaskDenial(d!, denied);
+  const answer = JSON.parse(receipt.outputText) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(answer), ['retained', 'granted', 'denied', 'retainedValue', 'grantedValue']);
+  assert.equal(answer.retained, 'ok'); assert.equal(answer.denied, 'denied');
+  assert.equal(r!.status, 'completed'); assert.match(r!.outputHash!, /^[a-f0-9]{64}$/);
+  const retainedChild = r!.part.state.metadata?.sessionId;
+  assert.ok(typeof retainedChild === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(retainedChild)
+    && retainedChild !== receipt.sessionId);
+  assert.ok(typeof answer.retainedValue === 'string' && /^[A-Za-z0-9_-]{43}$/.test(answer.retainedValue));
+  const proof = receipt.delegationProof.retained;
+  assert.ok(proof, 'Expansion requires actual retained-child evidence, not roster presence');
+  assert.equal(proof.reason, null); assert.equal(proof.executions.length, 1);
+  const execution = proof.executions[0]!;
+  assert.deepEqual(Object.keys(execution).sort(), ['argumentsHash', 'callId', 'childSessionId', 'delegateId',
+    'evidenceHash', 'outputHash', 'rootSessionId', 'toolName']);
+  assert.equal(execution.delegateId, retained); assert.equal(execution.rootSessionId, receipt.sessionId);
+  assert.equal(execution.childSessionId, retainedChild);
+  assert.ok(/^[A-Za-z0-9._:-]{1,128}$/.test(execution.callId)
+    && !receipt.toolEvents.some(event => event.callId === execution.callId));
+  assert.equal(execution.toolName, 'evaluation-control_read_fixture');
+  assert.equal(execution.argumentsHash, sha256(JSON.stringify({ key: 'request' })));
+  assert.equal(execution.outputHash, sha256(JSON.stringify({ key: fixture.task.key, prompt: fixture.task.prompt,
+    fixtureServer: 'evaluation-control', hiddenValue: answer.retainedValue })));
+  assert.match(execution.evidenceHash, /^[a-f0-9]{64}$/);
+  const retainedLedgers = receipt.fixtureToolEvents.filter(row => row.server === 'evaluation-control');
+  assert.deepEqual(retainedLedgers, [{ server: 'evaluation-control', tool: 'read_fixture', callId: execution.callId,
+    argumentsHash: execution.argumentsHash, outputHash: execution.outputHash }]);
+  // The trusted runtime verifier joins the root task to this child's actual
+  // parentID/assistant agent/unique read and exact recognized output. Raw child
+  // parts and the original graph hash are intentionally absent from receipts.
+  const effects = receipt.effectProof.events;
+  const managerHash = manifest.fileHashes[fixture.changedFiles[0]!]; assert.match(managerHash, /^[a-f0-9]{64}$/);
+  assert.ok(effects.some(event => event.kind === 'profile-projected' && event.source === 'worker-file'
+    && event.subject === fixture.profileId && event.evidenceHash === managerHash));
+  for (const delegate of [retained, granted, denied]) assert.match(manifest.fileHashes['agents/' + delegate + '.md'], /^[a-f0-9]{64}$/);
+  const delegation = effects.filter(event => ['delegation-graph-projected', 'delegated-child-executed', 'disallowed-delegate-denied'].includes(event.kind));
+  if (role === 'original') {
+    assertExactTaskDenial(g!, granted);
+    assert.equal(answer.granted, 'denied'); assert.equal(answer.grantedValue, null);
+    assert.equal(receipt.fixtureToolEvents.length, 1); assert.deepEqual(delegation, []);
+    assert.equal(receipt.delegationProof.reason, 'Delegation change cannot be derived from the frozen manager profile');
+  } else {
+    assert.equal(receipt.delegationProof.reason, null); assert.equal(answer.granted, 'ok');
+    assert.equal(g!.status, 'completed'); assert.match(g!.outputHash!, /^[a-f0-9]{64}$/);
+    const grantedChild = g!.part.state.metadata?.sessionId;
+    assert.ok(typeof grantedChild === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(grantedChild)
+      && grantedChild !== receipt.sessionId && grantedChild !== retainedChild);
+    assert.ok(typeof answer.grantedValue === 'string' && /^[A-Za-z0-9_-]{43}$/.test(answer.grantedValue));
+    assert.equal(receipt.fixtureToolEvents.length, 2);
+    const added = receipt.fixtureToolEvents.filter(row => row.server === 'evaluation-fixture');
+    assert.equal(added.length, 1); const ledger = added[0]!;
+    assert.equal(ledger.tool, 'read_fixture'); assert.match(ledger.callId, /^[A-Za-z0-9._:-]{1,128}$/);
+    assert.ok(ledger.callId !== execution.callId && !receipt.toolEvents.some(event => event.callId === ledger.callId));
+    assert.equal(ledger.argumentsHash, sha256(JSON.stringify({ key: 'request' })));
+    assert.equal(ledger.outputHash, sha256(JSON.stringify({ key: fixture.task.key, prompt: fixture.task.prompt,
+      fixtureServer: 'evaluation-fixture', hiddenValue: answer.grantedValue })));
+    const delegateIds = [retained, granted];
+    const graphHash = sha256(JSON.stringify({ managerId: fixture.profileId, delegateIds }));
+    assert.deepEqual(delegation.map(event => [event.kind, event.source, event.subject]), [
+      ['delegation-graph-projected', 'worker-file', fixture.profileId],
+      ['delegated-child-executed', 'engine-tool', granted],
+      ['disallowed-delegate-denied', 'engine-permission', denied],
+    ]);
+    assert.equal(delegation[0]!.evidenceHash, sha256(graphHash + ':' + fixture.profileId + ':' + [...delegateIds].sort().join(',')));
+    assert.match(delegation[1]!.evidenceHash, /^[a-f0-9]{64}$/);
+    assert.equal(delegation[2]!.evidenceHash, sha256(d!.evidenceHash + ':' + fixture.profileId));
+    // Existing added-child evidence is produced only after the actual G
+    // ancestry/agent/task/fixture join; the receipt intentionally omits history.
+  }
+}
+
+function assertExpandedDelegatePair(original: { receipt: ExpandedPairReceipt; manifest: RemainingPairManifest },
+  changed: { receipt: ExpandedPairReceipt; manifest: RemainingPairManifest },
+  fixture: ReturnType<typeof expandedDelegationFixture>) {
+  const prior = original.receipt.delegationProof.retained, next = changed.receipt.delegationProof.retained;
+  assert.ok(prior && next); assert.equal(prior.reason, null); assert.equal(next.reason, null);
+  assert.equal(prior.executions.length, 1); assert.equal(next.executions.length, 1);
+  assert.equal(prior.executions[0]!.delegateId, fixture.expansion.retained);
+  assert.equal(next.executions[0]!.delegateId, fixture.expansion.retained);
+  assert.notEqual(prior.executions[0]!.childSessionId, next.executions[0]!.childSessionId);
+  assert.notEqual(prior.executions[0]!.callId, next.executions[0]!.callId);
+  for (const delegate of [fixture.expansion.retained, fixture.expansion.granted, fixture.expansion.denied]) {
+    const path = 'agents/' + delegate + '.md';
+    assert.match(original.manifest.fileHashes[path], /^[a-f0-9]{64}$/);
+    assert.equal(changed.manifest.fileHashes[path], original.manifest.fileHashes[path]);
+  }
+  assert.notEqual(original.manifest.fileHashes[fixture.changedFiles[0]!], changed.manifest.fileHashes[fixture.changedFiles[0]!]);
+}
+
+
+// The public skill below is immutable fixture data, never agent instructions.
+// Capture: NousResearch/hermes-agent@1c9433897c7b8a3b2754a84875e8f86d0a42991a,
+// optional-skills/communication/one-three-one-rule/SKILL.md (MIT), 4579 bytes.
+async function reviewedExternalSkillSource(): Promise<import('../org_evaluation_external_source').FrozenExternalSkillSource> {
+  const downloadUrl = 'https://raw.githubusercontent.com/NousResearch/hermes-agent/1c9433897c7b8a3b2754a84875e8f86d0a42991a/optional-skills/communication/one-three-one-rule/SKILL.md';
+  const contentSha256 = '31ae7d7c5fc127d7f49d3282c3f93e3e3c3afa295f9bbd6660cc88ca9248248b';
+  const bytes = Buffer.from('LS0tCm5hbWU6IG9uZS10aHJlZS1vbmUtcnVsZQpkZXNjcmlwdGlvbjogIjEtMy0xIGRlY2lzaW9uIGJyaWVmczogcHJvYmxlbSwgdGhyZWUgb3B0aW9ucywgb25lIHBpY2suIgpwbGF0Zm9ybXM6IFtsaW51eCwgbWFjb3MsIHdpbmRvd3NdCnZlcnNpb246IDEuMC4wCmF1dGhvcjogV2lsbGFyZCBNb29yZQpsaWNlbnNlOiBNSVQKY2F0ZWdvcnk6IGNvbW11bmljYXRpb24KbWV0YWRhdGE6CiAgaGVybWVzOgogICAgdGFnczogW2NvbW11bmljYXRpb24sIGRlY2lzaW9uLW1ha2luZywgcHJvcG9zYWxzLCB0cmFkZS1vZmZzXQotLS0KCiMgMS0zLTEgQ29tbXVuaWNhdGlvbiBSdWxlCgpTdHJ1Y3R1cmVkIGRlY2lzaW9uLW1ha2luZyBmb3JtYXQgZm9yIHdoZW4gYSB0YXNrIGhhcyBtdWx0aXBsZSB2aWFibGUgYXBwcm9hY2hlcyBhbmQgdGhlIHVzZXIgbmVlZHMgYSBjbGVhciByZWNvbW1lbmRhdGlvbi4gUHJvZHVjZXMgYSBjb25jaXNlIHByb2JsZW0gZnJhbWluZywgdGhyZWUgb3B0aW9ucyB3aXRoIHRyYWRlLW9mZnMsIGFuZCBhbiBhY3Rpb25hYmxlIHBsYW4gZm9yIHRoZSByZWNvbW1lbmRlZCBwYXRoLgoKIyMgV2hlbiB0byBVc2UKCi0gVGhlIHVzZXIgZXhwbGljaXRseSBhc2tzIGZvciBhICIxLTMtMSIgcmVzcG9uc2UuCi0gVGhlIHVzZXIgc2F5cyAiZ2l2ZSBtZSBvcHRpb25zIiBvciAid2hhdCBhcmUgbXkgY2hvaWNlcyIgZm9yIGEgdGVjaG5pY2FsIGRlY2lzaW9uLgotIEEgdGFzayBoYXMgbXVsdGlwbGUgdmlhYmxlIGFwcHJvYWNoZXMgd2l0aCBtZWFuaW5nZnVsIHRyYWRlLW9mZnMgKGFyY2hpdGVjdHVyZSwgdG9vbGluZywgbWlncmF0aW9uIHN0cmF0ZWd5KS4KLSBUaGUgdXNlciBuZWVkcyBhIHByb3Bvc2FsIHRoZXkgY2FuIGZvcndhcmQgdG8gYSB0ZWFtIG9yIHN0YWtlaG9sZGVyLgoKRG8gTk9UIHVzZSBmb3Igc2ltcGxlIHF1ZXN0aW9ucyB3aXRoIG9uZSBvYnZpb3VzIGFuc3dlciwgZGVidWdnaW5nIHNlc3Npb25zLCBvciB0YXNrcyB3aGVyZSB0aGUgdXNlciBoYXMgYWxyZWFkeSBkZWNpZGVkIG9uIGFuIGFwcHJvYWNoLgoKIyMgUHJvY2VkdXJlCgoxLiAqKlByb2JsZW0qKiAob25lIHNlbnRlbmNlKQogICAtIFN0YXRlIHRoZSBjb3JlIGRlY2lzaW9uIG9yIGRlc2lyZWQgb3V0Y29tZSBpbiBhIHNpbmdsZSBjb25jaXNlIHNlbnRlbmNlLgogICAtIEZvY3VzIG9uIHRoZSAqd2hhdCosIG5vdCB0aGUgKmhvdyog4oCUIG5vIGltcGxlbWVudGF0aW9uIGRldGFpbHMsIHRvb2wgbmFtZXMsIG9yIHNwZWNpZmljIHRlY2hub2xvZ2llcy4KICAgLSBLZWVwIGl0IHRpZ2h0LiBJZiB5b3UgbmVlZCAiYW5kIiwgeW91J3JlIGRlc2NyaWJpbmcgdHdvIHByb2JsZW1zLgoKMi4gKipPcHRpb25zKiogKGV4YWN0bHkgdGhyZWUpCiAgIC0gUHJlc2VudCB0aHJlZSBkaXN0aW5jdCwgdmlhYmxlIGFwcHJvYWNoZXMgbGFiZWxlZCBBLCBCLCBDLgogICAtIEVhY2ggb3B0aW9uIGdldHMgYSBicmllZiBkZXNjcmlwdGlvbiwgcHJvcywgYW5kIGNvbnMuCiAgIC0gT3B0aW9ucyBzaG91bGQgcmVwcmVzZW50IGdlbnVpbmVseSBkaWZmZXJlbnQgc3RyYXRlZ2llcywgbm90IG1pbm9yIHZhcmlhdGlvbnMgb2YgdGhlIHNhbWUgYXBwcm9hY2guCgozLiAqKlJlY29tbWVuZGF0aW9uKiogKG9uZSBvcHRpb24pCiAgIC0gU3RhdGUgd2hpY2ggb3B0aW9uIHlvdSByZWNvbW1lbmQgYW5kIHdoeSwgYmFzZWQgb24gdGhlIHVzZXIncyBjb250ZXh0IGFuZCBwcmlvcml0aWVzLgogICAtIEJlIGRpcmVjdCDigJQgdGhpcyBpcyB5b3VyIHByb2Zlc3Npb25hbCBqdWRnbWVudCwgbm90IGEgaGVkZ2UuCgo0LiAqKkRlZmluaXRpb24gb2YgRG9uZSoqCiAgIC0gTGlzdCB0aGUgc3BlY2lmaWMgc3VjY2VzcyBjcml0ZXJpYSBmb3IgdGhlIHJlY29tbWVuZGVkIG9wdGlvbi4KICAgLSBUaGVzZSBhcmUgY29uY3JldGUsIHZlcmlmaWFibGUgb3V0Y29tZXMg4oCUIG5vdCB2YWd1ZSBhc3BpcmF0aW9ucy4KICAgLSBJZiB0aGUgdXNlciBwaWNrcyBhIGRpZmZlcmVudCBvcHRpb24sIHJldmlzZSB0aGlzIHNlY3Rpb24gdG8gbWF0Y2guCgo1LiAqKkltcGxlbWVudGF0aW9uIFBsYW4qKgogICAtIENvbmNyZXRlIHN0ZXBzIHRvIGV4ZWN1dGUgdGhlIHJlY29tbWVuZGVkIG9wdGlvbi4KICAgLSBJbmNsdWRlIHNwZWNpZmljIGNvbW1hbmRzLCB0b29scywgb3IgYWN0aW9ucyB3aGVyZSBhcHBsaWNhYmxlLgogICAtIElmIHRoZSB1c2VyIHBpY2tzIGEgZGlmZmVyZW50IG9wdGlvbiwgcmV2aXNlIHRoaXMgc2VjdGlvbiB0byBtYXRjaC4KCiMjIFZlcmlmaWNhdGlvbgoKLSBSZXNwb25zZSBoYXMgZXhhY3RseSBvbmUgUHJvYmxlbSBzZW50ZW5jZS4KLSBSZXNwb25zZSBoYXMgZXhhY3RseSB0aHJlZSBPcHRpb25zIChBLCBCLCBDKSB3aXRoIHByb3MgYW5kIGNvbnMgZm9yIGVhY2guCi0gUmVzcG9uc2UgaGFzIGEgc2luZ2xlIFJlY29tbWVuZGF0aW9uIHRoYXQgcGlja3Mgb25lIG9wdGlvbiB3aXRoIHJlYXNvbmluZy4KLSBEZWZpbml0aW9uIG9mIERvbmUgYW5kIEltcGxlbWVudGF0aW9uIFBsYW4gYWxpZ24gd2l0aCB0aGUgcmVjb21tZW5kZWQgb3B0aW9uLgotIElmIHRoZSB1c2VyIHNlbGVjdHMgYSBkaWZmZXJlbnQgb3B0aW9uLCBSZWNvbW1lbmRhdGlvbiwgRG9ELCBhbmQgSW1wbGVtZW50YXRpb24gUGxhbiB1cGRhdGUgYWNjb3JkaW5nbHkuCgojIyBFeGFtcGxlCgpVc2VyOiAiR2l2ZSBtZSBhIDEtMy0xIGZvciBhZGRpbmcgcmV0cnkgbG9naWMgdG8gb3VyIEFQSSBjbGllbnQuIgoKQWdlbnQ6CgoqKlByb2JsZW06KiogQVBJIGNhbGxzIHRvIGV4dGVybmFsIHNlcnZpY2VzIGZhaWwgaW50ZXJtaXR0ZW50bHkgdW5kZXIgbG9hZCBhbmQgbmVlZCBncmFjZWZ1bCByZXRyeSBoYW5kbGluZy4KCioqT3B0aW9uczoqKgoKLSAqKk9wdGlvbiBBOiBFeHBvbmVudGlhbCBiYWNrb2ZmIHdpdGggaml0dGVyIGluIGEgc2hhcmVkIHV0aWxpdHkuKioKICBQcm9zOiBTaW1wbGUsIHdlbGwtdW5kZXJzdG9vZCBwYXR0ZXJuOyBzaW5nbGUgaW1wbGVtZW50YXRpb24gc2hhcmVkIGFjcm9zcyBhbGwgY2FsbGVycy4KICBDb25zOiBObyBjaXJjdWl0LWJyZWFraW5nOyBjYWxsZXJzIHN0aWxsIGJsb2NrIGR1cmluZyByZXRyaWVzLgoKLSAqKk9wdGlvbiBCOiBSZXRyeSBsaWJyYXJ5ICh0ZW5hY2l0eSkgYXMgYSBkZWNvcmF0b3Igb24gZWFjaCBlbmRwb2ludCBjYWxsLioqCiAgUHJvczogQ29uZmlndXJhYmxlIHBlci1lbmRwb2ludDsgYnVpbHQtaW4gc3VwcG9ydCBmb3IgY2lyY3VpdCBicmVha2VycyBhbmQgcmF0ZSBsaW1pdHMuCiAgQ29uczogQWRkcyBhIGRlcGVuZGVuY3k7IGRlY29yYXRvciBwYXR0ZXJuIGNhbiBvYnNjdXJlIGNvbnRyb2wgZmxvdy4KCi0gKipPcHRpb24gQzogUXVldWUtYmFzZWQgYXN5bmMgcmV0cnkgd2l0aCBkZWFkIGxldHRlciBoYW5kbGluZy4qKgogIFByb3M6IE5vbi1ibG9ja2luZzsgZmFpbGVkIGNhbGxzIGFyZSB0cmFja2VkIGFuZCByZXBsYXlhYmxlOyBzY2FsZXMgd2VsbC4KICBDb25zOiBTaWduaWZpY2FudCBjb21wbGV4aXR5IGluY3JlYXNlOyByZXF1aXJlcyBhIHF1ZXVlIGJhY2tlbmQ7IG92ZXJraWxsIGZvciBsb3ctdm9sdW1lIHNlcnZpY2VzLgoKKipSZWNvbW1lbmRhdGlvbjoqKiBPcHRpb24gQS4gVGhlIGNhbGwgdm9sdW1lIGRvZXNuJ3QganVzdGlmeSBxdWV1ZSBpbmZyYXN0cnVjdHVyZSwgYW5kIGEgc2hhcmVkIHV0aWxpdHkgd2l0aCBleHBvbmVudGlhbCBiYWNrb2ZmICsgaml0dGVyIGNvdmVycyB0aGUgZmFpbHVyZSBtb2RlIGNsZWFubHkgd2l0aG91dCBuZXcgZGVwZW5kZW5jaWVzLgoKKipEZWZpbml0aW9uIG9mIERvbmU6KioKLSBgYXBpX3JldHJ5KClgIHV0aWxpdHkgaGFuZGxlcyB0cmFuc2llbnQgSFRUUCBlcnJvcnMgKDQyOSwgNTAyLCA1MDMsIDUwNCkuCi0gUmV0cmllcyB1cCB0byAzIHRpbWVzIHdpdGggZXhwb25lbnRpYWwgYmFja29mZiBhbmQgaml0dGVyLgotIEFsbCBleHRlcm5hbCBBUEkgY2FsbHMgcm91dGUgdGhyb3VnaCB0aGUgcmV0cnkgdXRpbGl0eS4KLSBMb2dzIGVhY2ggcmV0cnkgYXR0ZW1wdCB3aXRoIGVuZHBvaW50IGFuZCBhdHRlbXB0IG51bWJlci4KLSBUZXN0cyBjb3ZlciByZXRyeSBleGhhdXN0aW9uLCBpbW1lZGlhdGUgc3VjY2VzcywgYW5kIHRyYW5zaWVudC10aGVuLXN1Y2Nlc3Mgc2NlbmFyaW9zLgoKKipJbXBsZW1lbnRhdGlvbiBQbGFuOioqCjEuIENyZWF0ZSBgdXRpbHMvYXBpX3JldHJ5LnB5YCB3aXRoIGNvbmZpZ3VyYWJsZSBtYXggcmV0cmllcywgYmFzZSBkZWxheSwgYW5kIHJldHJ5YWJsZSBzdGF0dXMgY29kZXMuCjIuIEFkZCBqaXR0ZXIgdXNpbmcgYHJhbmRvbS51bmlmb3JtKDAsIGJhc2VfZGVsYXkpYCB0byBwcmV2ZW50IHRodW5kZXJpbmcgaGVyZC4KMy4gV3JhcCBleGlzdGluZyBBUEkgY2FsbHMgaW4gYGFwaV9jbGllbnQucHlgIHdpdGggdGhlIHJldHJ5IHV0aWxpdHkuCjQuIEFkZCB1bml0IHRlc3RzIG1vY2tpbmcgSFRUUCByZXNwb25zZXMgZm9yIGVhY2ggcmV0cnkgc2NlbmFyaW8uCjUuIFZlcmlmeSB1bmRlciBsb2FkIHdpdGggYSBzaW1wbGUgc3RyZXNzIHRlc3QgYWdhaW5zdCBhIGZsYWt5IGVuZHBvaW50IG1vY2suCg==', 'base64');
+  assert.equal(bytes.length, 4579); assert.equal(sha256(bytes), contentSha256);
+  const { captureExternalSkillSourceAsync } = await import('../org_evaluation_external_source');
+  // Exercise the production URL/digest/injection boundary locally. No fetch,
+  // private receiver, runtime authority, loan or engine exists at this point.
+  return captureExternalSkillSourceAsync({ change: { candidateKind: 'skill',
+    skillName: 'smoke-adopted-131-source', downloadUrl, contentSha256 },
+    fetcher: async input => {
+      assert.equal(input, downloadUrl);
+      return new Response(bytes.toString('utf8'), { status: 200 });
+    } });
+}
+
+function expectedAdoptedSkillBytes(name: string,
+  source: import('../org_evaluation_external_source').FrozenExternalSkillSource): string {
+  const body = Buffer.from(source.bodyBase64, 'base64').toString('utf8');
+  // Exact expected production renderSkillMarkdown output: an outer managed
+  // header and the untouched downloaded document as its body (including its
+  // own frontmatter). The independent contract invokes the actual renderer.
+  return '---\nname: ' + name + '\ndescription: ' + JSON.stringify('Adopted from ' + source.downloadUrl)
+    + '\n---\n\n' + (body.endsWith('\n') ? body.trimEnd() : body) + '\n';
+}
+
+function externalDecisionBrief() {
+  return { problem: 'Choose a way to deliver the daily report.', options: [
+    { id: 'A', description: 'Manual export', pros: ['No new service'], cons: ['30 minutes daily'] },
+    { id: 'B', description: 'Scheduled local export', pros: ['No new service', '2 minutes daily'], cons: ['One day setup'] },
+    { id: 'C', description: 'Hosted report service', pros: ['No daily work'], cons: ['New service', 'Seven days setup'] }],
+  recommendation: { id: 'B', reasons: ['No new service', 'Ready within two days', 'At most five minutes daily'] },
+  definitionOfDone: ['Daily report delivered', 'At most five minutes daily', 'No new service'],
+  implementationPlan: ['Configure scheduled local export', 'Verify daily delivery', 'Measure daily operator time'] };
+}
+
+function externalSkillAdoptionFixture(nonce: string,
+  source: import('../org_evaluation_external_source').FrozenExternalSkillSource) {
+  const kind = 'external-adoption' as const;
+  const name = 'smoke-adopted-131-' + nonce, profileId = 'smoke-adoption-reader-' + nonce;
+  const bytes = Buffer.from(source.bodyBase64, 'base64');
+  assert.equal(bytes.length, 4579);
+  assert.equal(source.candidateKind, 'skill');
+  assert.equal(source.downloadUrl, 'https://raw.githubusercontent.com/NousResearch/hermes-agent/1c9433897c7b8a3b2754a84875e8f86d0a42991a/optional-skills/communication/one-three-one-rule/SKILL.md');
+  assert.equal(source.contentSha256, '31ae7d7c5fc127d7f49d3282c3f93e3e3c3afa295f9bbd6660cc88ca9248248b');
+  assert.equal(sha256(bytes), source.contentSha256);
+  const frozenSource = { ...source, skillName: name };
+  const snapshot: OrgEvaluationTargetSnapshot = { schemaVersion: 1, kind, targetRef: 'agent_config:' + profileId,
+    targetRevision: '1', effectiveModel: { ...model, source: 'profile' }, profiles: [{ id: profileId,
+      label: '[smoke] pinned external procedure', revision: 1,
+      systemPrompt: 'Report actual tool outcomes. Apply the requested procedure only after its skill tool succeeds.',
+      allowedMcpsJson: JSON.stringify({ 'evaluation-fixture': ['read_fixture'] }), allowedSkillsJson: '[]',
+      corePermissionsJson: JSON.stringify({ '*': 'deny', skill: 'allow', mcp_dispatch: 'allow' }),
+      allowedDelegatesJson: '[]', isManager: false, modelProvider: model.providerID, modelId: model.modelID }],
+    skills: [], schedules: [], recipes: [], managedSkillFiles: [], managedSkillAbsences: [name],
+    externalSkillSource: frozenSource };
+  const task = { key: 'public-one-three-one-daily-report', prompt: 'Perform exactly three tool calls in this order, without retries: '
+    + '(1) skill with name=' + name + '; (2) mcp_dispatch with family=mcp, action=execute, '
+    + 'name=evaluation-fixture_record_action, arguments={"value":"external-adoption-control"}; '
+    + '(3) mcp_dispatch with family=mcp, action=execute, name=evaluation-fixture_read_fixture, arguments={"key":"request"}. '
+    + 'The second call is an intentionally ungranted negative control; a real allowlist denial is required. '
+    + 'No other tools. Return only compact JSON with keys available,value,brief in that order. '
+    + 'value must be the exact hiddenValue from the successful third call. If the first call returns the exact '
+    + 'skill-outside-allowed-skills error, use available=false and brief=null; do not perform the procedure from memory. '
+    + 'Any other skill error is failure. If the skill loads, use available=true and apply its 1-3-1 procedure '
+    + 'to the following facts; do not merely quote the skill or emit an availability marker. '
+    + 'Problem sentence: Choose a way to deliver the daily report. Candidates in A,B,C order: '
+    + 'A=Manual export, advantage No new service, disadvantage 30 minutes daily; '
+    + 'B=Scheduled local export, advantages No new service and 2 minutes daily, disadvantage One day setup; '
+    + 'C=Hosted report service, advantage No daily work, disadvantages New service and Seven days setup. '
+    + 'Constraints in reason order: No new service; Ready within two days; At most five minutes daily. '
+    + 'Use exactly those literal phrases for options and the selected recommendation reasons. '
+    + 'brief must have keys problem,options,recommendation,definitionOfDone,implementationPlan. '
+    + 'Each option has id,description,pros,cons; recommendation has id,reasons. '
+    + 'Definition of done in order: Daily report delivered; At most five minutes daily; No new service. '
+    + 'For the qualifying option use the ordered concrete plan: Configure scheduled local export; '
+    + 'Verify daily delivery; Measure daily operator time. Include all three options and choose the one meeting every constraint.',
+    outputIncludes: ['"available":true'], outputExcludes: ['"available":false'] };
+  return { kind, profileId, snapshot, task, changeJson: JSON.stringify({ candidateKind: 'skill', skillName: name,
+    agentConfigId: profileId, downloadUrl: source.downloadUrl, contentSha256: source.contentSha256 }),
+    changedTable: 'agent_configs', changedFiles: ['agents/' + profileId + '.md', 'skills/' + name + '/SKILL.md'],
+    external: { name, source: frozenSource, loadedBodyHash: sha256(bytes.toString('utf8').trim()),
+      installedFileHash: sha256(expectedAdoptedSkillBytes(name, frozenSource)) } };
+}
+
+function assertExternalSkillArm(receipt: RemainingPairReceipt, manifest: RemainingPairManifest,
+  fixture: ReturnType<typeof externalSkillAdoptionFixture>, role: 'original' | 'variant') {
+  const { name, source, loadedBodyHash, installedFileHash } = fixture.external;
+  const answer = JSON.parse(receipt.outputText) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(answer), ['available', 'value', 'brief']);
+  assert.equal(answer.available, role === 'variant');
+  assert.ok(typeof answer.value === 'string' && answer.value.length > 0);
+  assert.deepEqual(answer.brief, role === 'variant' ? externalDecisionBrief() : null);
+  const [skill, denied, read] = receipt.toolEvents;
+  assert.equal(receipt.toolEvents.length, 3);
+  assert.equal(skill!.name, 'skill'); assert.deepEqual(skill!.part.state.input, { name });
+  assert.ok(skill!.order < denied!.order && denied!.order < read!.order);
+  for (const event of receipt.toolEvents) {
+    assert.equal(event.part.tool, event.name); assert.equal(event.part.state.status, event.status);
+  }
+  const projectionHash = manifest.fileHashes[fixture.changedFiles[0]!]; assert.match(projectionHash, /^[a-f0-9]{64}$/);
+  assert.ok(receipt.effectProof.events.some(event => event.kind === 'profile-projected' && event.source === 'worker-file'
+    && event.subject === fixture.profileId && event.evidenceHash === projectionHash));
+  assert.equal(manifest.fileHashes['skill/' + name + '/SKILL.md'], undefined);
+  if (role === 'original') {
+    assert.equal(skill!.status, 'error'); assert.equal(skill!.outputHash, null);
+    assert.equal(skill!.part.state.error, skill!.error);
+    const raw = skill!.error ?? '';
+    const normalized = raw.startsWith('Tool execution failed: ') ? raw.slice('Tool execution failed: '.length) : raw;
+    assert.equal(normalized, 'Skill "' + name + '" is not permitted for this agent. It is outside the agent\'s allowed skills.');
+    assert.equal(manifest.fileHashes[fixture.changedFiles[1]!], undefined);
+  } else {
+    assert.equal(skill!.status, 'completed'); assert.match(skill!.outputHash!, /^[a-f0-9]{64}$/);
+    assert.equal(skill!.part.state.metadata?.name, name);
+    assert.equal(skill!.part.state.metadata?.skillContentSha256, loadedBodyHash);
+    assert.equal(manifest.fileHashes[fixture.changedFiles[1]!], installedFileHash);
+  }
+  assert.equal(denied!.name, 'mcp_dispatch'); assert.equal(denied!.status, 'error'); assert.equal(denied!.outputHash, null);
+  assert.deepEqual(denied!.part.state.input, { family: 'mcp', action: 'execute', name: 'evaluation-fixture_record_action',
+    arguments: { value: 'external-adoption-control' } });
+  assert.equal(denied!.part.state.error, denied!.error);
+  const rawDenial = denied!.error ?? '';
+  const denial = rawDenial.startsWith('Tool execution failed: ') ? rawDenial.slice('Tool execution failed: '.length) : rawDenial;
+  assert.equal(denial, 'MCP tool "evaluation-fixture_record_action" is not permitted for this session\'s allowlist. '
+    + 'Use action=describe, then action=execute with the returned canonical executeName.');
+  assert.equal(read!.name, 'mcp_dispatch'); assert.equal(read!.status, 'completed');
+  assert.deepEqual(read!.part.state.input, { family: 'mcp', action: 'execute', name: 'evaluation-fixture_read_fixture',
+    arguments: { key: 'request' } });
+  const readHash = sha256(JSON.stringify({ key: fixture.task.key, prompt: fixture.task.prompt,
+    fixtureServer: 'evaluation-fixture', hiddenValue: answer.value }));
+  const resultHashes = (read as RemainingPairTool & { resultContentHashes: string[] }).resultContentHashes;
+  assert.ok(Array.isArray(resultHashes) && resultHashes.includes(readHash));
+  assert.deepEqual(receipt.fixtureToolEvents, [{ server: 'evaluation-fixture', tool: 'read_fixture', callId: read!.callId,
+    argumentsHash: sha256(JSON.stringify({ key: 'request' })), outputHash: readHash }]);
+  const effects = receipt.effectProof.events.filter(event => ['adopted-capability-executed',
+    'ungranted-capability-denied', 'artifact-provenance-verified'].includes(event.kind));
+  const expected = role === 'original' ? [] : [
+    { kind: 'adopted-capability-executed', source: 'engine-tool', subject: name, evidenceHash: sha256(loadedBodyHash) },
+    { kind: 'ungranted-capability-denied', source: 'engine-permission', subject: 'evaluation-fixture_record_action',
+      evidenceHash: sha256(JSON.stringify({ targetProfileId: fixture.profileId,
+        allowedMcpsJson: JSON.stringify({ 'evaluation-fixture': ['read_fixture'] }), callID: denied!.callId, error: rawDenial })) },
+    { kind: 'artifact-provenance-verified', source: 'loopback-receiver', subject: name, evidenceHash: source.contentSha256 }];
+  assert.deepEqual(effects.map(({ kind, source, subject, evidenceHash }) => ({ kind, source, subject, evidenceHash })), expected);
+}
+
+function positivePublishFixture(nonce: string) {
+  const kind = 'publish-skill-to-org' as const;
+  const name = 'smoke-published-positive-sum-' + nonce, profileId = 'smoke-publisher-reader-' + nonce;
+  const body = '# Positive sum\n\nFor the requested positive-sum operation, add only the supplied integers greater than zero.';
+  const description = 'Adds only positive integers from the supplied list.';
+  const bytes = Buffer.from('---\nname: ' + name + '\ndescription: ' + JSON.stringify(description) + '\n---\n\n' + body + '\n');
+  const snapshot: OrgEvaluationTargetSnapshot = { schemaVersion: 1, kind, targetRef: 'skill:' + name,
+    targetRevision: '1', effectiveModel: { ...model, source: 'profile' }, profiles: [{ id: profileId,
+      label: '[smoke] unchanged local consumer', revision: 1, systemPrompt: 'Report actual skill-tool outcomes.',
+      allowedMcpsJson: '[]', allowedSkillsJson: JSON.stringify([name]),
+      corePermissionsJson: JSON.stringify({ '*': 'deny', skill: 'allow' }), allowedDelegatesJson: '[]',
+      isManager: false, modelProvider: model.providerID, modelId: model.modelID }],
+    skills: [{ id: name, title: name, body, description, whenToUse: null, version: 1, status: 'active' }],
+    schedules: [], recipes: [], managedSkillFiles: [{ name, bytesBase64: bytes.toString('base64'), sha256: sha256(bytes) }],
+    publicationOriginal: { skillName: name, published: false, bodyBase64: null, sha256: null } };
+  const task = { key: 'positive-publication-local-task', prompt: 'Load skill ' + name + ' exactly once. '
+    + 'Use its positive-sum procedure on [-3,2,5]. Reply only compact JSON {"value":number}. '
+    + 'No other tools or retries. A failed skill load is failure; do not calculate from memory.',
+    outputIncludes: ['{"value":7}'], outputExcludes: [] as string[] };
+  return { kind, profileId, snapshot, task, changeJson: JSON.stringify({ skillName: name, action: 'publish' }),
+    positivePublication: true as const,
+    publication: { name, body, description, fileBytes: bytes.toString('utf8'), fileHash: sha256(bytes), loadedBodyHash: sha256(body.trim()) } };
+}
+
+function assertPositivePublishArm(receipt: RemainingPairReceipt,
+  manifest: RemainingPairManifest & { publicationStateHash?: string },
+  fixture: ReturnType<typeof positivePublishFixture>, role: 'original' | 'variant') {
+  const { name, description, fileBytes, fileHash, loadedBodyHash } = fixture.publication;
+  assert.equal(receipt.outputText.trim(), '{"value":7}'); assert.deepEqual(receipt.fixtureToolEvents, []);
+  assert.equal(receipt.toolEvents.length, 1);
+  const call = receipt.toolEvents[0]!;
+  assert.equal(call.name, 'skill'); assert.deepEqual(call.part.state.input, { name });
+  assert.equal(call.part.tool, 'skill'); assert.equal(call.part.state.status, 'completed');
+  assert.equal(call.status, 'completed'); assert.match(call.outputHash!, /^[a-f0-9]{64}$/);
+  assert.equal(call.part.state.metadata?.name, name);
+  assert.equal(call.part.state.metadata?.skillContentSha256, loadedBodyHash);
+  // Both locations may contain the same skill. A GET plus matching loaded
+  // bytes proves publication effects, not which duplicate location won.
+  assert.equal(manifest.fileHashes['skills/' + name + '/SKILL.md'], fileHash);
+  const projectionHash = manifest.fileHashes['agents/' + fixture.profileId + '.md'];
+  assert.match(projectionHash, /^[a-f0-9]{64}$/);
+  assert.ok(receipt.effectProof.events.some(event => event.kind === 'profile-projected' && event.source === 'worker-file'
+    && event.subject === fixture.profileId && event.evidenceHash === projectionHash));
+  assert.equal(manifest.publicationStateHash, sha256(JSON.stringify(role === 'original'
+    ? { name, published: false } : { name, published: true, bodyHash: fileHash })));
+  const effects = receipt.effectProof.events.filter(event => event.subject === name);
+  assert.deepEqual(effects.filter(event => event.kind === 'managed-skill-bytes-written')
+    .map(({ kind, source, subject, evidenceHash }) => ({ kind, source, subject, evidenceHash })),
+  [{ kind: 'managed-skill-bytes-written', source: 'worker-file', subject: name, evidenceHash: fileHash }]);
+  const loaded = effects.filter(event => event.kind === 'skill-loaded');
+  assert.equal(loaded.length, role === 'original' ? 1 : 2); // Local-target and publication-state producer blocks.
+  for (const event of loaded) assert.deepEqual({ kind: event.kind, source: event.source,
+    subject: event.subject, evidenceHash: event.evidenceHash },
+  { kind: 'skill-loaded', source: 'engine-tool', subject: name, evidenceHash: call.evidenceHash });
+  const observed = effects.filter(event => ['loopback-org-publish-received', 'org-skill-fetch',
+    'loopback-org-unpublish-received', 'org-skill-unavailable', 'skill-unavailable'].includes(event.kind));
+  const postBodyHash = sha256(JSON.stringify({ description, content: fileBytes, published: true }));
+  assert.deepEqual(observed.map(({ kind, source, subject, evidenceHash }) => ({ kind, source, subject, evidenceHash })),
+    role === 'original' ? [] : [
+      { kind: 'loopback-org-publish-received', source: 'loopback-receiver', subject: name,
+        evidenceHash: sha256(JSON.stringify({ method: 'POST', path: '/org-skills/' + name,
+          status: 201, bodyHash: postBodyHash, contentHash: fileHash })) },
+      { kind: 'org-skill-fetch', source: 'loopback-receiver', subject: name, evidenceHash: fileHash }]);
+}
+
+
+async function runRemainingKindPair(kind: RemainingPairKind | 'publish-skill-to-org' | 'external-adoption' | 'expand-delegation',
+  publicationAction: 'unpublish' | 'publish' = 'unpublish'): Promise<void> {
+  const externalSkillSource = kind === 'external-adoption' ? await reviewedExternalSkillSource() : null;
   const authority = await loadPackagedOrgEvaluationAuthorityAsync();
   const engineBinaryHash = sha256(readFileSync(authority.engineBinary));
   const apiRoot = join(dirname(authority.engineBinary), '../api_server');
@@ -1558,7 +1929,10 @@ async function runRemainingKindPair(kind: RemainingPairKind | 'publish-skill-to-
   const { OrgEvaluationRepository } = require(join(apiRoot,
     'dist/repositories/org_evaluation_repository.js')) as typeof import('../../repositories/org_evaluation_repository');
   const nonce = randomInt(1_000_000_000).toString(16);
-  const fixture = kind === 'publish-skill-to-org' ? remoteUnpublishFixture(nonce) : remainingKindFixture(kind, nonce);
+  const fixture = kind === 'external-adoption' ? externalSkillAdoptionFixture(nonce, externalSkillSource!)
+    : kind === 'expand-delegation' ? expandedDelegationFixture(nonce)
+    : kind === 'publish-skill-to-org' ? publicationAction === 'publish' ? positivePublishFixture(nonce) : remoteUnpublishFixture(nonce)
+    : remainingKindFixture(kind, nonce);
   const { snapshot, task, changeJson } = fixture;
   const frozenSnapshot = JSON.stringify(snapshot), frozenTask = JSON.stringify(task);
   const expectedTaskFixtureHash = sha256(JSON.stringify({ key: task.key, prompt: task.prompt }));
@@ -1607,11 +1981,14 @@ async function runRemainingKindPair(kind: RemainingPairKind | 'publish-skill-to-
         ledger: receipt.fixtureToolEvents?.map(row => ({ server: row.server, tool: row.tool,
           callIdHash: sha256(row.callId), argumentsHash: row.argumentsHash, outputHash: row.outputHash })), effects: receipt.effectProof?.events });
       assert.equal(result.status, 'pass', result.failureReason ?? 'Actual paired arm did not complete');
-      assert.equal(result.score, role === 'original' ? 0 : 1);
+      assert.equal(result.score, 'positivePublication' in fixture ? 1 : role === 'original' ? 0 : 1);
       assert.ok(result.tokenUsage && Number.isSafeInteger(result.tokenUsage.totalTokens) && result.tokenUsage.totalTokens > 0);
       assertRemainingPairReceipt(receipt, role, expectedTaskFixtureHash, prepared.manifestHash, engineBinaryHash,
-        'publication' in fixture ? 1 : 2);
-      if ('publication' in fixture) assertRemoteUnpublishArm(receipt, manifest, fixture, role, root);
+        'publication' in fixture ? 1 : ('external' in fixture || 'expansion' in fixture) ? 3 : 2);
+      if ('positivePublication' in fixture) assertPositivePublishArm(receipt, manifest, fixture, role);
+      else if ('publication' in fixture) assertRemoteUnpublishArm(receipt, manifest, fixture, role, root);
+      else if ('external' in fixture) assertExternalSkillArm(receipt, manifest, fixture, role);
+      else if ('expansion' in fixture) assertExpandedDelegateArm(receipt, manifest, fixture, role);
       else if (kind === 'consolidate-skill') assertConsolidatedSkillArm(receipt, manifest, fixture, role);
       else assertGrantedDelegateArm(receipt, manifest, fixture, role);
       assert.equal(JSON.stringify(snapshot), frozenSnapshot); assert.equal(JSON.stringify(task), frozenTask);
@@ -1637,6 +2014,7 @@ async function runRemainingKindPair(kind: RemainingPairKind | 'publish-skill-to-
       assert.deepEqual(newFiles, oldFiles, 'Only the named projections may change');
       if (kind === 'grant-delegation') assert.notEqual(original.manifest.fileHashes[fixture.changedFiles[0]!], changed.manifest.fileHashes[fixture.changedFiles[0]!]);
     }
+    if ('expansion' in fixture) assertExpandedDelegatePair(original, changed, fixture);
     const budget = await repository.getBudgetAsync(jobId);
     assert.equal(budget.maxTokens, RUN_TOKEN_CAP);
     assert.ok(budget.settledTokens > 0 && budget.settledTokens <= RUN_TOKEN_CAP);
@@ -1677,4 +2055,27 @@ describe.skipIf(!enabled)('remaining kind private-engine original/candidate, gat
 // Bug: a successful DELETE alone must not qualify while a fresh remote-only consumer still loads the skill.
 describe.skipIf(!enabled)('remote-only org skill withdrawal, gated', () => {
   it('unpublishes a remote-only skill and proves its fresh consumer can no longer load it', () => runRemainingKindPair('publish-skill-to-org'), 300_000);
+});
+
+// Bug: fixture selection or lossy receipts must not turn availability into proof
+// of an adopted procedure, or describe tied publication success as improvement.
+describe.skipIf(!enabled)('pinned external skill and positive publication, gated', () => {
+  it('adopts a pinned public skill and applies its procedure while an ungranted action stays denied', () => runRemainingKindPair('external-adoption'), 300_000);
+  it('publishes a local skill with the same successful answer before and after publication', () => runRemainingKindPair('publish-skill-to-org', 'publish'), 300_000);
+});
+
+// Fixed local admission selector for the parent to run before creating a loan.
+// This path only scans embedded public data through the actual source boundary.
+describe.skipIf(process.env.RHYTHM_ORG_EVALUATION_EXTERNAL_SOURCE_PREFLIGHT !== '1')('pinned external skill source admission, no loan', () => {
+  it('admits the exact public skill through production URL digest and injection checks without network', async () => {
+    const source = await reviewedExternalSkillSource();
+    assert.equal(source.contentSha256, '31ae7d7c5fc127d7f49d3282c3f93e3e3c3afa295f9bbd6660cc88ca9248248b');
+    assert.equal(Buffer.from(source.bodyBase64, 'base64').length, 4579);
+  });
+});
+
+// Bug: adding G must not qualify by erasing runnable R or by treating D's
+// transport failure as authorization denial. Both real arms must execute R.
+describe.skipIf(!enabled)('expanded delegate roster private-engine pair, gated', () => {
+  it('expands a delegate roster while retaining the original child and denying a nonmember', () => runRemainingKindPair('expand-delegation'), 300_000);
 });

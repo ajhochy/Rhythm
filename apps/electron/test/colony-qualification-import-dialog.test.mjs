@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -9,6 +9,7 @@ import { registerColonyHost } from '../src/colony-host.mjs'
 async function harness(t, { manifest = true, loadQualificationActor } = {}) {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), 'rhythm-colony-qualification-dialog-')))
   t.after(() => rm(root, { recursive: true, force: true }))
+  assert.equal((await lstat(root)).mode & 0o777, 0o700, 'the fixture root must remain private')
   const handlers = new Map(), nativeDialogs = [], controls = []
   const userDataPath = path.join(root, 'electron-user-data')
   const actorCalls = []
@@ -30,7 +31,13 @@ async function harness(t, { manifest = true, loadQualificationActor } = {}) {
   t.after(() => host.dispose())
   await host.activateProfile({ productionApiBase: 'https://api.example.test', userId: 'person' })
   await handlers.get('colony:host:set-enabled')({}, true)
-  const write = (name, body, mode = 0o600) => writeFile(path.join(root, name), body, { mode, flag: 'wx' }).then(() => path.join(root, name))
+  const write = async (name, body, mode = 0o600) => {
+    const file = path.join(root, name)
+    await writeFile(file, body, { mode, flag: 'wx' })
+    // Exercise the requested fixture mode even when the runner uses umask 077.
+    await chmod(file, mode)
+    return file
+  }
   return { root, handlers, nativeDialogs, controls, actorCalls, userDataPath, write, preview: () => handlers.get('colony:import:preview')({}) }
 }
 
@@ -57,7 +64,8 @@ test('colony qualification import dialog refuses selections outside the fixture 
   await h.write('colony-import-control.json', JSON.stringify({ v: 1, selections: [path.join(tmpdir(), 'operator-state.json')] }))
   await assert.rejects(() => h.preview(), /fixture/)
   const loose = await harness(t)
-  await loose.write('colony-import-control.json', JSON.stringify({ v: 1, selections: [] }), 0o644)
+  const looseControl = await loose.write('colony-import-control.json', JSON.stringify({ v: 1, selections: [] }), 0o644)
+  assert.equal((await lstat(looseControl)).mode & 0o777, 0o644, 'the refusal control must actually be non-private')
   await assert.rejects(() => loose.preview(), /private/)
   const linked = await harness(t)
   const target = await linked.write('target.json', JSON.stringify({ v: 1, selections: [] }))

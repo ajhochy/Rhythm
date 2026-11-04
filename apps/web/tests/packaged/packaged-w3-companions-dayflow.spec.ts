@@ -36,7 +36,9 @@ test('[AI GAP:DAYFLOW-02] the native Dayflow view keeps accepted, clamped bounds
   const host = page.getByTestId('dayflow-native-host');
   await expect(host).toBeVisible();
   if ((await dayflowView(page, 'getStatus') as { state?: string }).state !== 'ready') {
-    throw new Error('UNVERIFIED: the native Dayflow module is unavailable in this candidate — requires a build whose signed Dayflow module loads (see packaged-ai-companions.spec.ts "advertised native workspace actually attaches").');
+    throw new Error(process.env.RHYTHM_QUALIFICATION_SANDBOX === '1'
+      ? 'UNVERIFIED: coexisting qualification deliberately disables the production native Dayflow host before wrapper loading because fixture namespaces do not isolate its native Keychain, TCC or WebKit effects; viewport and route-return behavior remain untested under this boundary.'
+      : 'UNVERIFIED: the native Dayflow module is unavailable in this candidate — requires a build whose signed Dayflow module loads (see packaged-ai-companions.spec.ts "advertised native workspace actually attaches").');
   }
   await expect(host).toHaveAttribute('data-phase', 'attached', { timeout: 60_000 });
   const tall = await hostInsideViewport(page);

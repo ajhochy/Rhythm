@@ -418,7 +418,9 @@ test('[AI Dayflow] advertised native workspace actually attaches @tier:no-model'
   const host = page.getByTestId('dayflow-native-host');
   await expect(host).toBeVisible();
   const status = await page.evaluate(async () => (window as any).rhythmShell.dayflowView.getStatus());
-  expect(status, 'Dayflow native module is unavailable in the locally built candidate').not.toMatchObject({ state: 'unavailable' });
+  expect(status, process.env.RHYTHM_QUALIFICATION_SANDBOX === '1'
+    ? 'UNVERIFIED: coexisting qualification deliberately disables the production native Dayflow host before wrapper loading because fixture namespaces do not isolate its native Keychain, TCC or WebKit effects'
+    : 'Dayflow native module is unavailable in the locally built candidate').not.toMatchObject({ state: 'unavailable' });
   await expect(host).toHaveAttribute('data-phase', 'attached');
   const rect = await host.boundingBox();
   expect(rect!.height).toBeGreaterThan(160);

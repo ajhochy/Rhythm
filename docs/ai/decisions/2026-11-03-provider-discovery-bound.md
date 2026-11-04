@@ -1,7 +1,7 @@
 ---
 date: 2026-11-03
 repo: rhythm
-status: adopted-runtime-pending
+status: runtime-diagnostic-passed
 tags: [decision, rhythm]
 index: "[[Rhythm]]"
 ---
@@ -40,4 +40,4 @@ The actual service's closed-VM controls changed from **4 pass / 8 intended failu
 
 Copier controls changed from 16 pass / 4 meaningful creator-hook failures to 20/20; fixed-wrapper controls passed 14 Node cases and seven Python methods. These prove controlled boundaries, not real filesystem concurrency, registry provenance or packaged API latency. The [run record](../runs/2026-11-03-provider-relay-qualification-repair.md) binds their commands and receipts.
 
-This checkpoint includes the adopted repair and its source tests. No signed build or packaged pass containing this repair existed at this evidence cutoff. A current-source signed build, fresh coexistence smoke and the fixed real diagnostic remain required before claiming runtime qualification. The whole qualification, current full no-model and paid evidence remain incomplete.
+The signed9ed3 build and fresh coexistence smoke passed. The fixed real API/engine diagnostic then passed with the loader held through bounded authenticated/static fallback, explicit release, same-process live recovery and strict cleanup. Exact parent/guardian/original-custody evidence is recorded in the run note. This establishes that diagnostic behavior; full no-model and paid qualification remain incomplete.
