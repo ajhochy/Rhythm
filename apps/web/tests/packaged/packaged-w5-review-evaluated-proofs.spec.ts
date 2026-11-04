@@ -8,7 +8,20 @@ import { manifestPathOrNull, privateActor, sha256, shortNonce, withFixtureDb, ty
 
 type Proof = { evaluationId: string; originalHash: string; finalCandidateHash: string };
 type Proposal = { id: string; status: string; targetRef: string; source: string | null;
-  preReviewEvaluation: (Proof & { status: string }) | null };
+  preReviewEvaluation: (Proof & { status: string }) | null;
+  reviewGuidance: { state: string; source?: string; plan?: typeof verificationPlan } };
+
+// Independent seeded expectation: this case proves transport/display, not generation.
+const verificationPlan = {
+  steps: [
+    'After approval, use the affected agent through its normal entry point and check the reviewed system instructions.',
+    'Confirm the intended repair during ordinary use and check that unrelated settings remain unchanged.',
+    'Review the original and final evaluation records; these suggested checks have not been run by this guidance.',
+  ],
+  expectedOutcome: 'The agent follows the reviewed system-instruction change. This does not establish a fresh ordinary-use result.',
+  rollback: 'Revert is available only when this proposal is active and has usable saved state. It attempts to restore the prior configuration. Stop on a conflict, unsafe state, or reconciliation requirement; do not overwrite newer edits.',
+  risk: 'High risk. Human review is required. These suggestions do not authorize execution or change approval checks.',
+};
 
 const variants = ['good', 'tampered', 'mismatch', 'unsupported'] as const;
 type Variant = typeof variants[number];
@@ -117,7 +130,8 @@ if (!manifestPathOrNull()) {
           provenance_json,dedup_key,owner_user_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
           proposalId(v), 'refine-config', 'high', 0, 'proposed', `[smoke] w5 proof ${v} ${nonce}`, rationale(v),
           JSON.stringify(evidence), targetRef, queuedChange,
-          JSON.stringify({ source: 'org-reviewer-evaluated', humanReviewRequired: true, evaluation: proof }),
+          JSON.stringify({ source: 'org-reviewer-evaluated', humanReviewRequired: true, evaluation: proof,
+            verificationPlanVersion: 1, verificationPlanSource: 'org-evaluation-server', verificationPlan }),
           `smoke-w5proof:${nonce}:${v}`, owner, now, now);
         // unsupported: a bound verdict whose status is not 'qualified'.
         db.prepare(`INSERT INTO org_evaluation_jobs (id,source_audit_run_id,owner_user_id,status,max_tokens,validation_reserve_tokens,
@@ -150,6 +164,8 @@ if (!manifestPathOrNull()) {
     const queue = await readAiCollection(await openAiSurface(page, surface), surface) as Proposal[];
     expect(queue.find(row => row.id === proposalId('good'))?.preReviewEvaluation, 'the exact proof projects as qualified')
       .toEqual({ ...proofs.get('good')!, status: 'qualified' });
+    expect(queue.find(row => row.id === proposalId('good'))?.reviewGuidance)
+      .toEqual({ state: 'ready', source: 'server-generated', plan: verificationPlan });
     for (const v of malformed)
       expect(queue.find(row => row.id === proposalId(v)), `${v}: a malformed verdict is never projected as qualified`)
         .toMatchObject({ status: 'proposed', source: 'org-reviewer-evaluated', preReviewEvaluation: null, targetRef });
@@ -160,6 +176,7 @@ if (!manifestPathOrNull()) {
       const details = page.getByTestId(`proposal-${proposalId(v)}-details`);
       await expect(details).toContainText('Approval unavailable: evaluated version proof is incomplete.');
       await expect(details).toContainText('Deployment: proposed');
+      await expect(details.getByTestId('review-guidance')).toContainText('Verification guidance unavailable.');
       await expect(page.getByTestId(`proposal-approve-${proposalId(v)}`)).toBeDisabled();
       await expect(page.getByTestId(`proposal-revise-${proposalId(v)}`)).toHaveCount(0);
     }
@@ -190,6 +207,55 @@ if (!manifestPathOrNull()) {
     await expect(goodCard).toContainText('high risk');
     await expect(goodCard).toContainText(`Qualified evaluation ${good.evaluationId} · final version ${good.finalCandidateHash}`);
     await expect(page.getByTestId(`proposal-approve-${proposalId('good')}`)).toBeEnabled();
+
+    // O2: the same exact final has readable, inert guidance before and after reload.
+    for (const reload of [false, true]) {
+      if (reload) {
+        await page.reload();
+        await page.getByTestId(`proposal-${proposalId('good')}`).click();
+      }
+      const guidance = goodCard.getByTestId('review-guidance');
+      await expect(guidance.getByRole('heading', { name: 'Suggested verification', exact: true })).toBeVisible();
+      await expect(guidance.getByRole('heading', { name: 'Rollback limits', exact: true })).toBeVisible();
+      await expect(guidance).toContainText('Server-generated');
+      await expect(guidance.getByRole('listitem')).toHaveText(verificationPlan.steps);
+      for (const value of [verificationPlan.expectedOutcome, verificationPlan.rollback, verificationPlan.risk])
+        await expect(guidance).toContainText(value);
+      await expect(goodCard).toContainText(`Qualified evaluation ${good.evaluationId} · final version ${good.finalCandidateHash}`);
+      await expect(guidance.locator('a,button,script,iframe')).toHaveCount(0);
+    }
+    // Historical absence and malformed guidance are informational only. Exact CAS
+    // on the owned row restores the original provenance before existing actions.
+    const originalProvenance = JSON.stringify({ source: 'org-reviewer-evaluated', humanReviewRequired: true,
+      evaluation: good, verificationPlanVersion: 1, verificationPlanSource: 'org-evaluation-server', verificationPlan });
+    for (const state of ['missing', 'malformed'] as const) {
+      const changedProvenance = JSON.stringify({ source: 'org-reviewer-evaluated', humanReviewRequired: true,
+        evaluation: good, ...(state === 'malformed' ? { verificationPlanVersion: 2,
+          verificationPlanSource: 'org-evaluation-server', verificationPlan } : {}) });
+      withFixtureDb(manifest, db => expect(db.prepare(`UPDATE agent_org_proposals SET provenance_json=?
+        WHERE id=? AND owner_user_id=? AND provenance_json=?`).run(changedProvenance, proposalId('good'), owner, originalProvenance).changes).toBe(1));
+      try {
+        const refreshed = responseFor(page, 'GET', '/agent-org-proposals');
+        await page.getByTestId('review-refresh').click();
+        const response = await refreshed;
+        await assertResponse(response, 'GET', '/agent-org-proposals', 200);
+        const rows = await response.json() as Proposal[];
+        expect(rows.find(row => row.id === proposalId('good'))).toMatchObject({
+          reviewGuidance: { state }, preReviewEvaluation: { ...good, status: 'qualified' } });
+        await expect(goodCard.getByTestId('review-guidance')).toContainText('Verification guidance unavailable.');
+        await expect(goodCard.getByTestId('review-guidance').getByRole('listitem')).toHaveCount(0);
+        await expect(page.getByTestId(`proposal-approve-${proposalId('good')}`)).toBeEnabled();
+      } finally {
+        withFixtureDb(manifest, db => expect(db.prepare(`UPDATE agent_org_proposals SET provenance_json=?
+          WHERE id=? AND owner_user_id=? AND provenance_json=?`).run(originalProvenance, proposalId('good'), owner, changedProvenance).changes).toBe(1));
+      }
+    }
+    const restored = responseFor(page, 'GET', '/agent-org-proposals');
+    await page.getByTestId('review-refresh').click();
+    const restoredResponse = await restored;
+    await assertResponse(restoredResponse, 'GET', '/agent-org-proposals', 200);
+    expect(((await restoredResponse.json()) as Proposal[]).find(row => row.id === proposalId('good'))?.reviewGuidance)
+      .toEqual({ state: 'ready', source: 'server-generated', plan: verificationPlan });
 
     // O2: its evaluation shows the per-task original/final validation, the observed output, and the tested change.
     const activity = page.getByRole('region', { name: 'Evaluation activity' });

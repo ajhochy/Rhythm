@@ -143,4 +143,35 @@ describe('qualification listener observation resource', () => {
       expectFailure(loadReader({ stdout: header + row() + row(address, ':4645') }), 'parse');
     }
   });
+
+  it('accepts only fully validated unbound CLOSED wildcard pairs without granting ownership', () => {
+    // Regression caught: an allocated but never bound TCP socket is a real
+    // Darwin CLOSED *.*/*.* row and must not invalidate unrelated listeners.
+    const reader = loadReader({ stdout: header + row()
+      + row('*.*', 'python3:6000', 'tcp4', 'CLOSED')
+      + row('*.*', ':0', 'tcp6', 'CLOSED') });
+    expect(JSON.parse(JSON.stringify(reader.read([4001, 4097])))).toEqual({ 4001: [5082], 4097: [] });
+    expect(reader.calls).toHaveLength(1);
+    for (const [state, foreign] of [['LISTEN', '*.*'], ['TIME_WAIT', '*.*'], ['CLOSED', '127.0.0.1.4001']] as const) {
+      expectFailure(loadReader({ stdout: header + row() + row('*.*', 'python3:6000', 'tcp4', state, foreign) }), 'parse');
+    }
+    expectFailure(loadReader({ stdout: header + row() + row('*.*', 'python3:2147483648', 'tcp4', 'CLOSED') }), 'parse');
+  });
+
+  it('reports only a fixed parse stage without disclosing rejected row contents', () => {
+    const samples = [
+      [header.replace('process:pid', sensitive) + row(), 'header'],
+      [header + row(`${sensitive}.4001`), 'local-endpoint'],
+      [header + row('127.0.0.1.4001', 'node:5082', 'tcp4', 'LISTEN', `${sensitive}.50000`), 'foreign-endpoint'],
+      [header + row('*.*', `${sensitive}:2147483648`, 'tcp4', 'CLOSED'), 'owner'],
+    ] as const;
+    for (const [stdout, reason] of samples) {
+      const failure = expectFailure(loadReader({ stdout }), 'parse') as Failure & { parseReason?: string };
+      expect(failure.parseReason).toBe(reason);
+      expect(failure.message).toContain(`parseReason=${reason}`);
+    }
+    const denied = expectFailure(loadReader({ stderr: `EPERM: ${sensitive}` }), 'permission');
+    expect(denied).not.toHaveProperty('parseReason');
+    expect(denied.message).not.toContain('parseReason=');
+  });
 });

@@ -24,6 +24,7 @@ import { createAccountsAuthState } from './hermes-accounts-auth.mjs';
 import { createHermesAccountsMain } from './hermes-accounts-main.mjs';
 import { createAgentBridgeHost } from './hermes-agent-bridge.mjs';
 import { bindHermesViewSupervisor, registerHermesView } from './hermes-view.mjs';
+import { createHermesInboxMain } from './hermes-inbox-main.mjs';
 import { isolateQualificationKeychain, qualificationHermesHostOptions } from './qualification-hermes-runtime.mjs';
 import { armQualificationModelLoanDeadline } from './qualification-model-loan.mjs';
 import { installHermesDesktopUpdate } from './hermes-desktop-updates.mjs';
@@ -110,7 +111,7 @@ if (hasSingleInstanceLock) {
   let mainWindow;
   /** @type {ReturnType<typeof registerColonyHost> | undefined} */
   let colonyHost;
-  const hermesView = registerHermesView({ ipcMain, getWindow: () => mainWindow, getUserDataPath: () => app.getPath('userData'), getBackendCredentialOptions: () => credentialHostOptions(), openExternal: (url) => shell.openExternal(url) });
+  const hermesView = registerHermesView({ ipcMain, getWindow: () => mainWindow, getUserDataPath: () => app.getPath('userData'), getBackendCredentialOptions: () => credentialHostOptions(), getInboxHostOptions: () => inboxHostOptions(), openExternal: (url) => shell.openExternal(url) });
   // Closed registry: only the four known tool IDs, each registered once. The
   // existing owners are registered as-is; nothing is recreated.
   const agentToolAdapters = createAgentToolAdapterRegistry();
@@ -1211,6 +1212,27 @@ if (hasSingleInstanceLock) {
   // The approval capability is device-scoped (one Keychain identity per desktop), so either synthetic identity holds it.
   const qualificationActorSignedIn = () => Boolean(qualificationSyntheticActor && productionSessionUser
     && [qualificationSyntheticActor.ownerUserId, qualificationSyntheticActor.secondary?.userId].includes(productionSessionUser.id));
+  function inboxHostOptions() {
+    return { rhythmInbox: createHermesInboxMain({
+      getContext: () => {
+        requireOwnedApprovalRuntime();
+        const auth = accountsAuth.getSnapshot();
+        const ownerUserId = productionSessionUser?.id;
+        const window = mainWindow;
+        if (shuttingDown || accountsBlocked || !ownedRuntimeReady() || !auth.authenticated
+          || !productionSessionToken || typeof ownerUserId !== 'number' || !Number.isSafeInteger(ownerUserId) || ownerUserId <= 0
+          || auth.userId !== String(ownerUserId) || auth.serverOrigin !== productionApiBase
+          || !window || window.isDestroyed() || window.webContents.isDestroyed()
+          || !/^rhythm:\/\/app\/index\.html#\/hermes(?:\?.*)?$/.test(window.webContents.mainFrame.url)) throw new Error('Rhythm inbox owner unavailable');
+        const signer = qualificationSyntheticActor ? qualificationSyntheticActor.approvalSigner : humanApprovalSigner;
+        if (!signer || (qualificationSyntheticActor && !qualificationActorSignedIn())) throw new Error('Rhythm inbox signer unavailable');
+        return { serverOrigin: AGENT_SERVER_BASE_URL, ownerUserId, token: productionSessionToken,
+          authGeneration, accountGeneration: auth.authGeneration, documentEpoch: auth.documentEpoch, window, signer };
+      },
+      verifySession: verifyOwnedRhythmSession,
+      confirm: (window, options) => modalDialog.showMessageBox(window, options),
+    }) };
+  }
   ipcMain.handle('rhythm:human-approval:capability', async (event, ...args) => {
     requireOwnedDocument(event);
     requireNoPayload(args);

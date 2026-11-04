@@ -5,6 +5,12 @@ const { getDefaultConfig } = require('expo/metro-config');
 const config = getDefaultConfig(__dirname);
 const appVariant = process.env.EXPO_APP_VARIANT || 'production';
 const e2eMode = process.env.EXPO_PUBLIC_E2E_MODE === '1';
+const qualificationMode = process.env.EXPO_PUBLIC_E2E_QUALIFICATION === '1';
+if (qualificationMode && (appVariant !== 'development' || !e2eMode)) {
+  throw new Error(
+    'The qualification runtime requires the development E2E alias.',
+  );
+}
 if (e2eMode && appVariant !== 'development') {
   throw new Error(
     'The E2E Metro runtime is allowed only with EXPO_APP_VARIANT=development.',

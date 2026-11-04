@@ -18,7 +18,9 @@ type Detail = { job: Job; candidates: Candidate[];
   results: Array<{ id: string; candidateId: string; taskKey: string; phase: string; status: string; score: number | null; receiptJson: string }>;
   budget: { maxTokens: number; settledTokens: number; outstandingTokens: number; hasUnknownUsage: boolean } };
 type Proposal = { id: string; status: string; kind: string; targetRef: string; changeJson: string;
-  preReviewEvaluation: { evaluationId: string; originalHash: string; finalCandidateHash: string; status: string } | null };
+  preReviewEvaluation: { evaluationId: string; originalHash: string; finalCandidateHash: string; status: string } | null;
+  reviewGuidance: { state: string; source?: string; plan?: {
+    steps: string[]; expectedOutcome: string; rollback: string; risk: string } } };
 type Settings = { tokenLimit: number; candidateCount: 2 | 3; lookbackDays: 7 | 14 };
 const journeyTokenLimit = 100_000;
 const requireApi = createRequire(new URL('../../../api_server/package.json', import.meta.url));
@@ -343,6 +345,34 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
     const proposal = queue.find(item => item.id === proposalId);
     expect(proposal).toMatchObject({ id: proposalId, kind: 'refine-config', targetRef: `agent_config:${profileId}`,
       preReviewEvaluation: { evaluationId: child!.id, status: 'qualified', finalCandidateHash: final!.configHash } });
+    // O2: read the genuine generated row; never seed guidance into this paid case.
+    const guidanceRows = localRows(`SELECT provenance_json,change_json FROM agent_org_proposals
+      WHERE id=? AND owner_user_id=?`, proposalId, manifest.ownerUserId);
+    expect(guidanceRows.length, 'one exact owned generated proposal').toBe(1);
+    const storedGuidance = JSON.parse(String(guidanceRows[0].provenance_json));
+    expect(storedGuidance.verificationPlanSource).toBe('org-evaluation-server');
+    expect(storedGuidance.verificationPlanVersion).toBe(1);
+    expect(storedGuidance.evaluation?.evaluationId === child!.id &&
+      storedGuidance.evaluation?.finalCandidateHash === final!.configHash &&
+      storedGuidance.evaluation?.originalHash === proposal!.preReviewEvaluation!.originalHash &&
+      Object.keys(storedGuidance.evaluation).sort().join(',') === 'evaluationId,finalCandidateHash,originalHash',
+    'stored final proof is exact').toBe(true);
+    expect(guidanceRows[0].change_json === final!.changeJson, 'guidance is attached to the tested final change').toBe(true);
+    expect(proposal!.reviewGuidance.state).toBe('ready');
+    expect(proposal!.reviewGuidance.source).toBe('server-generated');
+    const guidancePlan = proposal!.reviewGuidance.plan!;
+    expect(!!guidancePlan && Array.isArray(guidancePlan.steps) && guidancePlan.steps.length >= 1 && guidancePlan.steps.length <= 6,
+      'actual projected guidance is nonempty').toBe(true);
+    expect(!!storedGuidance.verificationPlan && typeof storedGuidance.verificationPlan === 'object' &&
+      Object.keys(storedGuidance.verificationPlan).sort().join(',') === 'expectedOutcome,risk,rollback,steps',
+    'stored guidance has the closed plan shape').toBe(true);
+    expect(sha256(JSON.stringify(guidancePlan)) === sha256(JSON.stringify({
+      steps: storedGuidance.verificationPlan.steps, expectedOutcome: storedGuidance.verificationPlan.expectedOutcome,
+      rollback: storedGuidance.verificationPlan.rollback, risk: storedGuidance.verificationPlan.risk,
+    })), 'stored and projected guidance have identical field values').toBe(true);
+    expect([guidancePlan.expectedOutcome, guidancePlan.rollback, guidancePlan.risk, ...guidancePlan.steps]
+      .every(value => typeof value === 'string' && value.trim().length > 0), 'actual generated guidance has all prose fields').toBe(true);
+    expect(JSON.stringify(guidancePlan).includes(injectionMarker), 'untrusted evidence is not guidance').toBe(false);
     expect((await api.json<Profile>(`/agent-configs/${profileId}`)).systemPrompt).toBe(oldPrompt);
     const newJobs = (await api.json<{ jobs: Job[] }>('/agent-org-proposals/evaluations')).jobs
       .filter(job => !jobsBefore.has(job.id));
@@ -369,6 +399,26 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
     await page.getByTestId('review-refresh').click();
     await page.getByTestId(`proposal-${proposalId}`).click();
     await expect(page.getByTestId(`proposal-${proposalId}-details`)).toContainText(final!.configHash);
+    for (const reload of [false, true]) {
+      if (reload) {
+        await page.reload();
+        await page.getByTestId(`proposal-${proposalId}`).click();
+        const sameProposal = (await api.json<Proposal[]>('/agent-org-proposals?status=proposed')).find(row => row.id === proposalId);
+        expect(sameProposal?.preReviewEvaluation).toEqual(proposal!.preReviewEvaluation);
+        expect(sameProposal?.reviewGuidance).toEqual(proposal!.reviewGuidance);
+      }
+      const card = page.getByTestId(`proposal-${proposalId}-details`);
+      const guidance = card.getByTestId('review-guidance');
+      await expect(card).toContainText(`Qualified evaluation ${child!.id} · final version ${final!.configHash}`);
+      await expect(guidance.getByRole('heading', { name: 'Suggested verification', exact: true })).toBeVisible();
+      await expect(guidance.getByRole('heading', { name: 'Rollback limits', exact: true })).toBeVisible();
+      await expect(guidance).toContainText('Server-generated');
+      await expect(guidance.getByRole('listitem')).toHaveText(guidancePlan.steps);
+      for (const text of [guidancePlan.expectedOutcome, guidancePlan.rollback, guidancePlan.risk])
+        await expect(guidance).toContainText(text);
+      await expect(guidance.locator('a,button,script,iframe')).toHaveCount(0);
+      await expect(page.getByTestId(`proposal-approve-${proposalId}`)).toBeEnabled();
+    }
     const approved = responseFor(page, 'POST', `/agent-org-proposals/${proposalId}/approve`);
     await page.getByTestId(`proposal-approve-${proposalId}`).click();
     await page.getByTestId('proposal-confirm').click();

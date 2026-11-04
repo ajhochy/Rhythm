@@ -8,6 +8,7 @@ import { ORG_EVALUATION_PROPOSAL_KINDS } from '../models/org_evaluation';
 import { OrgEvaluationRepository } from '../repositories/org_evaluation_repository';
 import { AgentOrgProposalsRepository } from '../repositories/agent_org_proposals_repository';
 import { classifyProposalRisk } from './org_risk_classifier';
+import { buildOrgEvaluationReviewGuidance } from './org_evaluation_review_guidance';
 import { validateProposalChange, requiresSecurityNote, hasSecurityNote } from './org_proposal_apply_service';
 import type { OrgEvaluationSettings } from './org_evaluation_settings';
 import { createOrgEvaluationHeldOutBinding, type OrgEvaluationHeldOutBinding,
@@ -532,17 +533,20 @@ ${batch}` }));
         }
         const final = (await this.deps.repository.listCandidatesAsync(item.job.id)).find((candidate) => candidate.id === item.job.finalCandidateId)!;
         const id = randomUUID();
+        const risk = classifyProposalRisk({ kind: final.kind, changeJson: final.changeJson, external: 0 });
         const provenanceJson = evaluationCanonicalJson({
           source: 'org-reviewer-evaluated', humanReviewRequired: true,
           securityNote: item.diagnosis.securityNote ?? null,
           evaluation: { evaluationId: item.job.id, originalHash: item.job.originalHash, finalCandidateHash: final.configHash },
+          verificationPlanVersion: 1, verificationPlanSource: 'org-evaluation-server',
+          verificationPlan: buildOrgEvaluationReviewGuidance({ kind: final.kind, changeJson: final.changeJson, risk }),
         });
         // Reserve the exact queue identity before creating it; a crash cannot
         // create an unbound proposal that approval would accept.
         item.job = await this.transition(item.job, { qualifiedProposalId: id });
         let proposal = await (this.deps.publish ?? ((value) => new AgentOrgProposalsRepository().createAsync(value)))({
           id, auditRunId: cycle.id, kind: item.diagnosis.kind, status: 'proposed',
-          risk: classifyProposalRisk({ kind: item.diagnosis.kind, changeJson: final.changeJson, external: 0 }),
+          risk,
           external: ['external-adoption', 'tool-install'].includes(item.diagnosis.kind) ? 1 : 0,
           title: item.diagnosis.title, rationale: item.diagnosis.rationale,
           targetRef: item.diagnosis.targetRef, changeJson: final.changeJson, provenanceJson,

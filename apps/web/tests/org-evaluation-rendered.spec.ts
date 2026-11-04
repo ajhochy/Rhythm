@@ -264,3 +264,80 @@ test('qualified standalone target keeps its final version and improvement status
   await expect(detail).toContainText(finalHash);
   await expect(detail).not.toContainText('Not applicable to a scan');
 });
+
+// O2 CONTRACT: actual composing view through its real gateway, intercepted HTTP only.
+const O2_RENDERED_PLAN = {
+  steps: [
+    'After approval, use the affected agent through its normal entry point and check the reviewed system instructions.',
+    'Confirm the intended repair during ordinary use and check that unrelated settings remain unchanged.',
+    'Review the original and final evaluation records; these suggested checks have not been run by this guidance.',
+  ],
+  expectedOutcome: 'The agent follows the reviewed system-instruction change. This does not establish a fresh ordinary-use result.',
+  rollback: 'Revert is available only when this proposal is active and has usable saved state. It attempts to restore the prior configuration. Stop on a conflict, unsafe state, or reconciliation requirement; do not overwrite newer edits.',
+  risk: 'High risk. Human review is required. These suggestions do not authorize execution or change approval checks.',
+};
+
+test('O2-R01 real Review Queue displays the exact public guidance on the same proposal after reload', async ({ page }) => {
+  // Regression caught: a qualified card had no readable verification/rollback guidance.
+  const proposal = { ...evaluated, kind: 'refine-config', risk: 'high',
+    reviewGuidance: { state: 'ready', source: 'server-generated', plan: O2_RENDERED_PLAN } };
+  const server = await install(page, { proposals: [proposal] });
+  await page.goto('/#/tools/review');
+  for (const reload of [false, true]) {
+    if (reload) await page.reload();
+    const card = page.getByTestId(`proposal-${evaluated.id}-details`);
+    await expect(card).toContainText(finalHash);
+    const guidance = card.getByTestId('review-guidance');
+    await expect(guidance.getByRole('heading', { name: 'Suggested verification', exact: true })).toBeVisible();
+    await expect(guidance.getByRole('heading', { name: 'Rollback limits', exact: true })).toBeVisible();
+    await expect(guidance).toContainText('Server-generated');
+    const steps = guidance.getByRole('list').getByRole('listitem');
+    await expect(steps).toHaveCount(O2_RENDERED_PLAN.steps.length);
+    expect(JSON.stringify(await steps.allTextContents()) === JSON.stringify(O2_RENDERED_PLAN.steps), 'O2 every actual step is visible').toBe(true);
+    const visible = await guidance.innerText();
+    expect([O2_RENDERED_PLAN.expectedOutcome, O2_RENDERED_PLAN.rollback, O2_RENDERED_PLAN.risk]
+      .every(value => visible.includes(value)), 'O2 exact expectation, rollback limits and risk are visible').toBe(true);
+    await expect(card).toContainText('Deployment: proposed');
+    await expect(page.getByTestId(`proposal-approve-${evaluated.id}`)).toBeEnabled();
+    expect(server.approvals.length + server.revisionRequests.length, 'O2 reading guidance causes no action').toBe(0);
+  }
+});
+
+for (const state of ['missing', 'malformed'] as const) {
+  test(`O2-R02 ${state} guidance is honestly unavailable without hiding the existing decision controls`, async ({ page }) => {
+    await install(page, { proposals: [{ ...evaluated, reviewGuidance: { state } }] });
+    await page.goto('/#/tools/review');
+    const card = page.getByTestId(`proposal-${evaluated.id}-details`);
+    await expect(card).toContainText('Verification guidance unavailable.');
+    await expect(card.getByTestId('review-guidance').getByRole('listitem')).toHaveCount(0);
+    await expect(card).toContainText(finalHash);
+    await expect(page.getByTestId(`proposal-approve-${evaluated.id}`)).toBeEnabled();
+    await expect(page.getByTestId(`proposal-revise-${evaluated.id}`)).toBeVisible();
+  });
+}
+
+test('O2-R03 adversarial guidance text stays literal and cannot create DOM actions', async ({ page }) => {
+  // Defense-in-depth renderer input, not a claim that the deterministic producer emits HTML.
+  const plan = structuredClone(O2_RENDERED_PLAN);
+  const markup = '<strong data-o2-executable="true">O2 literal markup</strong>';
+  plan.steps[0] = markup;
+  const server = await install(page, { proposals: [{ ...evaluated,
+    reviewGuidance: { state: 'ready', source: 'server-generated', plan } }] });
+  await page.goto('/#/tools/review');
+  const guidance = page.getByTestId(`proposal-${evaluated.id}-details`).getByTestId('review-guidance');
+  await expect(guidance).toBeVisible();
+  expect((await guidance.innerText()).includes(markup), 'O2 renders markup as literal text').toBe(true);
+  await expect(guidance.locator('[data-o2-executable]')).toHaveCount(0);
+  await expect(guidance.locator('a,button,script,iframe')).toHaveCount(0);
+  expect(server.approvals.length + server.revisionRequests.length).toBe(0);
+});
+
+test('O2-R04 guidance never enables approval with an incomplete exact-version proof', async ({ page }) => {
+  await install(page, { proposals: [{ ...evaluated,
+    preReviewEvaluation: { ...evaluated.preReviewEvaluation, finalCandidateHash: 'invalid' },
+    reviewGuidance: { state: 'ready', source: 'server-generated', plan: O2_RENDERED_PLAN } }] });
+  await page.goto('/#/tools/review');
+  await expect(page.getByTestId(`proposal-approve-${evaluated.id}`)).toBeDisabled();
+  await expect(page.getByTestId(`proposal-${evaluated.id}-details`))
+    .toContainText('Approval unavailable: evaluated version proof is incomplete.');
+});

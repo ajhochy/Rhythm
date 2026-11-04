@@ -8,6 +8,9 @@ export type ToolSafetyProjection = {
 };
 export type ExperimentSummary = { collectingProgress: 'no_experiment' | 'collecting' | 'decided'; eligibleCount: number; missingCount: number; treatmentIntegrity: 'ok' | 'degraded' | 'unknown'; guardrailStatus: 'ok' | 'breached' | 'unknown'; terminalReason: string | null; staleBeforeApplyConflict: boolean; calibrationStatus: string; calibratedConfidence: number | null; };
 export type PreReviewEvaluation = { evaluationId: string; originalHash: string; finalCandidateHash: string; status: 'qualified' };
+export type ReviewGuidance =
+  | { state: 'ready'; source: 'server-generated'; plan: { steps: string[]; expectedOutcome: string; rollback: string; risk: string } }
+  | { state: 'missing' | 'malformed' };
 export type EvaluationSettings = { tokenLimit: number; candidateCount: 2 | 3; lookbackDays: 7 | 14 };
 export type EvaluationJob = { id: string; budgetRootId: string | null; status: 'planning' | 'exploring' | 'validating' | 'qualified' | 'inconclusive' | 'failed'; maxTokens: number; validationReserveTokens: number; originalHash: string; targetRef: string; targetRevision: string; finalCandidateId: string | null; qualifiedProposalId: string | null; failureReason: string | null; createdAt: string; updatedAt: string };
 export type EvaluationCompositionPart = { sourceCandidateId: string; changePath: string; retained: boolean; reason: string; evidenceResultIds: string[] };
@@ -15,7 +18,7 @@ export type EvaluationCandidate = { id: string; role: 'original' | 'variant' | '
 export type EvaluationResult = { id: string; candidateId: string; phase: 'probe' | 'validation'; status: 'pass' | 'fail' | 'inconclusive'; score: number | null; taskKey: string; receiptHash: string; receiptJson: string; tokenUsage: { totalTokens: number; inputTokens: number | null; outputTokens: number | null; cacheReadTokens: number | null; reasoningTokens: number | null } | null; failureReason?: string | null };
 export type EvaluationBudget = { maxTokens: number; validationReserveTokens: number; settledTokens: number; outstandingTokens: number; explorationAvailableTokens: number; totalAvailableTokens: number; hasUnknownUsage: boolean };
 export type EvaluationDetail = { job: EvaluationJob; candidates: EvaluationCandidate[]; results: EvaluationResult[]; budget: EvaluationBudget };
-export type OrgProposal = { id: string; title: string; kind: string; risk: string; status: string; outcomeStatus: string; rationale: string | null; createdAt: string | null; updatedAt: string | null; changeJson: string | null; toolSafety?: ToolSafetyProjection; experimentSummary: ExperimentSummary | null; source?: string | null; preReviewEvaluation?: PreReviewEvaluation | null; evaluationProofInvalid?: boolean; ownerUserId?: number | null };
+export type OrgProposal = { id: string; title: string; kind: string; risk: string; status: string; outcomeStatus: string; rationale: string | null; createdAt: string | null; updatedAt: string | null; changeJson: string | null; toolSafety?: ToolSafetyProjection; experimentSummary: ExperimentSummary | null; source?: string | null; preReviewEvaluation?: PreReviewEvaluation | null; reviewGuidance?: ReviewGuidance; evaluationProofInvalid?: boolean; ownerUserId?: number | null };
 export interface OrgProposalsGateway { readonly mode: GatewayMode; list(status: string): Promise<OrgProposal[]>; approve(id: string, conditionalToolInstall?: boolean, evaluated?: { expectedEvaluationId: string; finalCandidateHash: string; originalHash: string }): Promise<OrgProposal>; reject(id: string): Promise<OrgProposal>; revert(id: string): Promise<OrgProposal>; revise(id: string, note: string): Promise<OrgProposal>; getEvaluationSettings(): Promise<EvaluationSettings>; updateEvaluationSettings(input: EvaluationSettings | Omit<EvaluationSettings, 'lookbackDays'>): Promise<EvaluationSettings>; listEvaluations(): Promise<{ jobs: EvaluationJob[] }>; getEvaluation(id: string): Promise<EvaluationDetail>; }
 export class OrgProposalsGatewayError extends Error { constructor(readonly status: number, message: string) { super(message); } }
 
@@ -65,12 +68,32 @@ function experimentSummary(value: unknown): ExperimentSummary | null {
   return { collectingProgress: raw.collectingProgress as ExperimentSummary['collectingProgress'], eligibleCount: nonnegative(raw.eligibleCount)!, missingCount: nonnegative(raw.missingCount)!, treatmentIntegrity: raw.treatmentIntegrity as ExperimentSummary['treatmentIntegrity'], guardrailStatus: raw.guardrailStatus as ExperimentSummary['guardrailStatus'], terminalReason: text(raw.terminalReason), staleBeforeApplyConflict: raw.staleBeforeApplyConflict, calibrationStatus: text(raw.calibrationStatus)!, calibratedConfidence: confidence as number | null };
 }
 
+function decodeReviewGuidance(value: unknown, qualified: boolean): ReviewGuidance {
+  if (value === undefined) return { state: 'missing' };
+  const raw = record(value);
+  if (!raw) return { state: 'malformed' };
+  if (raw.state === 'missing' && Object.keys(raw).length === 1) return { state: 'missing' };
+  const plan = record(raw.plan);
+  const boundedText = (value: unknown, max: number) => typeof value === 'string' && value.trim().length > 0 && new TextEncoder().encode(value).byteLength <= max;
+  if (!qualified || raw.state !== 'ready' || raw.source !== 'server-generated' ||
+      Object.keys(raw).sort().join(',') !== 'plan,source,state' || !plan ||
+      Object.keys(plan).sort().join(',') !== 'expectedOutcome,risk,rollback,steps' ||
+      !Array.isArray(plan.steps) || plan.steps.length < 1 || plan.steps.length > 6 ||
+      !plan.steps.every(step => boundedText(step, 1024)) ||
+      !['expectedOutcome', 'rollback', 'risk'].every(key => boundedText(plan[key], 2048)) ||
+      new TextEncoder().encode(JSON.stringify(plan)).byteLength > 16384) return { state: 'malformed' };
+  return { state: 'ready', source: 'server-generated', plan: {
+    steps: [...plan.steps] as string[], expectedOutcome: plan.expectedOutcome as string,
+    rollback: plan.rollback as string, risk: plan.risk as string,
+  } };
+}
+
 function normalize(value: unknown): OrgProposal {
   const raw = record(value) ?? {}; const kind = text(raw.kind) ?? 'unknown';
   const evaluation = record(raw.preReviewEvaluation);
   const validEvaluation = evaluation && text(evaluation.evaluationId) && hash(evaluation.originalHash) && hash(evaluation.finalCandidateHash) && evaluation.status === 'qualified';
   const evaluationProofInvalid = raw.source === 'org-reviewer-evaluated' && !validEvaluation || raw.preReviewEvaluation != null && !validEvaluation;
-  return { id: text(raw.id) ?? '', title: text(raw.title) ?? 'Untitled proposal', kind, risk: text(raw.risk) ?? 'unknown', status: text(raw.status) ?? 'unknown', outcomeStatus: text(raw.outcomeStatus) ?? 'unknown', rationale: text(raw.rationale), createdAt: text(raw.createdAt), updatedAt: text(raw.updatedAt), changeJson: kind === 'tool-install' ? null : text(raw.changeJson), ...(kind === 'tool-install' ? { toolSafety: toolSafety(raw.toolSafety) } : {}), experimentSummary: experimentSummary(raw.experimentSummary), source: text(raw.source), preReviewEvaluation: validEvaluation ? { evaluationId: text(evaluation!.evaluationId)!, originalHash: hash(evaluation!.originalHash)!, finalCandidateHash: hash(evaluation!.finalCandidateHash)!, status: 'qualified' } : null, evaluationProofInvalid, ownerUserId: nonnegative(raw.ownerUserId) || null };
+  return { id: text(raw.id) ?? '', title: text(raw.title) ?? 'Untitled proposal', kind, risk: text(raw.risk) ?? 'unknown', status: text(raw.status) ?? 'unknown', outcomeStatus: text(raw.outcomeStatus) ?? 'unknown', rationale: text(raw.rationale), createdAt: text(raw.createdAt), updatedAt: text(raw.updatedAt), changeJson: kind === 'tool-install' ? null : text(raw.changeJson), ...(kind === 'tool-install' ? { toolSafety: toolSafety(raw.toolSafety) } : {}), experimentSummary: experimentSummary(raw.experimentSummary), source: text(raw.source), preReviewEvaluation: validEvaluation ? { evaluationId: text(evaluation!.evaluationId)!, originalHash: hash(evaluation!.originalHash)!, finalCandidateHash: hash(evaluation!.finalCandidateHash)!, status: 'qualified' } : null, reviewGuidance: decodeReviewGuidance(raw.reviewGuidance, Boolean(validEvaluation)), evaluationProofInvalid, ownerUserId: nonnegative(raw.ownerUserId) || null };
 }
 
 export function createLiveOrgProposalsGateway(apiBase: string, token: string | undefined, fetcher: typeof fetch = fetch): OrgProposalsGateway {

@@ -6,6 +6,7 @@ import { OrgProposalRevisionRepository } from '../repositories/org_proposal_revi
 import { captureOrgEvaluationTargetAsync, type OrgEvaluationTargetSnapshot } from './org_evaluation_fixture';
 import { armOrgEvaluationApplyFence } from './org_evaluation_apply_fence';
 import { evaluationCanonicalJson, evaluationDigest } from './org_evaluation_integrity';
+import { projectOrgEvaluationReviewGuidance, type OrgEvaluationReviewGuidance } from './org_evaluation_review_guidance';
 
 type EvaluationProof = { evaluationId: string; originalHash: string; finalCandidateHash: string };
 type Provenance = { source?: unknown; humanReviewRequired?: unknown; evaluation?: unknown };
@@ -141,6 +142,7 @@ async function resolveExactQualifiedProofAsync(
 export async function projectOrgEvaluationProposalsAsync<T extends AgentOrgProposal>(proposals: T[]): Promise<Array<T & {
   source: string | null;
   preReviewEvaluation: (EvaluationProof & { status: 'qualified' }) | null;
+  reviewGuidance: OrgEvaluationReviewGuidance;
 }>> {
   if (!proposals.length) return [];
   const repository = new OrgEvaluationRepository();
@@ -158,6 +160,9 @@ export async function projectOrgEvaluationProposalsAsync<T extends AgentOrgPropo
     return {
       ...proposal,
       source: evaluated ? 'org-reviewer-evaluated' : typeof meta?.source === 'string' ? meta.source : null,
+      reviewGuidance: projectOrgEvaluationReviewGuidance(
+        proposal.provenanceJson, resolved.kind === 'qualified' ? resolved.proof.final : null, proposal.risk,
+      ),
       preReviewEvaluation: resolved.kind === 'qualified'
         ? {
           evaluationId: resolved.proof.evaluationId,

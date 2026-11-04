@@ -188,6 +188,101 @@ test('1530:scene-host-selection-routing-in-the-receiver:1 routes known scene sel
   await f.channel.dispose()
 })
 
+test('loss status replies before fallback retires the scene and suppresses unrelated late replies', async () => {
+  // Regression caught: fallback revokes the guest before its accepted scene.status RPC receives a response.
+  let finishInventory
+  let repliesAtFallback
+  let fallbackDisposal
+  const f = fixture({
+    serviceRequest: () => new Promise(resolve => { finishInventory = resolve }),
+    onHostEvent: (_channel, message) => {
+      if (message.event !== 'scene.status' || message.payload.webgl !== 'lost') return
+      repliesAtFallback = [...f.port.messages]
+      fallbackDisposal = f.channel.dispose()
+    },
+  })
+  const reply = { v: 1, documentId: 'document-1', id: 'request-2', ok: true, result: null }
+  const inventoryReply = { v: 1, documentId: 'document-1', id: 'request-1', ok: true,
+    result: { generation: 'generation-1', collection: 'projects', records: [], scannedAt: 1, nextCursor: null } }
+  try {
+    f.port.emit('message', { data: { v: 1, documentId: 'document-1', id: 'request-1', method: 'inventory.page', payload: { collection: 'projects', limit: 1 } } })
+    assert.equal(f.workerRequests(), 1)
+    assert.equal(typeof finishInventory, 'function')
+    f.port.emit('message', { data: { v: 1, documentId: 'document-1', id: 'request-2', method: 'scene.status', payload: { webgl: 'lost' } } })
+    assert.deepEqual(repliesAtFallback, [reply], 'the accepted response is posted before the retiring callback')
+    assert.equal(f.port.closed, true)
+    await fallbackDisposal
+    assert.equal(f.stops(), 1)
+    finishInventory(inventoryReply)
+    await tick()
+    assert.deepEqual(f.port.messages, [reply], 'revocation still suppresses the unrelated worker response')
+    assert.deepEqual(f.hostContents.events, [
+      { channel: 'colony:view:event', message: { attachment: 'attachment-1', event: 'scene.status', payload: { webgl: 'lost' } } },
+    ])
+  } finally {
+    finishInventory?.(inventoryReply)
+    await f.channel.dispose()
+    await tick()
+  }
+})
+
+test('selection and ready-status callback failures still revoke without a success response', async () => {
+  // Regression caught: moving the loss acknowledgement also changes ordinary scene callback failures.
+  const reports = []
+  const previous = console.error
+  console.error = (...parts) => {
+    if (parts[0] === '[colony:channel:revoked]') reports.push(parts[1])
+    else previous(...parts)
+  }
+  try {
+    for (const [method, payload] of [['scene.select', { threadId: 'task-known' }], ['scene.status', { webgl: 'ready' }]]) {
+      const f = fixture({ onHostEvent: () => { throw new Error('private callback detail') } })
+      try {
+        f.port.emit('message', { data: { v: 1, documentId: 'document-1', id: 'request-1', method, payload } })
+        await tick()
+        assert.deepEqual(f.port.messages, [], 'ordinary callback failure must precede any success acknowledgement')
+        assert.equal(f.port.closed, true)
+        assert.equal(f.stops(), 1)
+      } finally { await f.channel.dispose() }
+    }
+    assert.deepEqual(reports.map(JSON.parse), ['scene.select', 'scene.status'].map(method => ({
+      reason: 'scene-request-failed', serviceState: 'ready', errorCode: 'other', phase: 'intent-policy', method,
+    })))
+    assert.equal(reports.join('').includes('private callback detail'), false)
+  } finally { console.error = previous }
+})
+
+test('a failed loss notification revokes once after acknowledging only the validated status', async () => {
+  // The null acknowledgement is acceptance of the status, not proof that host notification succeeded.
+  const reports = []
+  const previous = console.error
+  console.error = (...parts) => {
+    if (parts[0] === '[colony:channel:revoked]') reports.push(parts[1])
+    else previous(...parts)
+  }
+  const f = fixture({ onHostEvent: () => { throw new Error('private callback detail') } })
+  try {
+    const request = { v: 1, documentId: 'document-1', id: 'request-1', method: 'scene.status', payload: { webgl: 'lost' } }
+    f.port.emit('message', { data: request })
+    await tick()
+    assert.deepEqual(f.port.messages, [{ v: 1, documentId: 'document-1', id: 'request-1', ok: true, result: null }])
+    assert.equal(f.port.closed, true)
+    assert.equal(f.stops(), 1)
+    f.port.emit('message', { data: { ...request, id: 'request-2' } })
+    await tick()
+    assert.equal(f.port.messages.length, 1, 'revocation permits no duplicate or stale response')
+    assert.equal(f.hostContents.events.length, 1)
+    assert.equal(f.stops(), 1)
+    assert.deepEqual(reports.map(JSON.parse), [{
+      reason: 'scene-request-failed', serviceState: 'ready', errorCode: 'other', phase: 'intent-policy', method: 'scene.status',
+    }])
+    assert.equal(reports.join('').includes('private callback detail'), false)
+  } finally {
+    await f.channel.dispose()
+    console.error = previous
+  }
+})
+
 test('scene action.run dispatches through main policy and forwards Rhythm navigation to the host renderer', async () => {
   // Regression caught: the restored Bot Crossing Open button cannot reach existing main-process action policy or navigate a Rhythm session.
   const f = fixture()

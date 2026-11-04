@@ -1037,6 +1037,19 @@ export function runMigrations(db: Database.Database): void {
   `);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_pending_claude_triggers_created_at ON pending_claude_triggers(created_at)`);
 
+  // Independent receipt: queue/session removal cannot authorize another initialization.
+  db.exec(`CREATE TABLE IF NOT EXISTS pending_trigger_drafts (
+    owner_user_id INTEGER NOT NULL,
+    origin_key TEXT NOT NULL,
+    trigger_id INTEGER NOT NULL,
+    session_id TEXT NOT NULL,
+    accepted_digest TEXT NOT NULL,
+    profile_id TEXT NOT NULL,
+    draft TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('uncertain', 'ready')),
+    PRIMARY KEY (owner_user_id, origin_key, trigger_id)
+  )`);
+
   // Agent Sessions
   //
   // agent_kind is the legacy OpenCode engine agent column. profile_id below is

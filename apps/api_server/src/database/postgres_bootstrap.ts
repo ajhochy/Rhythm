@@ -840,6 +840,20 @@ export async function runPostgresBootstrap(pool: Pool): Promise<void> {
       ON media_artifacts(pinned, created_at);
   `);
 
+  // Additive receipt parity even on hosted roles. No FK to local-only tables;
+  // Open itself requires the local SQLite agent runtime.
+  await pool.query(`CREATE TABLE IF NOT EXISTS pending_trigger_drafts (
+    owner_user_id INTEGER NOT NULL,
+    origin_key TEXT NOT NULL,
+    trigger_id INTEGER NOT NULL,
+    session_id TEXT NOT NULL,
+    accepted_digest TEXT NOT NULL,
+    profile_id TEXT NOT NULL,
+    draft TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('uncertain', 'ready')),
+    PRIMARY KEY (owner_user_id, origin_key, trigger_id)
+  )`);
+
   // ── Agent-EXECUTION tables (#755) ──────────────────────────────────────────
   // Created ONLY when the deployment role runs the agent runtime
   // (RHYTHM_ROLE=all|local; the DEFAULT preserves today's behavior). The

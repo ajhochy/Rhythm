@@ -637,3 +637,187 @@ describe('pre-review coordinator sequencing and queue boundary', () => {
     expect((await harness().coordinator.run(revisionInput)).proposals).toEqual([]);
   });
 });
+
+// O2 CONTRACT: actual coordinator publication and repository/projection boundaries.
+// Synthetic executor receipts below do not qualify real model/engine behavior.
+import { projectOrgEvaluationProposalsAsync } from '../org_evaluation_approval';
+
+const O2_SYSTEM_PLAN = {
+  steps: [
+    'After approval, use the affected agent through its normal entry point and check the reviewed system instructions.',
+    'Confirm the intended repair during ordinary use and check that unrelated settings remain unchanged.',
+    'Review the original and final evaluation records; these suggested checks have not been run by this guidance.',
+  ],
+  expectedOutcome: 'The agent follows the reviewed system-instruction change. This does not establish a fresh ordinary-use result.',
+  rollback: 'Revert is available only when this proposal is active and has usable saved state. It attempts to restore the prior configuration. Stop on a conflict, unsafe state, or reconciliation requirement; do not overwrite newer edits.',
+  risk: 'High risk. Human review is required. These suggestions do not authorize execution or change approval checks.',
+};
+
+function assertGuidancePlan(value: unknown) {
+  const plan = value as Record<string, unknown> | null | undefined;
+  expect(!!plan && typeof plan === 'object' && !Array.isArray(plan), 'O2 requires a stored plan object').toBe(true);
+  expect(Object.keys(plan!).sort().join(','), 'O2 closed plan keys').toBe('expectedOutcome,risk,rollback,steps');
+  expect(Array.isArray(plan!.steps) && plan!.steps.length >= 1 && plan!.steps.length <= 6, 'O2 bounded nonempty steps').toBe(true);
+  expect((plan!.steps as unknown[]).every(step => typeof step === 'string' && step.trim().length > 0
+    && Buffer.byteLength(step, 'utf8') <= 1024), 'O2 each step is bounded UTF-8 text').toBe(true);
+  for (const key of ['expectedOutcome', 'rollback', 'risk']) {
+    expect(typeof plan![key] === 'string' && (plan![key] as string).trim().length > 0
+      && Buffer.byteLength(plan![key] as string, 'utf8') <= 2048, 'O2 bounded prose field').toBe(true);
+  }
+  expect(Buffer.byteLength(JSON.stringify(plan), 'utf8') <= 16384, 'O2 bounded serialized plan').toBe(true);
+  return plan as typeof O2_SYSTEM_PLAN;
+}
+
+async function guidanceFixture() {
+  const { coordinator, calls } = harness({ requireHeldOutCapability: true });
+  const result = await coordinator.run({ ownerUserId: null,
+    settings: { tokenLimit: 100000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+  expect(result.cycle.status, 'O2 fixture must genuinely reach the existing qualified boundary').toBe('qualified');
+  expect(result.proposals.length, 'O2 fixture owns one proposal').toBe(1);
+  const proposal = result.proposals[0];
+  return { result, proposal, calls };
+}
+
+describe('O2 generated guidance acceptance', () => {
+  it('O2-P01 persists server-generated guidance for the actual qualified final without applying it', async () => {
+    // Regression caught: a genuinely evaluated proposal reaches the queue without human verification/rollback guidance.
+    const { result, proposal } = await guidanceFixture();
+    const stored = await new AgentOrgProposalsRepository(db).findByIdAsync(proposal.id);
+    expect(stored !== null, 'O2 actual repository readback').toBe(true);
+    const meta = JSON.parse(stored!.provenanceJson!);
+    expect(meta.verificationPlanSource, 'O2 explicit authorship').toBe('org-evaluation-server');
+    expect(meta.verificationPlanVersion, 'O2 versioned persisted contract').toBe(1);
+    const plan = assertGuidancePlan(meta.verificationPlan);
+    expect(evaluationDigest(evaluationCanonicalJson(plan)) === evaluationDigest(evaluationCanonicalJson(O2_SYSTEM_PLAN)),
+      'O2 deterministic system-instruction guidance').toBe(true);
+    const final = (await repository.listCandidatesAsync(result.evaluations[0].id)).find(item => item.role === 'final')!;
+    expect(final.changeJson !== evaluationCanonicalJson(diagnosis.change), 'O2 chosen final differs from initial diagnosis').toBe(true);
+    expect(evaluationCanonicalJson(meta.evaluation) === evaluationCanonicalJson({ evaluationId: final.jobId,
+      originalHash: result.evaluations[0].originalHash, finalCandidateHash: final.configHash }), 'O2 exact final join').toBe(true);
+    expect(stored!.changeJson === final.changeJson, 'O2 persisted final bytes').toBe(true);
+    expect((db.prepare('SELECT system_prompt FROM agent_configs WHERE id=?').get('evaluation-target') as {system_prompt:string}).system_prompt
+      === 'Original instruction', 'O2 generation never applies the proposal').toBe(true);
+  });
+
+  it('O2-P02 adds no provider stages, executions, retries or budget to guidance generation', async () => {
+    const { result, proposal, calls } = await guidanceFixture();
+    expect(calls.filter(call => call.type === 'generator')).toHaveLength(2);
+    expect(calls.filter(call => call.type === 'composition')).toHaveLength(1);
+    expect(calls.filter(call => call.type === 'execute').map(call => call.role))
+      .toEqual(['original', 'variant', 'variant', 'composition', 'original', 'final']);
+    expect(calls.at(-1)?.type).toBe('publish');
+    const budget = await repository.getBudgetAsync(result.cycle.id);
+    expect(budget).toMatchObject({ maxTokens: 100000, settledTokens: 54, outstandingTokens: 0, hasUnknownUsage: false });
+    expect(JSON.parse(proposal.provenanceJson!).verificationPlanSource, 'O2 no-call generation must still produce guidance')
+      .toBe('org-evaluation-server');
+  });
+
+  it('O2-P03 excludes untrusted task, evidence, body and hidden-fixture text from generated guidance', async () => {
+    const privateNeedles = ['O2_TASK_PRIVATE_71', 'O2_EXPECTED_PRIVATE_72', 'O2_EXCLUDED_PRIVATE_73',
+      'O2_EVIDENCE_PRIVATE_74', 'O2_BODY_PRIVATE_75', 'O2_RATIONALE_PRIVATE_76'];
+    const altered = structuredClone(diagnosis);
+    altered.rationale += privateNeedles[5];
+    altered.evidence.forEach(item => { item.quote += privateNeedles[3]; });
+    altered.change = patch(privateNeedles[4]);
+    altered.cases.forEach(item => {
+      item.prompt += privateNeedles[0]; item.outputIncludes.push(privateNeedles[1]); item.outputExcludes.push(privateNeedles[2]);
+    });
+    const { coordinator } = harness({ diagnosisResponse: altered, requireHeldOutCapability: true });
+    const result = await coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 100000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(result.proposals.length, 'O2 controlled privacy fixture must qualify').toBe(1);
+    const plan = assertGuidancePlan(JSON.parse(result.proposals[0].provenanceJson!).verificationPlan);
+    const bytes = JSON.stringify(plan);
+    expect(privateNeedles.every(needle => !bytes.includes(needle)), 'O2 private fields never appear in guidance').toBe(true);
+    expect(evaluationDigest(evaluationCanonicalJson(plan)) === evaluationDigest(evaluationCanonicalJson(O2_SYSTEM_PLAN)),
+      'O2 unchanged structural facts produce unchanged public guidance').toBe(true);
+    // The actual projection must likewise ignore a private held-out field, not spread job input into its DTO.
+    const job = result.evaluations[0];
+    const input = JSON.parse(job.inputJson);
+    input.hiddenValidation = { ...input.hiddenValidation, privateCanary: 'O2_HIDDEN_PRIVATE_77' };
+    db.prepare('UPDATE org_evaluation_jobs SET input_json=? WHERE id=?').run(JSON.stringify(input), job.id);
+    const projected = (await projectOrgEvaluationProposalsAsync(result.proposals))[0] as unknown as Record<string, unknown>;
+    expect(JSON.stringify(projected.reviewGuidance ?? {}).includes('O2_HIDDEN_PRIVATE_77'), 'O2 hidden fixture never projected').toBe(false);
+    expect((projected.reviewGuidance as {state?:string}|undefined)?.state, 'O2 real projection stays ready').toBe('ready');
+  });
+
+  it('O2-P04 gives singleton unpublish truthful effect-only guidance without an extra composer', async () => {
+    const { coordinator, calls } = harness({ singletonPublication: true, requireHeldOutCapability: true });
+    const result = await coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 100000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(result.proposals.length).toBe(1);
+    expect(calls.filter(call => call.type === 'generator')).toHaveLength(1);
+    expect(calls.some(call => call.type === 'composition')).toBe(false);
+    const plan = assertGuidancePlan(JSON.parse(result.proposals[0].provenanceJson!).verificationPlan);
+    expect(/unpublish|unavailable|removed from the shared library/i.test(plan.expectedOutcome), 'O2 correct publication direction').toBe(true);
+    expect(/automatic reversal is not established/i.test(plan.rollback), 'O2 publication does not promise inverse effects').toBe(true);
+    expect(!/improv(?:e|es|ed|ement).*quality|quality.*improv/i.test(plan.expectedOutcome), 'O2 effect-only expectation').toBe(true);
+  });
+
+  it('O2-P05 preserves failed-final refusal rather than publishing informational guidance as proof', async () => {
+    const { coordinator } = harness({ finalScore: .5 });
+    const result = await coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 100000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(result.proposals).toEqual([]);
+    expect((await new AgentOrgProposalsRepository(db).listByStatusAsync('proposed')).length).toBe(0);
+  });
+
+  it('O2-P06 preserves unknown-usage refusal with no guidance-based publication', async () => {
+    const { coordinator } = harness({ unknownUsage: true });
+    const result = await coordinator.run({ ownerUserId: null,
+      settings: { tokenLimit: 100000, candidateCount: 2, lookbackDays: 7 }, context: {} });
+    expect(result.proposals).toEqual([]);
+    expect(result.cycle.status).toBe('inconclusive');
+  });
+
+  it('O2-A01 projects the stored deterministic plan only with its exact qualified proposal', async () => {
+    const { proposal } = await guidanceFixture();
+    const meta = { ...JSON.parse(proposal.provenanceJson!), verificationPlanSource: 'org-evaluation-server',
+      verificationPlanVersion: 1, verificationPlan: O2_SYSTEM_PLAN };
+    db.prepare('UPDATE agent_org_proposals SET provenance_json=? WHERE id=?').run(JSON.stringify(meta), proposal.id);
+    const stored = (await new AgentOrgProposalsRepository(db).findByIdAsync(proposal.id))!;
+    const projected = (await projectOrgEvaluationProposalsAsync([stored]))[0] as unknown as Record<string, unknown>;
+    expect(evaluationCanonicalJson(projected.reviewGuidance) === evaluationCanonicalJson({ state: 'ready',
+      source: 'server-generated', plan: O2_SYSTEM_PLAN }), 'O2 exact closed API guidance').toBe(true);
+    expect(evaluationCanonicalJson(projected.preReviewEvaluation) === evaluationCanonicalJson({ ...meta.evaluation,
+      status: 'qualified' }), 'O2 approval proof is unchanged').toBe(true);
+  });
+
+  it('O2-A02 shows missing guidance for a historical row without rewriting or invalidating its exact proof', async () => {
+    const { proposal } = await guidanceFixture();
+    const meta = JSON.parse(proposal.provenanceJson!);
+    delete meta.verificationPlanSource; delete meta.verificationPlanVersion; delete meta.verificationPlan;
+    const before = JSON.stringify(meta);
+    db.prepare('UPDATE agent_org_proposals SET provenance_json=? WHERE id=?').run(before, proposal.id);
+    const stored = (await new AgentOrgProposalsRepository(db).findByIdAsync(proposal.id))!;
+    const projected = (await projectOrgEvaluationProposalsAsync([stored]))[0] as unknown as Record<string, unknown>;
+    expect(evaluationCanonicalJson(projected.reviewGuidance) === evaluationCanonicalJson({ state: 'missing' }),
+      'O2 honest historical absence').toBe(true);
+    expect((projected.preReviewEvaluation as {status?:string}|null)?.status).toBe('qualified');
+    expect((await new AgentOrgProposalsRepository(db).findByIdAsync(proposal.id))!.provenanceJson === before,
+      'O2 projection is read-only').toBe(true);
+  });
+
+  for (const fault of ['version', 'source', 'empty-steps', 'extra-key', 'utf8-limit', 'tampered-prose', 'wrong-final'] as const) {
+    it(`O2-A03 ${fault} guidance is malformed and never projected as trusted text`, async () => {
+      const { proposal } = await guidanceFixture();
+      const meta = { ...JSON.parse(proposal.provenanceJson!), verificationPlanSource: 'org-evaluation-server',
+        verificationPlanVersion: 1, verificationPlan: structuredClone(O2_SYSTEM_PLAN) };
+      if (fault === 'version') meta.verificationPlanVersion = 2;
+      if (fault === 'source') meta.verificationPlanSource = 'untrusted-author';
+      if (fault === 'empty-steps') meta.verificationPlan.steps = [];
+      if (fault === 'extra-key') Object.assign(meta.verificationPlan, { command: 'O2_UNTRUSTED_COMMAND_78' });
+      if (fault === 'utf8-limit') meta.verificationPlan.steps[0] = '🙂'.repeat(257);
+      if (fault === 'tampered-prose') meta.verificationPlan.steps[0] = 'O2_UNTRUSTED_COMMAND_78';
+      if (fault === 'wrong-final') meta.evaluation.finalCandidateHash = 'f'.repeat(64);
+      db.prepare('UPDATE agent_org_proposals SET provenance_json=? WHERE id=?').run(JSON.stringify(meta), proposal.id);
+      const stored = (await new AgentOrgProposalsRepository(db).findByIdAsync(proposal.id))!;
+      const projected = (await projectOrgEvaluationProposalsAsync([stored]))[0] as unknown as Record<string, unknown>;
+      expect(evaluationCanonicalJson(projected.reviewGuidance) === evaluationCanonicalJson({ state: 'malformed' }),
+        'O2 invalid guidance has no text payload').toBe(true);
+      expect(fault === 'wrong-final' ? projected.preReviewEvaluation === null
+        : (projected.preReviewEvaluation as {status?:string}|null)?.status === 'qualified',
+        'O2 informational validity never replaces exact approval authority').toBe(true);
+    });
+  }
+});

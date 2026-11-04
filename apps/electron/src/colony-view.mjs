@@ -152,12 +152,18 @@ export function bindColonySceneChannel(options) {
         if (event.data.method.startsWith('scene.')) {
           phase = 'intent-policy'
           const knownSelection = event.data.method !== 'scene.select' || options.ownsThreadId?.(event.data.payload.threadId) === true
-          if (knownSelection) options.onSceneEvent?.(event.data.method, JSON.parse(JSON.stringify(event.data.payload)))
+          const lossStatus = event.data.method === 'scene.status' && event.data.payload.webgl === 'lost'
+          if (knownSelection && !lossStatus) options.onSceneEvent?.(event.data.method, JSON.parse(JSON.stringify(event.data.payload)))
           const response = { v: 1, documentId, id: event.data.id, ok: true, result: null }
           phase = 'response-validation'
           validateColonyResponse(response, documentId)
           phase = 'port-response'
           if (!revoked) port?.postMessage(response)
+          // Acknowledge the validated loss status before its notification can retire this guest.
+          if (lossStatus) {
+            phase = 'intent-policy'
+            options.onSceneEvent?.(event.data.method, JSON.parse(JSON.stringify(event.data.payload)))
+          }
           return
         }
         if (event.data.method === 'action.run') {

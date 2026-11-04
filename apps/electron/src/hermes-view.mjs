@@ -48,7 +48,7 @@ function listsHermesSession(contents, sessionId) {
 
 /** @param {{ipcMain: Electron.IpcMain, getWindow: () => Electron.BrowserWindow | undefined,
  * electron?: Pick<typeof import('electron'), 'WebContentsView'>,
- * getBackendCredentialOptions?: () => any, enabled?: () => boolean, getArtifactRoot?: () => string | undefined,
+ * getBackendCredentialOptions?: () => any, getInboxHostOptions?: () => any, enabled?: () => boolean, getArtifactRoot?: () => string | undefined,
  * getUserDataPath?: () => string | undefined, expectedElectronMajor?: number,
  * resolveArtifact?: (options: {artifactRoot: string, expectedElectronMajor: number}) => Promise<any>,
  * importHost?: (path: string) => Promise<any>, openExternal?: (url: string) => Promise<void> | void,
@@ -226,6 +226,16 @@ export function registerHermesView(options) {
         hostWindow: win, webContents: contents, assetRoot: artifact.root, userDataPath,
         defaultSkin: 'rhythm',
         ...options.getBackendCredentialOptions?.(),
+        ...options.getInboxHostOptions?.(),
+        // Native attachment/window ownership is independent of the guest's
+        // document.visibilityState. Hidden or retired views cannot ACK cards.
+        isInboxVisible: () => {
+          const bounds = view.getBounds();
+          return !disposed && epoch === requestEpoch && active?.view === view && active.win === win
+            && getWindow() === win && ownsHost(event) && !contents.isDestroyed()
+            && win.isVisible() && !win.isMinimized() && win.contentView.children.includes(view)
+            && bounds.width > 0 && bounds.height > 0;
+        },
         ...(options.openExternal ? { openExternal: options.openExternal } : {}),
         log: (/** @type {string} */ message) => process.stdout?.write?.(`hermes-desktop: ${String(message)}\n`),
       });

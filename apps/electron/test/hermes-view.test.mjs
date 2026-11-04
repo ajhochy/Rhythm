@@ -205,12 +205,14 @@ test('issue-1542-desktop-c6: mounts the real local Desktop renderer with its pac
   });
   assert.equal(f.views[0].options.webPreferences.partition, 'persist:rhythm-hermes-desktop');
   assert.deepEqual(f.views[0].webContents.loads, [ARTIFACT.rendererUrl]);
+  assert.equal(typeof f.hostCalls[0].isInboxVisible, 'function');
   assert.deepEqual(f.hostCalls[0], {
     hostWindow: f.win,
     webContents: f.views[0].webContents,
     assetRoot: ARTIFACT.root,
     userDataPath: '/fixture/rhythm-user-data',
     defaultSkin: 'rhythm',
+    isInboxVisible: f.hostCalls[0].isInboxVisible,
     log: f.hostCalls[0].log,
   });
   assert.equal(f.children.has(f.views[0]), true);

@@ -231,3 +231,33 @@ After that baseline, the next most valuable parity suite would add:
 The fake server self-test covers the expanded REST contract plus a real ticket-authenticated PTY WebSocket exchange. Playwright covers patch save, archive/restore, worktree creation, MCP addition, and terminal input/output. It does not prove full terminal emulation, native WebSocket behavior, MCP OAuth UI completion, attachment capability, provider OAuth callback, or global reconnect behavior.
 
 For this worktree documentation task, Android validation is CI-only; no local Android build is claimed. The CI development APK remains the native regression gate.
+
+## Qualification-only browser runtime prerequisite
+
+The development E2E alias also has a separately gated qualification mode:
+`EXPO_PUBLIC_E2E_QUALIFICATION=1`, `EXPO_PUBLIC_E2E_MODE=1`, and a compiled
+`EXPO_PUBLIC_QUALIFICATION_REVISION` require `EXPO_APP_VARIANT=development`
+at the Metro build boundary. This mode rejects simultaneous legacy live-M1
+selection. Its closed browser descriptor binds the source revision, disposable
+fixture, owner, host, Device credential and same-origin loopback relay. Parent
+fixture admission must establish those identities before injection; browser
+field validation does not authenticate them.
+
+`npm run test:qualification-runtime` exercises the actual runtime and Metro
+source with closed VM imports and inert constructors. It is included in
+`test:ci:static`. These controls cover admission and wiring, not rendered UI,
+real authentication, pairing, streaming, heartbeat recovery or native stores.
+Qualification supplies no fake connected activity transport or cloud session;
+out-of-scope tools refuse before network. Credentials remain in memory, and
+static export receives no browser owner or credential.
+
+A later browser fixture must restore exact owned paired-host metadata as well
+as the Device credential: `PairedHostStore.restore()` clears a credential when
+its host metadata is absent. Seed metadata only from the admitted actual device
+and real gateway health, or perform real UI pairing; never fabricate Connected
+state. Real browser/relay proof still requires a source-bound clean export,
+reviewed credential-safe capture, actual API/engine traffic and exact closure.
+The old M1 runner is not the current qualification launcher. Baseline lint and
+typecheck remain required. Changes to E2E/fake-server files retain the explicit
+human-validation requirement in AGENTS.md; this runtime/Node-unit prerequisite
+does not satisfy or remove that gate.

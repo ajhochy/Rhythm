@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { requireAuth } from '../middleware/auth_middleware';
+import { authenticateIfPresent, requireAuth } from '../middleware/auth_middleware';
 import { env } from '../config/env';
 import { AgentWebhookController } from '../controllers/agentWebhookController';
 
@@ -13,7 +13,7 @@ const controller = new AgentWebhookController();
  */
 router.post('/:id/receive', (req, res, next) => controller.receive(req, res, next));
 
-if (!env.agentLocal) router.use(requireAuth);
+router.use(env.agentLocal ? authenticateIfPresent : requireAuth);
 
 router.get('/', (req, res, next) => controller.list(req, res, next));
 router.get('/:id', (req, res, next) => controller.get(req, res, next));

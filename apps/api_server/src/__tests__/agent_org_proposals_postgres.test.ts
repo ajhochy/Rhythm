@@ -378,3 +378,26 @@ describe('AgentOrgProposalsRepository Postgres branch (#1113 sibling)', () => {
     expect(mockGetDb).not.toHaveBeenCalled();
   });
 });
+
+describe('O2 guidance JSON storage parity', () => {
+  beforeEach(() => { vi.resetModules(); mockPoolQuery.mockReset(); mockGetDb.mockClear(); vi.stubEnv('DB_CLIENT', 'postgres'); });
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it('O2-D01 binds the complete guidance JSON through the existing Postgres repository without SQLite access', async () => {
+    // Control: this is already supported storage, not live Postgres or generated-model evidence.
+    const plan = { steps: ['Inspect the reviewed structural change.'], expectedOutcome: 'Only the reviewed change is visible.',
+      rollback: 'Automatic reversal is not established for this control.', risk: 'Human review remains required.' };
+    const provenanceJson = JSON.stringify({ source: 'org-reviewer-evaluated', humanReviewRequired: true,
+      verificationPlanSource: 'org-evaluation-server', verificationPlanVersion: 1, verificationPlan: plan,
+      evaluation: { evaluationId: 'o2-storage-job', originalHash: 'a'.repeat(64), finalCandidateHash: 'b'.repeat(64) } });
+    mockPoolQuery.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [pgRow({ provenance_json: provenanceJson })] });
+    const { AgentOrgProposalsRepository } = await import('../repositories/agent_org_proposals_repository');
+    const result = await new AgentOrgProposalsRepository().createAsync({ kind: 'refine-config', risk: 'high',
+      title: 'O2 storage control', dedupKey: 'o2:storage', provenanceJson });
+    expect(mockGetDb).not.toHaveBeenCalled();
+    expect(mockPoolQuery).toHaveBeenCalledTimes(2);
+    expect(mockPoolQuery.mock.calls[1][0]).toMatch(/INSERT INTO agent_org_proposals/i);
+    expect((mockPoolQuery.mock.calls[1][1] as unknown[]).filter(value => value === provenanceJson)).toHaveLength(1);
+    expect(result.provenanceJson === provenanceJson, 'O2 stored guidance JSON preserves exact bytes').toBe(true);
+  });
+});

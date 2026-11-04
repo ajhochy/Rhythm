@@ -1,7 +1,9 @@
 export type GatewayMode = 'fixture' | 'live';
+import { createLivePendingTriggers } from './pending-triggers';
 export type GatewayService = 'api' | 'engine';
 
 export interface GatewayDomainContracts {
+  pendingTriggers?: ReturnType<typeof createLivePendingTriggers>;
   inspector?: ReturnType<typeof createInspectorGateway>;
   pty?: ReturnType<typeof createLivePtyGateway>;
   tasks?: TaskGateway;
@@ -194,6 +196,7 @@ export function createLiveGateway(config: LiveGatewayConfig, fetcher: Fetcher = 
       permissions: createLivePermissionGateway(apiBase, config.taskToken, localFetcher),
       // Human approval surfaces skip the AGENT_LOCAL bypass and require the cloud bearer (agent_approvals_routes.ts).
       approvals: createLiveApprovalGateway(apiBase, config.taskToken, fetcher),
+      pendingTriggers: createLivePendingTriggers(apiBase, config.taskToken, fetcher),
       delegation: createLiveDelegationGateway(apiBase, config.taskToken, localFetcher),
       mcp: createLiveMcpGateway(apiBase, config.taskToken, localFetcher, config.mcpReady),
       skills: createLiveSkillGateway(apiBase, config.taskToken, localFetcher),

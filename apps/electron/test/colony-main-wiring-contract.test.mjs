@@ -321,6 +321,7 @@ async function ownedSessionVerifierFixture(t, { runtime = 'electron' } = {}) {
       rm: async () => {}, stat: async () => ({}), writeFile: async () => {},
     }
     if (!values && name === 'node:os') values = { tmpdir: () => '/private/tmp', userInfo: () => ({ homedir: '/fixture/home' }) }
+    if (!values && name === './hermes-inbox-main.mjs') values = { ...await import(new URL('../src/hermes-inbox-main.mjs', import.meta.url).href) }
     if (!values) values = { ...await import(name) }
     return new vm.SyntheticModule(Object.keys(values), function () { for (const [key, value] of Object.entries(values)) this.setExport(key, value) }, { context })
   })

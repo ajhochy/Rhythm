@@ -11,6 +11,7 @@ import { useAuthUser } from '../gateway/auth';
 import type { PendingApproval } from '../gateway/approvals';
 import { Splitter } from './Splitter';
 import { displayAccountIdentity } from './accountIdentity';
+import { PendingTriggers } from './PendingTriggers';
 
 type OverlayRect = { height: number; left: number; top: number; width: number };
 
@@ -348,7 +349,7 @@ export function Shell({ route, children }: { route: string; children: React.Reac
       </header>
       <Splitter orientation="horizontal" storageKey="layout.shell.navigation" min={44} max={112} defaultSize={48} onResize={setNavigationHeight} ariaLabel="Resize app navigation" className="shell-navigation-splitter" testId="shell-navigation-resizer" />
       <section className="workspace-surface" aria-label={`${activeLabel} workspace`}>
-        <main id="main-content" tabIndex={-1}>{children}</main>
+        <main id="main-content" tabIndex={-1}><PendingTriggers />{children}</main>
       </section>
       <div ref={toastRef} className="toast" role="status" aria-live="polite" data-visible={toastVisible} data-testid="toast-status"><Icon name="check" size={15} /><span>{toast.message}</span></div>
     </div>

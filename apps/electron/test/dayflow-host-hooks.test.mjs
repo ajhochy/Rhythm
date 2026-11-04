@@ -221,6 +221,7 @@ async function hostRuntime({
     else if (name === './hermes-accounts-main.mjs') values = { createHermesAccountsMain: () => undefined };
     else if (name === './hermes-agent-bridge.mjs') values = { createAgentBridgeHost: () => ({ revokeAll: async () => {}, onRegistrarReady: async () => {}, mintForAttempt: () => ({}) }) };
     else if (name === './hermes-view.mjs') values = { bindHermesViewSupervisor() {}, registerHermesView: () => hermesAdapter };
+    else if (name === './hermes-inbox-main.mjs') values = { ...await import(new URL('../src/hermes-inbox-main.mjs', import.meta.url).href) };
     else if (name === './hermes-desktop-updates.mjs') values = { installHermesDesktopUpdate: async () => ({}) };
     else if (name === './hermes-backend-artifact.mjs') values = { resolveOptionalHermesBackendArtifact: () => undefined };
     else if (name === './colony-host.mjs') values = { registerColonyHost: () => colonyAdapter };
