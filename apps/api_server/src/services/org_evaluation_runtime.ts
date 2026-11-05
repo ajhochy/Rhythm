@@ -639,6 +639,16 @@ export function prepareEvaluationWorkerFilesystem(input: EvaluationWorkerInput):
   cpSync(input.fixtureConfig, configPath, { recursive: true, force: false, errorOnExist: false });
   chmodSync(dbPath, 0o600);
   chmodSync(join(configPath, 'opencode.json'), 0o600);
+  // Candidate appliers rewrite managed skills in this private copy. The
+  // frozen fixture inputs and other copied content keep their original modes.
+  const skillsPath = join(configPath, 'skills');
+  if (lstatSync(skillsPath, { throwIfNoEntry: false })?.isDirectory()) {
+    for (const entry of readdirSync(skillsPath, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const skillPath = join(skillsPath, entry.name, 'SKILL.md');
+      if (lstatSync(skillPath, { throwIfNoEntry: false })?.isFile()) chmodSync(skillPath, 0o600);
+    }
+  }
   return { homePath, dbPath, configPath, workspacePath };
 }
 

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ORG_EVALUATION_PROPOSAL_KINDS } from '../../models/org_evaluation';
 import {
@@ -71,7 +71,11 @@ describe('isolated org evaluation runtime contract', () => {
     const fixtureConfig = join(fixtureRoot, 'opencode-config');
     const fixtureDb = join(fixtureRoot, 'rhythm.db');
     try {
-      mkdirSync(fixtureConfig, { recursive: true });
+      const skillDirectory = join(fixtureConfig, 'skills', 'fixture-skill');
+      const sourceSkill = join(skillDirectory, 'SKILL.md');
+      mkdirSync(skillDirectory, { recursive: true });
+      writeFileSync(sourceSkill, '# Frozen skill\n', { mode: 0o400 });
+      writeFileSync(join(skillDirectory, 'reference.md'), '# Reference\n', { mode: 0o400 });
       writeFileSync(fixtureDb, 'fixture-database');
       writeFileSync(join(fixtureConfig, 'opencode.json'), JSON.stringify({ mcp: { safe: { type: 'local', command: ['true'] } } }));
       chmodSync(fixtureDb, 0o400);
@@ -80,6 +84,16 @@ describe('isolated org evaluation runtime contract', () => {
       expect(readFileSync(prepared.dbPath, 'utf8')).toBe('fixture-database');
       expect(existsSync(join(prepared.homePath, '.config', 'opencode', 'opencode.json'))).toBe(true);
       expect(prepared.dbPath).toContain(workerRoot);
+
+      const workerSkillDirectory = join(prepared.configPath, 'skills', 'fixture-skill');
+      const workerSkill = join(workerSkillDirectory, 'SKILL.md');
+      expect(readFileSync(workerSkill, 'utf8')).toBe('# Frozen skill\n');
+      expect(statSync(workerSkill).mode & 0o777).toBe(0o600);
+      expect(statSync(join(workerSkillDirectory, 'reference.md')).mode & 0o777).toBe(0o400);
+      writeFileSync(workerSkill, '# Candidate skill\n');
+      expect(readFileSync(workerSkill, 'utf8')).toBe('# Candidate skill\n');
+      expect(readFileSync(sourceSkill, 'utf8')).toBe('# Frozen skill\n');
+      expect(statSync(sourceSkill).mode & 0o777).toBe(0o400);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

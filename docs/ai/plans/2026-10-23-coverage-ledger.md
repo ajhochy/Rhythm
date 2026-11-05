@@ -658,3 +658,24 @@ Case 229 (`packaged-w5-cross-transcript-logs.spec.ts:55`) passed its preteardown
 This disproves a blanket claim that finalized trace/evidence contains no private transcript fixture text. It does not demonstrate a real-credential leak, and zero JSON matches do not prove absence of all sensitive data. Reopen only this unproved/overclaimed CROSS-01 artifact-privacy clause; product-log absence also requires a repaired whole-case pass. Preserve narrower historical receipts rather than retroactively asserting that every historical artifact was inspected.
 
 **Inventory accounting:**33 open user-feature rows before,34 after (CROSS-01 privacy reopened); DAYFLOW-01 disappearance/status narrowed, no whole feature closed. Two audit-boundary rows stay separate. The completed run still has exactly33 original inventory markers; no marker/test was added or rewritten during reconciliation.
+
+## 2026-11-04 signed 8818 relay diagnostics and reached Reviewer boundaries
+
+| Row | Passing body and scope | Open clause |
+| --- | --- | --- |
+| `mobile-ai-relay-send-transcript` | W5 uplink at line 34 and unreachable/restart at line 14 assert oversized-payload refusal before execution, exactly one prompt across replay, bounded heartbeat failure, ordered resync, and authenticated `mac_offline` followed by recovery without re-pairing. | Client-visible failure/retry, actual remote gateway, mobile browser transcript, physical phone/APNs. |
+| `mobile-audio-outbox-and-transcript-transport` | W5 uplink asserts one pending outbox row per record, replay order and exact equality to the authoritative transcript, with each record present once. | Native phone voice I/O and microphone permission. |
+| `relay-remote-desktop-attach` | W7 grant hop at line 38 asserts owner and host identity, verifier-only storage and replication, owned projects, forged-token refusal and post-revocation refusal. | Actual web bridge request and stream, main-process grant custody, encrypted persistence, physical deployment. |
+| `CROSS-01` | Signed 187 controlled case asserts transcript presence in real UI, owned API/SQLite and engine, and absence from inspected logs. After close, 87 original files totaling 916,353 bytes had zero exact synthetic sentinels. | Ordinary trace-enabled evidence. The controlled run disabled traces. The 8c finalized trace still contains 32 synthetic sentinel occurrences. |
+| `HERMES-03` | Signed 6b9 with Hermes e4 displayed the controlled approval card and observed presentation ACK. | Native decision, retired nonce, guest rejection and exactly-once host notification. |
+| `self-improvement-proposals-promotion` | Fresh 8818 signed no-model fixture had exactly one ownerless weekly Reviewer with the correct first occurrence. | The canonical paid case stopped at catalog readiness before its trigger. Workflow and create-agent stopped after original-arm formatting failures. Refine-skill reached both arms but loaded original bytes in the changed arm. No new passing pair or paid scan. |
+
+Three fixed relay cases passed with zero retries, 161 identical daily listener
+and ancestry observations, a drained sandbox and closed owned processes. The
+originals are retained in `H/relay-8818f1a50d-originals-7k99rhdq/custody.json`.
+Canonical originals are in
+`H/canonical-8818f1a50d-originals-v3i9g10i/custody.json`. The controlled
+transcript receipt is
+`H/cross-original-admission-1873169e79-ef837570f6f14e429c50e644bbe42583/privacy-verdict.json`.
+The six row edits narrow individual clauses. The inventory's open-row count
+is unchanged.

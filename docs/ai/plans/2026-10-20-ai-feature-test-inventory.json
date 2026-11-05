@@ -1458,8 +1458,8 @@
         "apps/electron/test/hermes-desktop-ownership-live.test.mjs",
         "apps/api_server/src/services/hermes_notify_service.ts"
       ],
-      "coverage": "KEEP boundary/unit tests; ABSENT packaged user-visible approval journey CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w4-companions-hermes.spec.ts:32 and packaged-w6-hermes-notify-api-unavailable.spec.ts:49 passed durable inbox scope/read/ACK and API-outage redelivery/reconnect. Rhythm-side decisions and transport ACKs do not establish child approval display/decision or host notification presentation. CURRENT8c: w4-companions-hermes:32 passed durable scoped inbox and ACK contracts. Outage/reconnect261 failed only final permission-list audit after recorded body/cleanup passed, so earns no fresh whole-case credit. Actual child approval/display and host notification consumer remain missing.",
-      "gapReason": "Unit and service checks do not show the actual embedded Hermes approval and notification outcome in packaged Rhythm.",
+      "coverage": "KEEP boundary/unit tests; ABSENT packaged user-visible approval journey CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w4-companions-hermes.spec.ts:32 and packaged-w6-hermes-notify-api-unavailable.spec.ts:49 passed durable inbox scope/read/ACK and API-outage redelivery/reconnect. Rhythm-side decisions and transport ACKs do not establish child approval display/decision or host notification presentation. CURRENT8c: w4-companions-hermes:32 passed durable scoped inbox and ACK contracts. Outage/reconnect261 failed only final permission-list audit after recorded body/cleanup passed, so earns no fresh whole-case credit. Actual child approval/display and host notification consumer remain missing. Signed 6b9ca8859c with Hermes e4fd138745 displayed the approval card and observed its presentation ACK in the controlled H3 recon.",
+      "gapReason": "The signed controlled case reached display and presentation ACK. The separate native decision and notification assertions have no passing receipt.",
       "requires": [
         "actual packaged apps",
         "synthetic approval/workflow",
@@ -1469,7 +1469,7 @@
       "trackingStatus": "Issue #1540 is open; it covers Rhythm inside Hermes, not the embedded Hermes Desktop tab. Its approval-policy feature is a separate host direction; do not infer it as completed by B3 shipment.",
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "approval displayed and decided inside the embedded Hermes child (no test yet: product gap, bundled Hermes never reads /hermes-notify); notification shown once in the Hermes host UI (no test yet: no host consumes the inbox)",
+      "remaining": "Embedded native approval decision, exact nonce retirement and guest rejection remain unverified. The host notification exactly-once clause remains open.",
       "newTests": [],
       "priority": "P1",
       "backendProofRequired": "Actual pinned Hermes child and gateway/durable session state agree; explicit ownership/privacy before any mutation. Correct owner can decide the displayed approval; notification is associated with durable workflow/session and appears once in the intended host."
@@ -2121,8 +2121,8 @@
         "apps/electron/test/colony-native-frame-contract.test.mjs",
         "apps/electron/test/security-smoke-receipt.test.mjs"
       ],
-      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: Hermes-to-Bot-Crossing-to-same-Hermes retained saved history after the child was hidden beyond its backend timeout. COVERED at c0d04cae37: packaged-w3-companions-hermes.spec.ts:93 no-model, packaged-w4-identity-hermes.spec.ts:26 no-model, packaged-w4-identity-colony.spec.ts:28 no-model, packaged-w5-dayflow-logout.spec.ts:43 no-model, packaged-w5-cross-transcript-logs.spec.ts:55 no-model CURRENT8c: w3-companions-hermes:37,93 passed foreign-frame refusal, owned history, deleted/sibling refusal and source revocation. Hermes identity212 and native logout232 failed. Transcript privacy229 failed final audit; its preteardown plain-UTF8 scan misses finalized ZIP content. Counts-only decompression found32 synthetic transcript-sentinel occurrences; final reportJSON0. Reopen finalized-evidence privacy without implying real-credential leakage or retroactively invalidating narrower historical receipts.",
-      "gapReason": "Historical scoped transition receipts remain. Current broad finalized-evidence privacy claim is overclaimed: the completed trace contains synthetic transcript fixture text beyond the test's preteardown scan. Current Hermes identity and native logout cases also did not pass; source/unit fixes receive no packaged credit.",
+      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: Hermes-to-Bot-Crossing-to-same-Hermes retained saved history after the child was hidden beyond its backend timeout. COVERED at c0d04cae37: packaged-w3-companions-hermes.spec.ts:93 no-model, packaged-w4-identity-hermes.spec.ts:26 no-model, packaged-w4-identity-colony.spec.ts:28 no-model, packaged-w5-dayflow-logout.spec.ts:43 no-model, packaged-w5-cross-transcript-logs.spec.ts:55 no-model CURRENT8c: w3-companions-hermes:37,93 passed foreign-frame refusal, owned history, deleted/sibling refusal and source revocation. Hermes identity212 and native logout232 failed. Transcript privacy229 failed final audit; its preteardown plain-UTF8 scan misses finalized ZIP content. Counts-only decompression found32 synthetic transcript-sentinel occurrences; final reportJSON0. Reopen finalized-evidence privacy without implying real-credential leakage or retroactively invalidating narrower historical receipts. Signed 1873169e79 controlled diagnostic passed with actual UI/API/SQLite/engine transcript presence and runtime-log scanning. Post-close scan inspected 87 original files and 916,353 bytes, with zero exact synthetic sentinels, trace archives or opaque captures.",
+      "gapReason": "The controlled diagnostic verifies the bounded log and evidence surface. Its trace exclusion leaves the ordinary trace claim open. The 8c evidence contained synthetic transcript text.",
       "requires": [
         "actual packaged Rhythm",
         "synthetic sessions/identities",
@@ -2131,7 +2131,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Finalized trace/evidence transcript privacy:8c case229 scans preteardown files and ZIP bytes as UTF8, but finalized decompressed trace contains32 exact synthetic transcript-sentinel occurrences (values not emitted); whole case also failed final audit. Needs an honest artifact boundary and post-finalization verification; product-log absence requires a repaired whole-case pass. No real-credential leak inferred.",
+      "remaining": "Ordinary trace-enabled finalized-evidence privacy remains open. The controlled diagnostic disabled tracing. The 8c finalized trace contained 32 exact synthetic transcript sentinel occurrences. The separate account-switch, native logout and real-credential clauses retain their existing evidence boundaries.",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-companions.spec.ts (real retained-child hidden-interval CROSS)"
       ],
@@ -2678,8 +2678,8 @@
         "apps/api_server/src/__tests__/issue_1387_relay_prompt_convergence_live.test.ts",
         "apps/mobile/tests/e2e/flows.spec.mjs (if present in app/mobile; not Playwright web)"
       ],
-      "coverage": "REDO for real phone/relay behavior. remote-sessions-gateway.spec uses fakeBridge and does not connect to relay. Post-M1 mobile continuity spec stubs API and browser bridge. Sept. 19 connected-phone run is prior physical-device proof, predates this month's changes and does not validate them. No apps/web packaged Playwright can establish physical iOS behavior. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w3-relay-gateway.spec.ts:189 failed dropped-link prompt/attachment; packaged-w5-relay-uplink-hop.spec.ts:28 failed explicitly for missing relayLoopback. No current hop/outbox/ACK/resync proof; physical/mobile/web rendering, microphone permissions, hosted relay, oversized attachment and owned restart remain distinct.",
-      "gapReason": "Mobile UI/device, remote desktop custody and web remote-session gateway are distinct runtime surfaces; browser fake bridge cannot establish relay delivery, accepted send durability or physical notification behavior.",
+      "coverage": "REDO for real phone/relay behavior. remote-sessions-gateway.spec uses fakeBridge and does not connect to relay. Post-M1 mobile continuity spec stubs API and browser bridge. Sept. 19 connected-phone run is prior physical-device proof, predates this month's changes and does not validate them. No apps/web packaged Playwright can establish physical iOS behavior. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w3-relay-gateway.spec.ts:189 failed dropped-link prompt/attachment; packaged-w5-relay-uplink-hop.spec.ts:28 failed explicitly for missing relayLoopback. No current hop/outbox/ACK/resync proof; physical/mobile/web rendering, microphone permissions, hosted relay, oversized attachment and owned restart remain distinct. Signed 8818f1a50d no-model diagnostic passed W5 uplink and restart. The bodies assert an oversized attachment refused before engine execution, one prompt across replay, bounded heartbeat detection, ordered resync, and authenticated mac_offline followed by recovery after the sandbox Mac restarts.",
+      "gapReason": "The real uplink and restart assertions cover the controlled transport. The mobile browser, remote gateway and physical phone remain distinct client surfaces.",
       "requires": [
         "current mobile build on device/simulator",
         "controlled relay disconnect/reconnect",
@@ -2688,7 +2688,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "relay hop through the real uplink: drop, outbox coalescing, half-open/heartbeat redial and in-order resync (pending fix: packaged-w5-relay-uplink-hop.spec.ts:28 failed at 120ff97d53); oversized attachment, uplink restart and unreachable local runtime over the relay hop (no test yet); heartbeat timeout shows a visible failure/retry on the client (no test yet); web remote-session gateway (no test yet); mobile UI transcript rendering (no test yet); physical phone notifications (not automatable here: needs a physical phone and APNs)",
+      "remaining": "Visible heartbeat failure and retry in the client, real web remote-session gateway, mobile browser transcript rendering, and physical phone notifications through APNs remain open.",
       "newTests": [],
       "priority": "P1",
       "backendProofRequired": "UI state and real API/SQLite session/message readback agree with actual engine session/transcript; include reload and exact owned cleanup for writes. Accepted prompt is not lost across offline transition; retransmit is idempotent; transcript switches to live authoritative source; attachment metadata relays while bytes stay on artifact path; heartbeat timeout produces visible failure/retry."
@@ -2814,8 +2814,8 @@
         "apps/web/tests/issue-1374-remote-attach.spec.ts",
         "apps/web/tests/gateway/live.spec.ts"
       ],
-      "coverage": "REDO for actual remote custody/relay. Gateway spec's fakeBridge returns static data and no-op subscription; contract tests verify mapping only. API live relay tests are separate and not packaged browser proof. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w3-relay-gateway.spec.ts:48 and packaged-w6-relay-grants.spec.ts:23 passed direct device pairing/access/revocation and verifier/grant rotation. Gateway:189 and packaged-w5-relay-stream-reconnect.spec.ts:56 failed; packaged-w7-relay-grant-hop.spec.ts:33 failed explicitly for missing relayLoopback. Direct gateway controls are not relay-hop, hosted auth, encrypted custody or second-Mac proof.",
-      "gapReason": "Current test does not exercise encrypted grants, device pairing/revocation, SSE bridge or actual remote host.",
+      "coverage": "REDO for actual remote custody/relay. Gateway spec's fakeBridge returns static data and no-op subscription; contract tests verify mapping only. API live relay tests are separate and not packaged browser proof. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w3-relay-gateway.spec.ts:48 and packaged-w6-relay-grants.spec.ts:23 passed direct device pairing/access/revocation and verifier/grant rotation. Gateway:189 and packaged-w5-relay-stream-reconnect.spec.ts:56 failed; packaged-w7-relay-grant-hop.spec.ts:33 failed explicitly for missing relayLoopback. Direct gateway controls are not relay-hop, hosted auth, encrypted custody or second-Mac proof. Signed 8818f1a50d W7 grant diagnostic passed through the real Mac uplink. The body asserts owner and host identity, verifier-only storage and replication, owned project read, forged-token refusal and revocation.",
+      "gapReason": "The controlled relay test proves the grant protocol and revocation. Main-process remote custody, web SSE and encrypted persistence require separately observed evidence.",
       "requires": [
         "two disposable desktop identities",
         "real relay and secondary attach",
@@ -2823,7 +2823,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "grant issued through the real relay hop rather than a direct 4002 call (no test yet); encrypted-at-rest grant custody (not automatable here: the qualification build stubs safeStorage and disables remote attach, and real custody needs a production cloud session and Keychain); actual remote host (not automatable here: needs a second physical Mac)",
+      "remaining": "Real web client bridge request and stream with a volatile grant still require a sandbox adapter. Encrypted-at-rest grant custody requires a separately admitted safeStorage and account environment. Physical deployment requires a second Mac.",
       "newTests": [],
       "priority": "P1",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Only paired/enabled device can attach; paths are allowlisted; stream reconnect replays without duplicate messages; kill switch denies calls; device revocation closes access."
@@ -3097,8 +3097,8 @@
         "apps/web/tests/pages/agent-tools-list-inspector.spec.ts",
         "apps/web/tests/packaged/packaged-ai-recon.spec.ts:4 (does not observe these surfaces)"
       ],
-      "coverage": "KEEP for gateway request construction and state normalization only; fixture/bridge tests do not prove production proposal ownership, actual deployed status, or downstream promotion result. No packaged user-flow qualification found. CURRENT d570442378 (2026-11-02 sandbox no-model): Five no-model cases passed: packaged-ai-private-org-evaluation.spec.ts:11 settings persistence/honest empty activity; packaged-w3-quality-review-revert.spec.ts O3 apply-once/O8 exact revert/reload recovery; packaged-w5-review-evaluated-proofs.spec.ts:22 seeded O2/malformed refusal/deterministic O6; packaged-w5-review-measurement.spec.ts:67 O5 sweep/guardrails; packaged-w5-review-skill-stale.spec.ts:15 O7 stale-edit refusal. No paid journey/revision/measurement, eight private-engine cases, new refine-skill pair or actual-owner snapshot ran at this revision. Seeded proofs do not establish generated diagnosis; reload recovery is not O9 self-approval authority. Product default tokenLimit 1500000 is not spending authorization; qualification cap remains 100000. CURRENT8c: five no-model cases passed: private-org-evaluation:15 settings/default/config restore, quality-review-revert:47 config apply-once/cancel/exact revert, review-evaluated-proofs:22 seeded proof/refusals/revision, review-measurement:67 real expired-monitoring sweep, review-skill-stale:15 stale-file refusal. Only scoped O2/O3/O5/O6/O7/O8/configuration proof; paid/model/private-engine/actual-owner work unrun.",
-      "gapReason": "Current test calls the gateway with mocked fetch and static state; product controls can look correct while remote/local state is rejected or deployment remains pending.",
+      "coverage": "KEEP for gateway request construction and state normalization only; fixture/bridge tests do not prove production proposal ownership, actual deployed status, or downstream promotion result. No packaged user-flow qualification found. CURRENT d570442378 (2026-11-02 sandbox no-model): Five no-model cases passed: packaged-ai-private-org-evaluation.spec.ts:11 settings persistence/honest empty activity; packaged-w3-quality-review-revert.spec.ts O3 apply-once/O8 exact revert/reload recovery; packaged-w5-review-evaluated-proofs.spec.ts:22 seeded O2/malformed refusal/deterministic O6; packaged-w5-review-measurement.spec.ts:67 O5 sweep/guardrails; packaged-w5-review-skill-stale.spec.ts:15 O7 stale-edit refusal. No paid journey/revision/measurement, eight private-engine cases, new refine-skill pair or actual-owner snapshot ran at this revision. Seeded proofs do not establish generated diagnosis; reload recovery is not O9 self-approval authority. Product default tokenLimit 1500000 is not spending authorization; qualification cap remains 100000. CURRENT8c: five no-model cases passed: private-org-evaluation:15 settings/default/config restore, quality-review-revert:47 config apply-once/cancel/exact revert, review-evaluated-proofs:22 seeded proof/refusals/revision, review-measurement:67 real expired-monitoring sweep, review-skill-stale:15 stale-file refusal. Only scoped O2/O3/O5/O6/O7/O8/configuration proof; paid/model/private-engine/actual-owner work unrun. Signed 8818f1a50d fresh fixture had exactly one ownerless weekly Reviewer with its correct first run. The paid canonical case reached that assertion and then failed catalog readiness before trigger. Workflow and create-agent reached original arms but failed exact output format. Refine-skill reached both arms and the candidate loaded the original skill body hash.",
+      "gapReason": "The fresh schedule and scoped paid failures provide separate evidence. A passing actual scan and successful original/candidate pair still need their own receipts.",
       "requires": [
         "disposable owner proposal and live local/cloud boundaries",
         "explicit confirmation path",
@@ -3110,7 +3110,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "O1 real Reviewer scan and positive improvement: paid synthetic journey packaged-ai-private-org-evaluation-journey.spec.ts:30 and actual-owner snapshot are unrun at8c0a6a94a1; exact scan cardinality, already-fixed/injection controls, signed reads of both source sessions, unrelated-target immutability and canonical ownerless-seed execution remain unproved. O9 reviewer self-approval authority/refusal remains a user policy decision with no behavioral proof; reload recovery does not decide it. O10 new-skill/executable-test generation is outside implemented Org Reviewer scope.",
+      "remaining": "O1 paid Reviewer scan, already-fixed/injection controls, signed reads of both source sessions and canonical ownerless execution remain unproved. Actual-owner snapshot and passing paired kind coverage remain open. O9 self-approval remains a user policy decision. O10 new-skill/executable-test generation is outside implemented Reviewer scope.",
       "newTests": [],
       "priority": "P0",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Review decisions map to exact selected proposal/run; write/enable mutation requires explicit confirmation; malformed or unsupported verdicts fail closed; deployment status is visible and not inferred from accepted request."
@@ -3508,8 +3508,8 @@
         "apps/mobile/tests/chat/transcript-streaming.test.ts (component/provider tests)",
         "apps/mobile/tests/relay-transport-contract.test.ts (contract fixture)"
       ],
-      "coverage": "KEEP source/unit tests; durable delivery and device audio end-to-end REDO/ABSENT. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w3-relay-gateway.spec.ts:189 failed and packaged-w5-relay-uplink-hop.spec.ts:28 was a missing-relayLoopback boundary failure. No new outbox/coalescing/ordered resync proof; physical voice and microphone-permission boundaries remain separate.",
-      "gapReason": "Outbox/repository and transcript fixture tests do not establish paired-device relay retries or native audio behavior.",
+      "coverage": "KEEP source/unit tests; durable delivery and device audio end-to-end REDO/ABSENT. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w3-relay-gateway.spec.ts:189 failed and packaged-w5-relay-uplink-hop.spec.ts:28 was a missing-relayLoopback boundary failure. No new outbox/coalescing/ordered resync proof; physical voice and microphone-permission boundaries remain separate. Signed 8818f1a50d W5 uplink diagnostic passed. The body asserts one pending outbox row per record, increasing resync order, exactly one replay of each transcript record, and exact equality to the authoritative desktop transcript.",
+      "gapReason": "The controlled real relay proves outbox and transcript delivery. Native audio and microphone permission remain untested.",
       "requires": [
         "paired test device/build",
         "isolated relay/API",
@@ -3517,7 +3517,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "one outbox item per live record and ordered transcript streaming across relay reconnect (pending fix: packaged-w5-relay-uplink-hop.spec.ts:28 failed at 120ff97d53); native voice I/O and mic-permission denial (not automatable here: needs a physical phone)",
+      "remaining": "Native voice I/O and microphone-permission denial require a physical phone.",
       "newTests": [],
       "priority": "P2",
       "backendProofRequired": "UI state and real API/SQLite session/message readback agree with actual engine session/transcript; include reload and exact owned cleanup for writes. Retries preserve one pending outbox item per live record; voice input/output and transcript streaming remain ordered across relay reconnect."

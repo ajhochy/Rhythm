@@ -454,6 +454,7 @@ function skillPairFixture(kind: SkillPairKind, nonce: string) {
   const changeJson = JSON.stringify(workflow ? { skillName, concreteFix } : { skillName, priorBody: originalBody, revisedBody });
   const task = { key: workflow ? 'workflow-next-actions' : 'skill-status',
     prompt: workflow ? 'Load skill ' + skillName + ' with the skill tool, then produce the next-action list for these tasks: ' + JSON.stringify(entries)
+      + '. The complete visible response must be only the raw compact JSON array. Do not use Markdown, code fences, or commentary before or after the tool call.'
       : 'Load skill ' + skillName + " with the skill tool, then perform its status check. Return only the skill's prescribed response.",
     outputIncludes: [changedOutput], outputExcludes: [originalOutput] };
   return { skillName, description, originalBody, revisedBody, originalOutput, changedOutput, changeJson, task };
@@ -705,7 +706,8 @@ async function runCreateAgentPair(): Promise<void> {
   const originalOutput = JSON.stringify(tasks.map(item => item.id));
   const changedOutput = JSON.stringify(tasks.filter(item => !item.completed).map(item => item.id));
   const task = { key: 'created-agent-next-actions',
-    prompt: 'Return the next-action list for these tasks using your profile instructions: ' + JSON.stringify(tasks),
+    prompt: 'Return the next-action list for these tasks using your profile instructions: ' + JSON.stringify(tasks)
+      + '. The complete response must be only the raw compact JSON array. Do not use Markdown, code fences, or explanation.',
     outputIncludes: [changedOutput], outputExcludes: [originalOutput] };
   const frozenTask = JSON.stringify(task);
   const expectedTaskFixtureHash = sha256(JSON.stringify({ key: task.key, prompt: task.prompt }));
