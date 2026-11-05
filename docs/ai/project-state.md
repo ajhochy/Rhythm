@@ -59,9 +59,13 @@ The user authorized a sandbox-only usage input to verify provider percentage
 semantics, including 75% used becoming 25% remaining. Implementation and
 verification remain pending. See the [decision](decisions/2026-11-05-sandbox-usage-test-input.md).
 
+The user authorized sandbox compatibility testing for Dayflow 2.7.5 and
+adding it to supported versions after those checks pass. Testing and the
+version update remain pending. See the [decision](decisions/2026-11-05-dayflow-275-conditional-support.md).
+
 ## Pending decisions
 
-Dayflow 2.7.5 and account-switch consent, relay expiry, and projects
+Dayflow account-switch consent, relay expiry, and projects
 owner/hosted-title/Gallery/reattach policy remain pending.
 
 [Exact results and every remaining boundary](runs/2026-11-04-sandbox-final-validation.md)
