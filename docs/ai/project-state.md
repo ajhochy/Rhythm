@@ -83,8 +83,15 @@ Images created by the AI within a project should automatically appear in
 that project's Gallery. Implementation review and verification remain
 pending. See the [decision](decisions/2026-11-05-generated-images-gallery.md).
 
-## Pending decisions
+Conversation connections should recover automatically to the same
+authorized conversation and restore its history. Implementation review
+and verification remain pending. See the
+[decision](decisions/2026-11-05-conversation-reconnection.md).
 
-Conversation reattach policy remains pending.
+## Next work
+
+All decisions listed in the handoff have responses recorded above.
+Implement and verify the approved behavior in the isolated qualification
+sandbox, beginning with human approval for self-improvement changes.
 
 [Exact results and every remaining boundary](runs/2026-11-04-sandbox-final-validation.md)
