@@ -189,6 +189,7 @@ async function composedInboxMainFixture(t, { signedIn = true } = {}) {
     './qualification-model-loan.mjs': { armQualificationModelLoanDeadline: () => deny('model loan') },
     './hermes-desktop-updates.mjs': { installHermesDesktopUpdate: () => deny('update install') },
     './hermes-backend-artifact.mjs': { resolveOptionalHermesBackendArtifact: () => undefined },
+    './qualification-save-target.mjs': { createQualificationSaveTarget: () => deny('qualification save') },
     './colony-host.mjs': { registerColonyHost: () => ({ activateProfile: async () => {}, invalidateProfile: async () => {}, dispose: async () => {} }) },
     './colony-smoke.mjs': { runColonySmoke: () => deny('Colony launch') },
     './dayflow-desktop.mjs': { createDayflowDesktopHost: () => ({}), registerDayflowDesktopIpc() {} },

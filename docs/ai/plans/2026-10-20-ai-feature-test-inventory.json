@@ -1459,7 +1459,7 @@
         "apps/api_server/src/services/hermes_notify_service.ts"
       ],
       "coverage": "KEEP boundary/unit tests; ABSENT packaged user-visible approval journey CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w4-companions-hermes.spec.ts:32 and packaged-w6-hermes-notify-api-unavailable.spec.ts:49 passed durable inbox scope/read/ACK and API-outage redelivery/reconnect. Rhythm-side decisions and transport ACKs do not establish child approval display/decision or host notification presentation. CURRENT8c: w4-companions-hermes:32 passed durable scoped inbox and ACK contracts. Outage/reconnect261 failed only final permission-list audit after recorded body/cleanup passed, so earns no fresh whole-case credit. Actual child approval/display and host notification consumer remain missing. Signed 6b9ca8859c with Hermes e4fd138745 displayed the approval card and observed its presentation ACK in the controlled H3 recon. CURRENT 152368: Native H3 v8 joined the owned embedded card, macOS Reject action, retired nonce, authoritative owner, guest rejection, and presentation ACK.",
-      "gapReason": "The native decision is covered for the controlled rejection fixture. The same run did not assert an exactly-once workflow notification in the host.",
+      "gapReason": "The controlled native rejection and legacy inbox workflow completion each passed their scoped cases. V2 subscription presentation and isolation across distinct Hermes conversations remain open.",
       "requires": [
         "actual packaged apps",
         "synthetic approval/workflow",
@@ -1469,7 +1469,7 @@
       "trackingStatus": "Issue #1540 is open; it covers Rhythm inside Hermes, not the embedded Hermes Desktop tab. Its approval-policy feature is a separate host direction; do not infer it as completed by B3 shipment.",
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Exactly-once notification in the intended Hermes host remains unverified.",
+      "remaining": "V2 subscription presentation and ACK, and isolation across distinct Hermes conversations, remain unverified.",
       "newTests": [],
       "priority": "P1",
       "backendProofRequired": "Actual pinned Hermes child and gateway/durable session state agree; explicit ownership/privacy before any mutation. Correct owner can decide the displayed approval; notification is associated with durable workflow/session and appears once in the intended host."
@@ -2679,7 +2679,7 @@
         "apps/mobile/tests/e2e/flows.spec.mjs (if present in app/mobile; not Playwright web)"
       ],
       "coverage": "REDO for real phone/relay behavior. remote-sessions-gateway.spec uses fakeBridge and does not connect to relay. Post-M1 mobile continuity spec stubs API and browser bridge. Sept. 19 connected-phone run is prior physical-device proof, predates this month's changes and does not validate them. No apps/web packaged Playwright can establish physical iOS behavior. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w3-relay-gateway.spec.ts:189 failed dropped-link prompt/attachment; packaged-w5-relay-uplink-hop.spec.ts:28 failed explicitly for missing relayLoopback. No current hop/outbox/ACK/resync proof; physical/mobile/web rendering, microphone permissions, hosted relay, oversized attachment and owned restart remain distinct. Signed 8818f1a50d no-model diagnostic passed W5 uplink and restart. The bodies assert an oversized attachment refused before engine execution, one prompt across replay, bounded heartbeat detection, ordered resync, and authenticated mac_offline followed by recovery after the sandbox Mac restarts.",
-      "gapReason": "The real uplink and restart assertions cover the controlled transport. The mobile browser, remote gateway and physical phone remain distinct client surfaces.",
+      "gapReason": "The real uplink and restart assertions cover controlled transport. Signed browser v8 ran with zero page errors and failed the guard after 15 unadmitted GET requests. The mobile browser, remote gateway and physical phone remain distinct client surfaces.",
       "requires": [
         "current mobile build on device/simulator",
         "controlled relay disconnect/reconnect",
@@ -3098,7 +3098,7 @@
         "apps/web/tests/packaged/packaged-ai-recon.spec.ts:4 (does not observe these surfaces)"
       ],
       "coverage": "KEEP for gateway request construction and state normalization only; fixture/bridge tests do not prove production proposal ownership, actual deployed status, or downstream promotion result. No packaged user-flow qualification found. CURRENT d570442378 (2026-11-02 sandbox no-model): Five no-model cases passed: packaged-ai-private-org-evaluation.spec.ts:11 settings persistence/honest empty activity; packaged-w3-quality-review-revert.spec.ts O3 apply-once/O8 exact revert/reload recovery; packaged-w5-review-evaluated-proofs.spec.ts:22 seeded O2/malformed refusal/deterministic O6; packaged-w5-review-measurement.spec.ts:67 O5 sweep/guardrails; packaged-w5-review-skill-stale.spec.ts:15 O7 stale-edit refusal. No paid journey/revision/measurement, eight private-engine cases, new refine-skill pair or actual-owner snapshot ran at this revision. Seeded proofs do not establish generated diagnosis; reload recovery is not O9 self-approval authority. Product default tokenLimit 1500000 is not spending authorization; qualification cap remains 100000. CURRENT8c: five no-model cases passed: private-org-evaluation:15 settings/default/config restore, quality-review-revert:47 config apply-once/cancel/exact revert, review-evaluated-proofs:22 seeded proof/refusals/revision, review-measurement:67 real expired-monitoring sweep, review-skill-stale:15 stale-file refusal. Only scoped O2/O3/O5/O6/O7/O8/configuration proof; paid/model/private-engine/actual-owner work unrun. Signed 8818f1a50d fresh fixture had exactly one ownerless weekly Reviewer with its correct first run. The paid canonical case reached that assertion and then failed catalog readiness before trigger. Workflow and create-agent reached original arms but failed exact output format. Refine-skill reached both arms and the candidate loaded the original skill body hash. Signed 152368 refine-skill passed with different actual engine skill-load hashes and scores of 0 then 1. Signed 769a7aaee8 proved the controlled signed-read boundary for two owned source transcripts. Its distinct paid canonical cycle reached the signed ownerless trigger and qualified the broken child, but failed the exact job set.",
-      "gapReason": "The paid canonical cycle qualified the broken profile and created an inconclusive child for the already-fixed profile. Only the broken child linked a proposal. A fresh full pass is required.",
+      "gapReason": "Signed 6439bb3dd0 passed the canonical Playwright behavior for the broken and already-fixed targets. The post-test loan source digest check failed and the fixture was retained.",
       "requires": [
         "disposable owner proposal and live local/cloud boundaries",
         "explicit confirmation path",
@@ -3110,7 +3110,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Canonical Reviewer must omit an already-fixed target before child evaluation. Injection controls, actual-owner snapshot and the remaining paired kinds need their own passing receipts. O9 self-approval remains a user policy decision. O10 new-skill/executable-test generation is outside implemented Reviewer scope.",
+      "remaining": "Canonical loan custody, unattended weekly cadence, injection controls, actual-owner snapshot, ordinary approval and promotion, and remaining kind comparisons need separate passing receipts. O9 self-approval remains a user policy decision. O10 new-skill and executable-test generation remain outside implemented Reviewer scope.",
       "newTests": [],
       "priority": "P0",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Review decisions map to exact selected proposal/run; write/enable mutation requires explicit confirmation; malformed or unsupported verdicts fail closed; deployment status is visible and not inferred from accepted request."

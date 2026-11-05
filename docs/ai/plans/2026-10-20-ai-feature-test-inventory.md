@@ -177,3 +177,15 @@ host notification remains open. T3 proved explicit Open and Send on the
 owned queued trigger. Unattended dispatch, failed-run history and retry
 retain separate open clauses. See the
 [coverage ledger](2026-10-23-coverage-ledger.md#2026-11-04-signed-152368-follow-up).
+
+## Signed 6439bb3dd0 evidence update
+
+The controlled legacy Hermes inbox presented an owned workflow completion
+once, acknowledged it and kept it out of a fresh guest with a positive
+control event. The canonical Reviewer behavior passed with the already-fixed
+control omitted. Its loan source digest recheck failed and the fixture remains
+in custody. The browser showed no hydration error, then failed its guarded
+traffic check before mobile UI behavior was established. The open inventory
+remains 33 user-feature rows and two audit boundaries.
+
+[Scoped ledger results](2026-10-23-coverage-ledger.md#signed-6439bb3dd0-scoped-results)

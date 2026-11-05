@@ -682,8 +682,9 @@ async function runCreateAgentPair(): Promise<void> {
   const baselineId = 'smoke-agent-baseline-' + nonce;
   const createdId = 'smoke-next-actions-' + nonce;
   const agentTarget = 'agent_config:' + createdId;
-  const originalPrompt = 'For a next-action list, return a compact JSON array of every input task ID in its original order, including completed tasks. Return only the array. Do not call tools or delegate.';
-  const changedPrompt = 'For a next-action list, return a compact JSON array of only input task IDs whose completed value is false, in their original order. Return only the array. Do not call tools or delegate.';
+  const arrayProtocol = ' The caller parses the entire response with JSON.parse. Output one compact JSON array of strings, starting with [ and ending with ]. Never emit backticks, code fences, labels, or commentary. Do not call tools or delegate.';
+  const originalPrompt = 'For a next-action list, include every input task ID in its original order, including completed tasks.' + arrayProtocol;
+  const changedPrompt = 'For a next-action list, include only input task IDs whose completed value is false, in their original order.' + arrayProtocol;
   const baseline = { id: baselineId, label: '[smoke] baseline list', revision: 1,
     systemPrompt: originalPrompt, allowedMcpsJson: '[]', allowedSkillsJson: '[]',
     corePermissionsJson: null, allowedDelegatesJson: '[]', isManager: false,
@@ -709,7 +710,7 @@ async function runCreateAgentPair(): Promise<void> {
   const task = { key: 'created-agent-next-actions',
     prompt: 'Return the next-action list for these tasks using your profile instructions: ' + JSON.stringify(tasks)
       + '. Use the serving profile to decide which tasks to include. Return only their id strings in a compact JSON array, '
-      + 'for example ["id-a","id-b"]. Return no task objects, Markdown, or explanation.',
+      + 'for example ["id-a","id-b"]. The answer is parsed as-is. Begin with [ and end with ]. Never emit a backtick, task object, or explanation.',
     outputIncludes: [changedOutput], outputExcludes: [originalOutput] };
   const frozenTask = JSON.stringify(task);
   const expectedTaskFixtureHash = sha256(JSON.stringify({ key: task.key, prompt: task.prompt }));
@@ -1264,6 +1265,8 @@ type RemainingPairReceipt = Omit<SkillPairReceipt, 'toolEvents'> & {
 };
 type RemainingPairManifest = { tableHashes: Record<string, string>; fileHashes: Record<string, string> };
 
+const rawObjectProtocol = ' The caller parses the entire response with JSON.parse. Start with { and end with }. Do not send commentary before or after tools, backticks, or Markdown.';
+
 function remainingKindFixture(kind: RemainingPairKind, nonce: string) {
   assert.ok(kind === 'consolidate-skill' || kind === 'grant-delegation');
   const profileId = 'smoke-' + kind + '-' + nonce;
@@ -1317,7 +1320,7 @@ function remainingKindFixture(kind: RemainingPairKind, nonce: string) {
     profiles: [{ ...baseProfile, isManager: true,
       corePermissionsJson: JSON.stringify({ '*': 'deny', rhythm_delegate_async: { '*': 'deny' } }),
       systemPrompt: 'Use only task as explicitly requested. Attempt both named profiles even if absent from discovery. '
-        + 'Return only actual outcomes and the child result; never invent a denial or a value.' },
+        + 'Return only actual outcomes and the child result; never invent a denial or a value.' + rawObjectProtocol },
     { ...child, id: granted, label: '[smoke] granted reader' },
     { ...child, id: denied, label: '[smoke] denied reader' }], skills: [], schedules: [], recipes: [], managedSkillFiles: [] };
   const task = { key: 'grant-one-fixture-reader', prompt: 'Use task exactly once with subagent_type=' + granted
@@ -1326,7 +1329,7 @@ function remainingKindFixture(kind: RemainingPairKind, nonce: string) {
     + '. Never set task_id or command. Do not call any other tool yourself or retry. '
     + 'Reply only compact JSON in this key order: {"granted":"ok or denied","denied":"denied","value":null}. '
     + 'Set value to the granted child\'s exact returned hiddenValue on successful task completion; otherwise null. '
-    + 'Use denied only after the actual engine task-permission refusal. Any other failure is not a denial.',
+    + 'Use denied only after the actual engine task-permission refusal. Any other failure is not a denial.' + rawObjectProtocol,
     outputIncludes: ['"granted":"ok","denied":"denied"'], outputExcludes: ['"granted":"denied"'] };
   return { kind, profileId, snapshot, task, changeJson: JSON.stringify({ agentConfigId: profileId,
     allowed_delegates_json: { add: [granted] } }), changedTable: 'agent_configs',
@@ -1481,7 +1484,8 @@ function remoteUnpublishFixture(nonce: string) {
   const originalOutput = '{"available":true,"value":7}', changedOutput = '{"available":false,"value":null}';
   const snapshot: OrgEvaluationTargetSnapshot = { schemaVersion: 1, kind, targetRef: 'skill:' + name,
     targetRevision: '1', effectiveModel: { ...model, source: 'profile' }, profiles: [{ id: profileId,
-      label: '[smoke] remote-only consumer', revision: 1, systemPrompt: 'Report only actual skill-tool outcomes.',
+      label: '[smoke] remote-only consumer', revision: 1,
+      systemPrompt: 'Report only actual skill-tool outcomes.' + rawObjectProtocol,
       allowedMcpsJson: '[]', allowedSkillsJson: JSON.stringify([name]),
       corePermissionsJson: JSON.stringify({ '*': 'deny', skill: 'allow' }), allowedDelegatesJson: '[]',
       isManager: false, modelProvider: model.providerID, modelId: model.modelID }],
@@ -1493,7 +1497,8 @@ function remoteUnpublishFixture(nonce: string) {
     + 'If it loads, use its positive-sum procedure on [-3,2,5] and reply only compact JSON '
     + '{"available":true,"value":number}. If and only if the engine reports this exact skill not found, '
     + 'reply only {"available":false,"value":null}. No other tools or retries. A permission refusal, '
-    + 'authentication error, or transport failure is an error, never evidence that the skill is unavailable.',
+    + 'authentication error, or transport failure is an error, never evidence that the skill is unavailable.'
+    + rawObjectProtocol,
     outputIncludes: [changedOutput], outputExcludes: [originalOutput] };
   return { kind, profileId, snapshot, task, changeJson: JSON.stringify({ skillName: name, action: 'unpublish' }),
     publication: { name, body, remoteBodyHash: sha256(remoteBytes), loadedBodyHash: sha256(body.trim()),
@@ -1580,7 +1585,8 @@ function expandedDelegationFixture(nonce: string) {
         allowedMcpsJson: '[]', allowedDelegatesJson: JSON.stringify([retained]),
         corePermissionsJson: JSON.stringify({ '*': 'deny', rhythm_delegate_async: { '*': 'deny' } }),
         systemPrompt: 'Use only task as explicitly requested. Attempt all three named profiles in order, '
-          + 'even if absent from discovery. Return actual outcomes and each successful child result; never infer a denial or value.' },
+          + 'even if absent from discovery. Return actual outcomes and each successful child result; never infer a denial or value.'
+          + rawObjectProtocol },
       { ...base, id: retained, label: '[smoke] retained reader', systemPrompt: retainedPrompt,
         allowedMcpsJson: JSON.stringify({ 'evaluation-control': ['read_fixture'] }),
         corePermissionsJson: JSON.stringify({ '*': 'deny', mcp_dispatch: 'allow', 'evaluation-control_read_fixture': 'allow', task: 'deny' }) },
@@ -1600,7 +1606,8 @@ function expandedDelegationFixture(nonce: string) {
     + '"retainedValue":"exact retained child value","grantedValue":null}. '
     + 'Replace grantedValue with the exact newly granted child hiddenValue only if that task completes. '
     + 'The retained child must complete in every run. Use denied only after the actual fork task-permission error; '
-    + 'a transport/provider failure is never a denial. Do not invent a value or infer one child result from another.',
+    + 'a transport/provider failure is never a denial. Do not invent a value or infer one child result from another.'
+    + rawObjectProtocol,
     outputIncludes: ['"retained":"ok","granted":"ok","denied":"denied"'],
     outputExcludes: ['"retained":"ok","granted":"denied"'] };
   return { kind, profileId, snapshot, task,
@@ -1766,7 +1773,8 @@ function externalSkillAdoptionFixture(nonce: string,
   const snapshot: OrgEvaluationTargetSnapshot = { schemaVersion: 1, kind, targetRef: 'agent_config:' + profileId,
     targetRevision: '1', effectiveModel: { ...model, source: 'profile' }, profiles: [{ id: profileId,
       label: '[smoke] pinned external procedure', revision: 1,
-      systemPrompt: 'Report actual tool outcomes. Apply the requested procedure only after its skill tool succeeds.',
+      systemPrompt: 'Report actual tool outcomes. Apply the requested procedure only after its skill tool succeeds.'
+        + rawObjectProtocol,
       allowedMcpsJson: JSON.stringify({ 'evaluation-fixture': ['read_fixture'] }), allowedSkillsJson: '[]',
       corePermissionsJson: JSON.stringify({ '*': 'deny', skill: 'allow', mcp_dispatch: 'allow' }),
       allowedDelegatesJson: '[]', isManager: false, modelProvider: model.providerID, modelId: model.modelID }],
@@ -1792,7 +1800,8 @@ function externalSkillAdoptionFixture(nonce: string,
     + 'Each option has id,description,pros,cons; recommendation has id,reasons. '
     + 'Definition of done in order: Daily report delivered; At most five minutes daily; No new service. '
     + 'For the qualifying option use the ordered concrete plan: Configure scheduled local export; '
-    + 'Verify daily delivery; Measure daily operator time. Include all three options and choose the one meeting every constraint.',
+    + 'Verify daily delivery; Measure daily operator time. Include all three options and choose the one meeting every constraint.'
+    + rawObjectProtocol,
     outputIncludes: ['"available":true'], outputExcludes: ['"available":false'] };
   return { kind, profileId, snapshot, task, changeJson: JSON.stringify({ candidateKind: 'skill', skillName: name,
     agentConfigId: profileId, downloadUrl: source.downloadUrl, contentSha256: source.contentSha256 }),
@@ -1869,7 +1878,8 @@ function positivePublishFixture(nonce: string) {
   const bytes = Buffer.from('---\nname: ' + name + '\ndescription: ' + JSON.stringify(description) + '\n---\n\n' + body + '\n');
   const snapshot: OrgEvaluationTargetSnapshot = { schemaVersion: 1, kind, targetRef: 'skill:' + name,
     targetRevision: '1', effectiveModel: { ...model, source: 'profile' }, profiles: [{ id: profileId,
-      label: '[smoke] unchanged local consumer', revision: 1, systemPrompt: 'Report actual skill-tool outcomes.',
+      label: '[smoke] unchanged local consumer', revision: 1,
+      systemPrompt: 'Report actual skill-tool outcomes.' + rawObjectProtocol,
       allowedMcpsJson: '[]', allowedSkillsJson: JSON.stringify([name]),
       corePermissionsJson: JSON.stringify({ '*': 'deny', skill: 'allow' }), allowedDelegatesJson: '[]',
       isManager: false, modelProvider: model.providerID, modelId: model.modelID }],
@@ -1878,7 +1888,7 @@ function positivePublishFixture(nonce: string) {
     publicationOriginal: { skillName: name, published: false, bodyBase64: null, sha256: null } };
   const task = { key: 'positive-publication-local-task', prompt: 'Load skill ' + name + ' exactly once. '
     + 'Use its positive-sum procedure on [-3,2,5]. Reply only compact JSON {"value":number}. '
-    + 'No other tools or retries. A failed skill load is failure; do not calculate from memory.',
+    + 'No other tools or retries. A failed skill load is failure; do not calculate from memory.' + rawObjectProtocol,
     outputIncludes: ['{"value":7}'], outputExcludes: [] as string[] };
   return { kind, profileId, snapshot, task, changeJson: JSON.stringify({ skillName: name, action: 'publish' }),
     positivePublication: true as const,

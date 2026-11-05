@@ -524,6 +524,24 @@ export const test = packagedTest.extend<{ tasks: OwnedRecords; sessions: OwnedRe
   engineColdStart: [async ({ packaged }, use) => {
     void packaged;
     await waitForApiEngineReadiness(API, { timeoutMs: 150_000, requireBridge: true });
+    const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
+    if (process.env.RHYTHM_QUALIFICATION_SANDBOX === '1' && process.env.RHYTHM_FEATURE_MODEL === '1' && manifestPath) {
+      const { manifest } = readQualificationFixture(manifestPath, expectedRevision);
+      const actor = manifest.syntheticActor;
+      const loan = actor?.modelLoan;
+      if (actor && loan) {
+        const provider = loan.provider ?? 'openai';
+        expect(['openai', 'anthropic']).toContain(provider);
+        expect(loan.stopAt, 'The fixture loan must still be active').toBeGreaterThan(Date.now());
+        const api = new ObservedApi(API, { authorization: `Bearer ${readFileSync(actor.tokenPath, 'utf8')}` });
+        // Runtime health can precede the first authorized provider catalog.
+        // Warm the read before the case audit without changing visibility or model policy.
+        await expect.poll(async () => {
+          const rows = await api.json<Array<{ provider: string; authorized: boolean; available?: boolean | 'unknown' }>>('/agents/models/catalog/full');
+          return rows.some(row => row.provider === provider && row.authorized === true && row.available !== false);
+        }, { timeout: 15_000, intervals: [250, 500, 1_000], message: 'The exact loaned provider must be authorized before the case starts' }).toBe(true);
+      }
+    }
     await use();
   }, { scope: 'worker', auto: true, timeout: 180_000 }],
   tasks: async ({ page }, use) => { const records = new OwnedRecords(page, 'tasks'); try { await use(records); } finally { await records.cleanup(); } },

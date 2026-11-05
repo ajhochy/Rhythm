@@ -215,6 +215,7 @@ async function hostRuntime({
     };
     else if (name === './manual-workstreams-preference.mjs') values = { createManualWorkstreamsPreference: () => ({ load: () => false, save: async () => false }), manualWorkstreamsPreferenceStatus: () => ({}) };
     else if (name === './production-api-config.mjs') values = { createProductionApiConfig: () => ({ load: () => 'https://example.invalid' }), createProductionApiSetHandler: () => () => {} };
+    else if (name === './qualification-save-target.mjs') values = { createQualificationSaveTarget() { throw new Error('Unexpected qualification save'); } };
     else if (name === './runtime-config.mjs') values = { resolveGoogleDesktopClientId: () => '' };
     else if (name === './security-smoke-receipt.mjs') values = { validateSecuritySmokeReceipt: () => ({ ok: true }) };
     else if (name === './hermes-accounts-auth.mjs') values = { createAccountsAuthState: () => accountsAuth };

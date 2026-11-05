@@ -24,10 +24,32 @@ type Artifact = { id: string; title: string; ownerUserId: number; visibility: st
   state: { kind?: string; projectId?: string; runId?: string; discussionSessionId?: string; versions?: Array<{ version: number; runId: string; headings: string[] }>; comments?: unknown[] } };
 
 const label = (ref: Ref) => `${ref.providerId}/${ref.modelId}`;
+const affordableResearchModel = (modelId: string) => !/(pro|opus|fast)/i.test(modelId);
+
+const researchTest = test.extend<{}, { researchCatalogReady: void }>({
+  researchCatalogReady: [async ({ engineColdStart }, use) => {
+    void engineColdStart;
+    if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1')
+      throw new Error('UNVERIFIED: exact disposable synthetic actor and bounded research loan required');
+    const { api, manifest } = privateActor();
+    const loan = manifest.syntheticActor?.modelLoan;
+    expect(loan && loan.stopAt - Date.now() >= 7 * 60_000, 'The research loan must retain its seven-minute minimum').toBe(true);
+    const provider = loan!.provider === 'anthropic' ? 'anthropic' : 'openai';
+    // Match the live picker source and filter. The case still chooses both
+    // model IDs through the rendered controls and checks what served each stage.
+    await expect.poll(async () => {
+      const rows = await api.json<Array<{ provider: string; modelId: string; authorized: boolean; available?: boolean | 'unknown' }>>('/agents/models/catalog');
+      return new Set(rows.filter(row => row.provider === provider && row.authorized === true &&
+        row.available !== false && row.modelId && affordableResearchModel(row.modelId)).map(row => row.modelId)).size;
+    }, { timeout: 15_000, intervals: [250, 500, 1_000], message: 'Two distinct affordable models must be visible in the signed research picker catalog' })
+      .toBeGreaterThanOrEqual(2);
+    await use();
+  }, { scope: 'worker', auto: true, timeout: 30_000 }],
+});
 function chooseModels(values: string[], provider: string): { lead: Ref; researcher: Ref } {
   const refs = values.filter(value => value.startsWith(`${provider}/`)).map(value => ({ providerId: provider, modelId: value.slice(provider.length + 1) }));
   // Keep the budget minimal: prefer the documented inexpensive researcher, never pro/opus/fast tiers.
-  const affordable = refs.filter(ref => !/(pro|opus|fast)/i.test(ref.modelId));
+  const affordable = refs.filter(ref => affordableResearchModel(ref.modelId));
   const researcher = affordable.find(ref => /^(claude-haiku-4-5|gpt-5\.6-luna)$/.test(ref.modelId)) ?? affordable[0];
   expect(researcher, `UNVERIFIED: the loaned ${provider} catalog offers no affordable research model`).toBeDefined();
   const lead = affordable.find(ref => ref.modelId !== researcher!.modelId) ?? researcher!;
@@ -136,7 +158,7 @@ async function cleanupResearch(page: Page, api: ObservedApi, manifest: Manifest,
 
 if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
   unverified(title, () => { throw new Error('UNVERIFIED: exact disposable synthetic actor manifest and explicit bounded model loan required'); });
-} else test(title, async ({ page, packaged }) => {
+} else researchTest(title, async ({ page, packaged }) => {
   // Bug: stages silently running on the profile's default model instead of the chosen lead/researcher,
   // a usage ledger that disagrees with the transcripts it sums, a synthesis or source that never reaches
   // the run record, a magazine republished as a new revision for identical bytes, or "Ask" opening a
@@ -175,8 +197,18 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
     await dialog.getByLabel('Project name').fill(name);
     await dialog.getByLabel('Research question').fill(question);
     await dialog.getByLabel('Goals (one per line)').fill(goals.join('\n'));
-    const values = await dialog.getByTestId('research-researcher-model').locator('option').evaluateAll(options => options.map(option => (option as HTMLOptionElement).value));
-    const models = chooseModels(values, loan!.provider === 'anthropic' ? 'anthropic' : 'openai');
+    const provider = loan!.provider === 'anthropic' ? 'anthropic' : 'openai';
+    const options = dialog.getByTestId('research-researcher-model').locator('option');
+    let values: string[] = [];
+    // The picker reloads independently from the worker's catalog request.
+    await expect.poll(async () => {
+      values = await options.evaluateAll(items => items.map(item => (item as HTMLOptionElement).value));
+      const prefix = `${provider}/`;
+      return new Set(values.filter(value => value.startsWith(prefix) &&
+        affordableResearchModel(value.slice(prefix.length)))).size;
+    }, { timeout: 15_000, message: 'Two distinct affordable loaned models must appear in the rendered picker' })
+      .toBeGreaterThanOrEqual(2);
+    const models = chooseModels(values, provider);
     // With distinct choices, the per-stage actual-model check below proves each stage ran its own policy model.
     expect(models.lead.modelId, 'UNVERIFIED: the loaned catalog must offer two affordable models for distinct lead/researcher stages').not.toBe(models.researcher.modelId);
     await dialog.getByTestId('research-lead-model').selectOption(label(models.lead));

@@ -713,3 +713,21 @@ Inspector's audit. Preserve the earlier trace-enabled privacy counterexample.
 - Native H3's single approval event and Reject result cover the controlled
   action. Exactly-once workflow notification presentation after replay or
   reopen needs its own rendered workflow event and durable join.
+
+## Signed 6439bb3dd0 scoped results
+
+| Row | Observed assertion | Open clause |
+| --- | --- | --- |
+| `HERMES-03` | A controlled workflow completed once in the owned legacy inbox. The guest painted the exact card and acknowledged it. A fresh guest presented a new control event and did not replay the completion. | V2 workflow subscription presentation and ACK, and distinct-conversation isolation. |
+| `self-improvement-proposals-promotion` | The signed Playwright canonical behavior passed after manually triggering the ownerless weekly seed. One broken target qualified and the already-fixed control produced zero child jobs or proposals. The scheduler recorded `completed_no_op`. | Loan custody, unattended cadence, actual-owner snapshot, injection controls, ordinary approval and promotion, and the remaining kinds. |
+| `mobile-ai-relay-send-transcript` | The installed browser and controlled relay ran with zero page errors. The route guard rejected 15 owned-origin GET requests and the diagnostic failed. Zero prompts and zero matches in the credential-exposure checks. | Settings restoration, Send, durable transcript, idle, offline and recovery in the client. Actual web gateway and physical phone/APNs retain separate gates. |
+
+The canonical test settled 43,764 of 100,000 tokens. The enclosing loan
+runner failed its post-test Anthropic source digest check. The fixture
+remains in custody, with scrub unverified. [Canonical behavior and custody](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-6439bb3dd0-org-seed-fixed-AXDjq6/closed-review.json)
+
+The owner-scoped snapshot failed when a captured working session appeared
+idle after sandbox startup reconciliation. Both the raw snapshot and loan
+fixture were removed after closure. [Snapshot custody](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-6439bb3dd0-org-snapshot-GNLhbS/closed-review.json)
+
+[Legacy workflow notification](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-6439bb3dd0-hermes-workflow-notification-workflow-notification-v1-r2-rwDj1O/closed-review.json) · [Mobile browser result](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-6439bb3dd0-mobile-browser-recon-mobile-recon-v8-hzit94/closed-review.json) · [Org evaluation kind comparisons](2026-10-21-org-evaluation-kind-coverage.md#signed-6439bb3dd0-paid-evidence)

@@ -21,15 +21,21 @@ let saveDialog = async () => ({ canceled: true });
 
 // Execute the real main module; replace only host boundaries, never its flag/lifecycle logic.
 // No Electron child, network, screenshot writes, or real runtime ownership in this check.
-async function interactiveRuntime(argv, userData = '/fixture/interactive-user-data', selectDirectory = async () => ({ canceled: true, filePaths: [] }), autoQuit = true) {
+async function interactiveRuntime(argv, userData = '/fixture/interactive-user-data', selectDirectory = async () => ({ canceled: true, filePaths: [] }), autoQuit = true, qualification = null) {
   const calls = [], windows = [], handlers = new Map(), paths = new Map();
+  const apiBase = qualification ? 'http://127.0.0.1:4098' : 'http://127.0.0.1:4001';
+  const actor = qualification ? { fixtureRoot: qualification.fixtureRoot, ownerUserId: 7,
+    token: 'a'.repeat(64), sandboxPorts: { api: 4098, engine: 4097, gateway: 4099, relay: 4100 } } : null;
+  const manifestPath = actor ? resolve(actor.fixtureRoot, 'manifest.json') : null;
   let reportWindowReady;
   const windowReady = new Promise((ready) => { reportWindowReady = ready; });
   const processBoundary = Object.assign(new EventEmitter(), {
     argv, env: { RHYTHM_LIVE_API_URL: 'http://127.0.0.1:4098', RHYTHM_LIVE_ENGINE_URL: 'http://127.0.0.1:4097', ...(userData ? { RHYTHM_SHELL_USER_DATA: userData } : {}) },
+    ...(actor ? { getuid: () => 501 } : {}),
     resourcesPath: '/fixture/Resources', arch: 'arm64',
     cwd: () => '/fixture', stderr: { write: (message) => calls.push(message) },
   });
+  if (manifestPath) processBoundary.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST = manifestPath;
   const app = Object.assign(new EventEmitter(), {
     isPackaged: true, setPath: (key, value) => paths.set(key, value), getPath: (key) => paths.get(key) ?? '/default-user-data',
     requestSingleInstanceLock: () => { calls.push(['lock', paths.get('userData')]); return true; },
@@ -37,9 +43,12 @@ async function interactiveRuntime(argv, userData = '/fixture/interactive-user-da
     quit: () => calls.push('quit'), exit: (code) => calls.push(['exit', code]),
   });
   class Server {
-    constructor() { calls.push('construct'); this.status = { status: 'stopped' }; }
+    constructor() {
+      calls.push('construct');
+      this.status = actor ? { status: 'ready', owned: true } : { status: 'stopped' };
+    }
     onStatusChange() { calls.push('subscribe'); }
-    async start() { calls.push('start'); }
+    async start() { calls.push('start'); return this.status; }
     async restart() { calls.push('restart-agent'); return { ok: true }; }
     async stopGracefully() { calls.push('stop'); }
     async stopForQuit() { calls.push('stop'); }
@@ -54,16 +63,49 @@ async function interactiveRuntime(argv, userData = '/fixture/interactive-user-da
     async loadURL(url) { this.url = url; this.webContents.emit('did-finish-load'); reportWindowReady(); }
   }
   const file = new URL('../src/main.mjs', import.meta.url);
-  const context = createContext({ process: processBoundary, URL, Response, console });
+  const context = createContext({ process: processBoundary, URL, Response, console,
+    ...(actor ? { fetch: async (url) => {
+      assert.equal(url, `${apiBase}/auth/me`);
+      return Response.json({ user: { id: actor.ownerUserId, email: 'save-fixture@example.invalid' } });
+    } } : {}),
+  });
+  const exportValues = (values) => new SyntheticModule(Object.keys(values), function () {
+    for (const [key, value] of Object.entries(values)) this.setExport(key, value);
+  }, { context });
   const module = new SourceTextModule(await readFile(file, 'utf8'), { context, initializeImportMeta(meta) { meta.url = file.href; meta.dirname = '/fixture'; } });
   await module.link(async (name) => {
+    if (actor && name === './qualification-save-target.mjs') {
+      const target = new SourceTextModule(await readFile(new URL(name, file), 'utf8'), { context });
+      await target.link(async (dependency) => {
+        if (dependency === 'node:fs/promises') return exportValues(qualification.fs);
+        assert.equal(dependency, 'node:path');
+        return exportValues({ ...await import(dependency) });
+      });
+      await target.evaluate();
+      return target;
+    }
     let values;
-    if (name === 'electron') values = { app, BrowserWindow: Window, ipcMain: { on() {}, handle: (key, fn) => handlers.set(key, fn) }, net: {}, Notification: {}, protocol: { registerSchemesAsPrivileged() {}, handle() {} }, safeStorage: { isEncryptionAvailable: () => false }, session: { defaultSession: Object.assign(new EventEmitter(), { setPermissionRequestHandler() {} }) }, shell: { openExternal: async (url) => calls.push(['openExternal', url]) }, dialog: { showOpenDialog: selectDirectory, showSaveDialog: (...args) => saveDialog(...args), showErrorBox: () => calls.push('ownership-error'), showMessageBox: async () => { calls.push('migration'); return { response: 1 }; } } };
-    else if (name === './agent-server.mjs') values = { AgentServerService: Server, AGENT_SERVER_BASE_URL: 'http://127.0.0.1:4001', AGENT_SERVER_ENGINE_PORT: 4096, electronDbPath: () => '/fixture/electron.db', legacyFlutterDbPath: () => '/fixture/legacy.db' };
+    if (name === 'electron') values = { app, BrowserWindow: Window, ipcMain: { on() {}, handle: (key, fn) => handlers.set(key, fn) }, net: {}, Notification: {}, protocol: { registerSchemesAsPrivileged() {}, handle() {} }, safeStorage: { isEncryptionAvailable: () => false }, session: { defaultSession: Object.assign(new EventEmitter(), { setPermissionRequestHandler() {} }) }, shell: { openExternal: async (url) => calls.push(['openExternal', url]) }, dialog: { showOpenDialog: selectDirectory, showSaveDialog: (...args) => (qualification?.showSaveDialog ?? saveDialog)(...args), showErrorBox: () => calls.push('ownership-error'), showMessageBox: async () => { calls.push('migration'); return { response: 1 }; } } };
+    else if (name === './agent-server.mjs') values = { AgentServerService: Server, AGENT_SERVER_BASE_URL: apiBase,
+      AGENT_SERVER_ENGINE_PORT: actor ? 4097 : 4096, electronDbPath: () => '/fixture/electron.db',
+      legacyFlutterDbPath: () => '/fixture/legacy.db', loadQualificationSyntheticActor: () => actor };
     else if (name === './hermes-server.mjs') values = { createHermesSupervisor: () => ({ getStatus: () => ({ state: 'disabled', port: 9121, url: 'http://127.0.0.1:9121' }), onStatus() {}, async start() {}, async stop() {} }) };
     else if (name === './production-api-config.mjs') values = { createProductionApiConfig: () => ({ load: () => 'https://example.invalid' }), createProductionApiSetHandler: () => () => {} };
-    else { values = { ...await import(name.startsWith('.') ? new URL(name, file).href : name) }; if (name === 'node:fs') values.existsSync = (path) => path !== '/fixture/electron.db'; }
-    return new SyntheticModule(Object.keys(values), function () { for (const [key, value] of Object.entries(values)) this.setExport(key, value); }, { context });
+    else if (actor && name === './colony-host.mjs') values = { registerColonyHost: () => ({ activateProfile: async () => {}, dispose: async () => {} }) };
+    else {
+      values = { ...await import(name.startsWith('.') ? new URL(name, file).href : name) };
+      if (name === 'node:fs') {
+        values.existsSync = (path) => path !== '/fixture/electron.db';
+        if (actor) values.readFileSync = (path) => {
+          assert.equal(path, manifestPath);
+          return '{}';
+        };
+      }
+      if (actor && name === 'node:fs/promises') {
+        values.writeFile = async () => { throw new Error('Qualification Save used the ordinary writer'); };
+      }
+    }
+    return exportValues(values);
   });
   await module.evaluate();
   let readinessTimeout;
@@ -334,6 +376,97 @@ test('save-file: owned document saves text only where the native dialog points, 
     saveDialog = async () => ({ canceled: true });
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('save-file: synthetic launches admit only one exact private path before opening the panel', async (t) => {
+  // Main and its save target execute in the VM. Host services are stubs, and
+  // the fixture paths and files exist only in memory.
+  const fixtureRoot = '/private/tmp/rhythm-ai-fixture-SaVe01';
+  const directory = resolve(fixtureRoot, 'qualification-native-saves');
+  const expected = resolve(directory, 'report.md');
+  const files = new Map();
+  const dialogs = [];
+  let directoryPresent = false;
+  let selectedPath = null;
+  let beforeWrite;
+  const qualification = {
+    fixtureRoot,
+    showSaveDialog: async (owner, options) => {
+      dialogs.push({ owner, options });
+      return { canceled: selectedPath === null, filePath: selectedPath };
+    },
+    fs: {
+      async lstat(file) {
+        assert.ok(file === directory || file === expected);
+        if (file === directory && directoryPresent) {
+          return { isDirectory: () => true, isSymbolicLink: () => false, uid: 501, mode: 0o700, dev: 1, ino: 2 };
+        }
+        if (files.has(file)) return {};
+        throw Object.assign(new Error('Missing virtual path'), { code: 'ENOENT' });
+      },
+      async realpath(file) {
+        assert.equal(file, directory);
+        beforeWrite?.();
+        return file;
+      },
+      async writeFile(file, contents, options) {
+        assert.equal(file, expected);
+        assert.equal(options.flag, 'wx');
+        assert.equal(options.mode, 0o600);
+        assert.equal(options.encoding, 'utf8');
+        assert.equal(files.has(file), false);
+        files.set(file, Buffer.from(contents, options.encoding));
+      },
+    },
+  };
+  const runtime = await interactiveRuntime([], undefined, undefined, false, qualification);
+  t.after(async () => {
+    runtime.app.emit('before-quit', { preventDefault() {} });
+    await new Promise((done) => setImmediate(done));
+  });
+  const owner = runtime.windows[0];
+  const event = { sender: owner.webContents, senderFrame: owner.webContents.mainFrame };
+  const handler = runtime.handlers.get('shell:save-file');
+  const payload = { suggestedName: 'report.md', contents: '# Owned report\nfixturé\n' };
+  await assert.rejects(handler(event, payload), /Qualification save directory is unavailable/);
+  assert.equal(dialogs.length, 0);
+
+  directoryPresent = true;
+  const stale = handler(event, payload);
+  owner.webContents.mainFrame = { url: event.senderFrame.url };
+  await assert.rejects(stale, /Privileged IPC denied/);
+  owner.webContents.mainFrame = event.senderFrame;
+  assert.equal(dialogs.length, 0);
+
+  const destroyed = handler(event, payload);
+  owner.isDestroyed = () => true;
+  await assert.rejects(destroyed, /Save dialog owner unavailable/);
+  owner.isDestroyed = () => false;
+  assert.equal(dialogs.length, 0);
+
+  selectedPath = resolve(fixtureRoot, 'elsewhere.md');
+  await assert.rejects(handler(event, payload), /differs from the admitted target/);
+  assert.equal(dialogs.length, 1);
+  assert.equal(dialogs[0].owner, owner);
+  assert.equal(dialogs[0].options.defaultPath, expected);
+  assert.equal(files.size, 0);
+  selectedPath = expected;
+  const expectedDocument = event.senderFrame;
+  const showSaveDialog = qualification.showSaveDialog;
+  qualification.showSaveDialog = async (...args) => {
+    beforeWrite = () => { owner.webContents.mainFrame = { url: expectedDocument.url }; };
+    return showSaveDialog(...args);
+  };
+  await assert.rejects(handler(event, payload), /Privileged IPC denied/);
+  assert.equal(files.size, 0);
+  beforeWrite = undefined;
+  qualification.showSaveDialog = showSaveDialog;
+  owner.webContents.mainFrame = expectedDocument;
+
+  assert.equal(await handler(event, payload), expected);
+  assert.deepEqual(files.get(expected), Buffer.from(payload.contents, 'utf8'));
+  await assert.rejects(handler(event, payload), /Qualification save target already exists/);
+  assert.equal(dialogs.length, 3);
 });
 
 test('save-file: preload forwards only the name and contents to one channel', async () => {

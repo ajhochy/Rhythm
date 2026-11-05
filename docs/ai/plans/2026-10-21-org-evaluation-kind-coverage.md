@@ -90,3 +90,40 @@ This closes the scoped refine-skill comparison. Reviewer diagnosis, approval,
 ordinary post-approval use and held-out validation have separate claims.
 
 [Closed pair receipt](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-152368e493-org-skill-Lz0KEy/closed-review.json)
+
+## Signed 6439bb3dd0 paid evidence
+
+| Comparison | Result | Settled tokens | Receipt |
+|---|---|---:|---|
+| Workflow prompt repair | Original 0 → changed 1 | 11,501 | [Closed review](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-6439bb3dd0-org-workflow-RGrUO5/closed-review.json) |
+| MCP scope broadening | Original 0 → changed 1 | 7,135 | [Closed review](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-6439bb3dd0-org-scope-broaden-PKgoBw/closed-review.json) |
+| MCP scope refinement | Original 0 → changed 1 | 7,648 | [Closed review](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-6439bb3dd0-org-scope-refine-zt7TXX/closed-review.json) |
+| MCP scope tightening | Original 0 → changed 1 | 8,190 | [Closed review](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-6439bb3dd0-org-scope-tighten-SZiIQw/closed-review.json) |
+| MCP scope pruning | Original 0 → changed 1 | 8,189 | [Closed review](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-6439bb3dd0-org-scope-prune-k0ZI93/closed-review.json) |
+| Skill consolidation | Original 0 → changed 1 | 18,310 | [Closed review](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-6439bb3dd0-org-consolidate-YRgVXl/closed-review.json) |
+| Create agent | Original arm reached. Exact JSON assertion failed. | 1,354 | [Closed review](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-6439bb3dd0-org-agent-vte1sB/closed-review.json) |
+| Grant delegation | Original arm reached. Exact JSON assertion failed. | 5,518 | [Closed review](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-6439bb3dd0-org-grant-delegation-CqJfrM/closed-review.json) |
+| Remote skill unpublish | Original arm reached. Exact JSON assertion failed. | 5,790 | [Closed review](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-6439bb3dd0-org-unpublish-DObfk8/closed-review.json) |
+
+The five passing workflow and scope comparisons and the skill consolidation
+comparison used the signed private engine, bounded paid provider calls and
+the same frozen task in both arms. Every listed loan fixture was scrubbed.
+The failed comparisons stopped before their changed arm. Create-agent and
+grant-delegation returned Markdown-fenced JSON. Remote unpublish returned
+narrative after loading the original skill.
+
+Routed live case 2 passed the exact held-out child and parent attestation
+checks under the original 100,000-token cap. The fixture was scrubbed
+after 48 unchanged daily-runtime observations.
+
+[Routed case 2 receipt](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-6439bb3dd0-org-live-case-2-J0z0ch/closed-review.json)
+
+The canonical ownerless weekly scan passed its Playwright behavioral
+assertions. It qualified one broken control and created zero evaluation
+children or proposals for the already-fixed control. The cycle settled
+43,764 of 100,000 tokens and restored its settings. The parent drained
+after 175 unchanged daily observations. Its post-test Anthropic loan
+source digest check failed, so the fixture remains in custody and the
+complete loan lifecycle remains unqualified.
+
+[Canonical behavior and custody receipt](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-6439bb3dd0-org-seed-fixed-AXDjq6/closed-review.json)

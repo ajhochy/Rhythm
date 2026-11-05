@@ -18,6 +18,7 @@ import { createHermesSupervisor } from './hermes-server.mjs';
 import { createExternalOpenLimiter, deepLinkFromArgv, externalHttpUrl, resolveAsset, validateRequest, webDist } from './policy.mjs';
 import { createManualWorkstreamsPreference, manualWorkstreamsPreferenceStatus } from './manual-workstreams-preference.mjs';
 import { createProductionApiConfig, createProductionApiSetHandler } from './production-api-config.mjs';
+import { createQualificationSaveTarget } from './qualification-save-target.mjs';
 import { resolveGoogleDesktopClientId } from './runtime-config.mjs';
 import { validateSecuritySmokeReceipt } from './security-smoke-receipt.mjs';
 import { createAccountsAuthState } from './hermes-accounts-auth.mjs';
@@ -1072,12 +1073,23 @@ if (hasSingleInstanceLock) {
     if (!extension || payload.contents.length > SAVE_FILE_MAX_CHARS) throw new Error('Invalid IPC payload');
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || win.isDestroyed()) throw new Error('Save dialog owner unavailable');
+    const qualificationTarget = qualificationSyntheticActor
+      ? await createQualificationSaveTarget(qualificationSyntheticActor.fixtureRoot, suggestedName)
+      : null;
+    const requireQualificationSaveOwner = () => {
+      requireOwnedDocument(event);
+      if (win.isDestroyed() || BrowserWindow.fromWebContents(event.sender) !== win)
+        throw new Error('Save dialog owner unavailable');
+    };
+    if (qualificationTarget) requireQualificationSaveOwner();
     const { canceled, filePath } = await modalDialog.showSaveDialog(win, {
-      defaultPath: resolve(app.getPath('downloads'), suggestedName), filters: [SAVE_FILE_TYPES[extension]],
+      defaultPath: qualificationTarget?.defaultPath ?? resolve(app.getPath('downloads'), suggestedName),
+      filters: [SAVE_FILE_TYPES[extension]],
     });
     requireOwnedDocument(event);
     if (canceled || typeof filePath !== 'string' || !isAbsolute(filePath)) return null;
-    await writeFile(filePath, payload.contents, 'utf8');
+    if (qualificationTarget) await qualificationTarget.save(filePath, payload.contents, requireQualificationSaveOwner);
+    else await writeFile(filePath, payload.contents, 'utf8');
     return filePath;
   });
   // issue-1570-e: install an already-verified Hermes Desktop update from a local artifact

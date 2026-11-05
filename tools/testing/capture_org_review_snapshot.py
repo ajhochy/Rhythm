@@ -142,10 +142,12 @@ def captureOrgReviewSnapshot(owner_email, custody_root=None):
         for profile in CASE_PROFILES:
             if profile not in profile_ids:
                 continue
+            # The isolated engine reconciles starting and working rows to idle.
+            # Select settled history so captured statuses remain comparable.
             candidates = db.execute('''SELECT s.*,
               (SELECT count(*) FROM agent_session_messages m WHERE m.session_id=s.id) AS source_message_count
               FROM agent_sessions s WHERE (owner_user_id=? OR owner_user_id IS NULL)
-              AND profile_id=? AND created_at>=? AND
+              AND profile_id=? AND created_at>=? AND status NOT IN ('starting', 'working') AND
               (SELECT count(*) FROM agent_session_messages m WHERE m.session_id=s.id) BETWEEN 2 AND 200
               ORDER BY created_at DESC''',
               (owner_id, profile, cutoff)).fetchall()

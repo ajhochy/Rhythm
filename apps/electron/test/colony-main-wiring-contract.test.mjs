@@ -286,6 +286,7 @@ async function ownedSessionVerifierFixture(t, { runtime = 'electron' } = {}) {
     './policy.mjs': { createExternalOpenLimiter: () => () => true, deepLinkFromArgv: () => null, externalHttpUrl: () => null, resolveAsset: () => null, validateRequest: () => false, webDist: '/fixture/dist' },
     './manual-workstreams-preference.mjs': { createManualWorkstreamsPreference: () => ({ load: () => false, save: async (value) => value }), manualWorkstreamsPreferenceStatus: () => ({}) },
     './production-api-config.mjs': { createProductionApiConfig: () => ({ load: () => 'https://production.example', save: async (value) => value }), createProductionApiSetHandler: () => async () => {} },
+    './qualification-save-target.mjs': { createQualificationSaveTarget() { throw new Error('Unexpected qualification save') } },
     './runtime-config.mjs': { resolveGoogleDesktopClientId: () => 'fixture-client' },
     './security-smoke-receipt.mjs': { validateSecuritySmokeReceipt: () => ({ ok: true }) },
     './hermes-accounts-auth.mjs': { createAccountsAuthState: () => ({ getSnapshot: () => ({ authenticated: true, authGeneration: 'fixture', documentEpoch: 1 }), signIn: async () => true, restore: async () => {}, invalidate: async () => {}, documentChanged() {} }) },
