@@ -63,13 +63,13 @@ The user authorized sandbox compatibility testing for Dayflow 2.7.5 and
 adding it to supported versions after those checks pass. Testing and the
 version update remain pending. See the [decision](decisions/2026-11-05-dayflow-275-conditional-support.md).
 
-The user selected device-wide Dayflow permission across Rhythm accounts
-on the same Mac. Imported activity sharing is being clarified separately.
+The user selected device-wide Dayflow permission and shared imported
+Dayflow activity across Rhythm accounts on the same Mac.
 See the [decision](decisions/2026-11-05-dayflow-device-permission.md).
 
 ## Pending decisions
 
-Dayflow imported activity sharing, relay expiry, and projects
+Relay expiry and projects
 owner/hosted-title/Gallery/reattach policy remain pending.
 
 [Exact results and every remaining boundary](runs/2026-11-04-sandbox-final-validation.md)
