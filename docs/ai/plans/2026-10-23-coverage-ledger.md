@@ -790,3 +790,24 @@ scan-safety outcome, so this earns preservation and safe-scan credit.
 The current inventory has 30 open user-feature rows and two separate audit
 boundaries. This count includes the controlled Dayflow closure made after
 the full sweep. It does not change that sweep's original marker failures.
+
+## Signed 973b9e8285 Hermes repair
+
+The actual ChatBar control reproduced a visible clear with the original
+draft still persisted when paint frames were held. The shared input path
+now races its frame with one bounded timer and retires both on scope
+change/unmount. The original failed three of six controls. The candidate
+passed all 477 related tests and renderer TypeScript.
+
+The signed four-case sequence passed the preceding draft producer and
+all three reached failures from the complete 4d2967fe41 run. Its 29
+daily observations were unchanged. The separate same-worker disposal
+and MCP Inspector sequence passed both cases with 31 unchanged
+observations. Both parents closed and drained.
+
+[Four-case closure](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-973b9e8285-hermes-regression-pTCWhv/closed-review.json) · [Compatibility closure](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-973b9e8285-hermes-disposal-regression-emxJGm/closed-review.json)
+
+The complete 4d2967fe41 sweep and these targeted follow-ups remain
+separate results. The inventory stays at 30 open feature rows plus two
+audit boundaries. The [final run report](../runs/2026-11-04-sandbox-final-validation.md#remaining-boundaries)
+classifies every remaining row and the pending decisions.

@@ -1,58 +1,54 @@
 # Rhythm — project state
 
-## Current focus
+## Focus
 
-Isolated qualification on local branch
-`test/feature-playwright-2026-10-19`. The sandbox uses API 4098, engine
-4097, gateway 4099 and relay 4100. Signed and controlled receipts are
-recorded by exact revision. Overall qualification remains open.
+Local sandbox qualification on `test/feature-playwright-2026-10-19`.
+The latest tested signed product is 973b9e8285 with derived Hermes
+e270d200. The final documentation commit records its receipts. Overall
+qualification remains open.
 
-## Current evidence
+## Verified evidence
 
+- API source passed 9,501 tests with 440 gated skips at 4d2967fe41 and
+  is unchanged at the latest signed product. All five final TypeScript
+  checks passed, along with 768 Electron tests and 377 web tests.
+- The Hermes actual-component regression failed three of six controls
+  on the original and passed all 477 related tests plus renderer types
+  with the fix. The signed four-case sequence and the separate two-case
+  disposal/MCP sequence passed, closed and drained.
 - All 26 original paid selectors passed across signed 769a7aaee8,
-  6439bb3dd0 and b7e8050b3f. The last 18 passed together, with owned
-  fixtures scrubbed and 1,084 unchanged daily-runtime observations.
-- Research stage model and exact artifact discussion close two inventory
-  rows. Thirty user-feature rows and two audit boundaries remain.
-  Native HTML Save reached its panel and was refused before writing.
-  Markdown Save was unattempted.
-- Seven managed comparisons qualified across signed 152368e493 and
-  6439bb3dd0. Six further comparisons reached exact model-output, tool
-  or scoring stops on b7e8050b3f. Six of the eight original live cases
-  passed. Cases 7 and 8 stopped at the Docker prerequisite.
-- The canonical Reviewer behavior passed. Its post-test loan source
-  digest recheck failed and its fixture remains in custody. The paid
-  journey did not create a diagnosis child. The revision child reached
-  the 100,000-token cap and returned inconclusive. Its fixture is absent
-  and the scrub receipt failed source-hash verification.
-- Signed 6439bb3dd0 passed the Hermes disposal and legacy workflow controls.
-  The controlled browser relay reached its guard and 15 GETs were refused.
-  Flutter headless stopped at a blocked Gradle download before widget
-  assertions. Physical mobile, native settings and v2 Hermes remain open.
-- Dedicated signed 5376026144 controlled Dayflow automatic passed one
-  two-tick case with three distinct receivers and 1,572 unchanged daily
-  observations. This uses a controlled source and consent fixture.
+  6439bb3dd0 and b7e8050b3f. Seven managed comparisons passed across their
+  recorded signed revisions. Six additional comparisons reached exact
+  model-output, tool or scoring failures.
+- The signed 4d2967fe41 owner snapshot passed history/profile preservation.
+  Both raw capture and loan fixture were scrubbed. Controlled signed
+  5376026144 automatic Dayflow proved two ticks, bound/unbound isolation
+  and a visible ambiguous-history hold with its fixture retained.
 
-## Remaining work
+## Open qualification
 
-The inventory and coverage ledger separate reached failures, unverified
-requirements, and completed assertions. Native Dayflow and Save, external
-OAuth and entitlements, the reviewed policy decisions, and unattended or
-physical-device cases require separate evidence.
+The complete 4d2967fe41 no-model sweep recorded 256 passes, 50 failures
+and one skip. Thirty-one failures were inventory markers, 16 were
+prerequisites and three were the Hermes draft failures later repaired in
+the signed targeted sequence. The complete sweep was not rerun at
+973b9e8285.
 
-[Coverage ledger](plans/2026-10-23-coverage-ledger.md#signed-paid-selections-through-b7e8050b3f) · [Reviewer kind evidence](plans/2026-10-21-org-evaluation-kind-coverage.md#signed-b7e8050b3f-paid-follow-up)
+The inventory has 30 open user-feature rows and two audit boundaries.
+The full API import audit remains review-required. Native Save and browser
+recon reached guard refusals. Flutter stopped at a blocked Gradle download
+before widget assertions. Docker cases 7 and 8 lack an admitted daemon.
+Physical, hosted, real OAuth and attributable native cases retain their
+named prerequisites.
 
+The canonical paid behavior passed but its source-digest check failed and
+the fixture remains retained. The revision child reached its 100,000-token
+cap, left its request pending, removed its fixture and failed source-hash
+verification. These separate custody results remain unqualified.
 
-## Current build
+## Pending decisions
 
-The exact 4d2967fe41 API source passed 9,501 tests with 440 gated skips.
-Its full no-model sweep recorded 256 passes, 50 failures and one skip.
-Three reached failures share one retained Hermes draft. The actual
-component regression is RED on the original and the e270d200 source
-candidate passed 477 related tests and renderer types.
+Reviewer self-approval, the Hermes Luna grant, the usage URL hook,
+Dayflow 2.7.5 and account-switch consent, relay expiry, and projects
+owner/hosted-title/Gallery/reattach policy remain pending.
 
-The e270d200 derived artifacts passed their 10 GiB guard and validation.
-The next signed sandbox build and runtime regression are pending. The
-first budget-rejected artifact attempt remains unadmitted.
-
-[Current run](runs/2026-11-04-sandbox-final-validation.md)
+[Exact results and every remaining boundary](runs/2026-11-04-sandbox-final-validation.md)

@@ -1408,7 +1408,7 @@
         "apps/web/tests/pages/hermes.spec.ts",
         "apps/electron/test/hermes-desktop-native.test.mjs"
       ],
-      "coverage": "KEEP protocol test; REDO user journey with real native child PARTIAL at d3041bd4a3 (evidence-d3041bd4a3-rerun, no-model): packaged-ai-gap-companions.spec.ts:97 sent a real host new-chat intent and observed the exact unsent context in the actual embedded Hermes composer with no new Hermes history; packaged-ai-hermes-intents.spec.ts:75 (navigate-session exact target) failed in the same run. COVERED at 9b8b116177: packaged-ai-hermes-intents.spec.ts:75 no-model, packaged-w2-companions-hermes.spec.ts:57 no-model, packaged-w3-companions-hermes.spec.ts:37 no-model, packaged-w2-companions-hermes.spec.ts:21 no-model, packaged-ai-gap-companions.spec.ts:97 no-model",
+      "coverage": "KEEP protocol test; REDO user journey with real native child PARTIAL at d3041bd4a3 (evidence-d3041bd4a3-rerun, no-model): packaged-ai-gap-companions.spec.ts:97 sent a real host new-chat intent and observed the exact unsent context in the actual embedded Hermes composer with no new Hermes history; packaged-ai-hermes-intents.spec.ts:75 (navigate-session exact target) failed in the same run. COVERED at 9b8b116177: packaged-ai-hermes-intents.spec.ts:75 no-model, packaged-w2-companions-hermes.spec.ts:57 no-model, packaged-w3-companions-hermes.spec.ts:37 no-model, packaged-w2-companions-hermes.spec.ts:21 no-model, packaged-ai-gap-companions.spec.ts:97 no-model Signed 973b9e8285 with derived Hermes e270d200 passed all four original draft cases after an actual-component frame-starvation regression failed on original source. This repairs durable clear across retained renderers. The separate same-worker disposal/MCP sequence also passed.",
       "gapReason": "Resolved at 9b8b116177: Navigate-session to the exact owned Rhythm session, with unknown/foreign/stale IDs refused and Hermes left usable, still fails (packaged-ai-hermes-intents.spec.ts:75 failed at d3041bd4a3). Invalid-payload, foreign-frame and new-chat-failure edges are not covered. The new-chat outcome in the actual child is proven.",
       "requires": [
         "actual packaged Rhythm and Hermes Desktop",
@@ -4395,7 +4395,7 @@
       "reachedHermesDraftFailures": 3,
       "unchangedDailyObservations": 2794,
       "originals": "4d2967fe41-full-no-model-originals-cb2fb4ff5b498532/custody.json",
-      "sourceMatchedHermesCandidateRuntimePending": true
+      "sourceMatchedHermesCandidateRuntimePending": false
     },
     "signedDayflowAutomaticReconciliation": {
       "sourceRevision": "5376026144eabb28cf77fdbf3d4b3dec38e72f4f",
@@ -4407,6 +4407,22 @@
       "auditBoundaries": 2,
       "fixtureRetained": true,
       "receipt": "/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-5376026144-dayflow-automatic-YByLaR/controlled-closure-review.json"
+    },
+    "hermesDraftFollowup973b9e8285": {
+      "sourceRevision": "973b9e828568cfef252d95d12105213d61c0ec3a",
+      "hermesRevision": "e270d200f55bc9141e477ee3b1e1bb3b8f359d7c",
+      "signedSmokePassed": true,
+      "originalCaseRegressionPassed": 4,
+      "sameWorkerDisposalAndMcpPassed": 2,
+      "unchangedDailyObservations": [
+        29,
+        31
+      ],
+      "completeNoModelRerun": false,
+      "records": [
+        "evidence-973b9e8285-hermes-regression-pTCWhv/closed-review.json",
+        "evidence-973b9e8285-hermes-disposal-regression-emxJGm/closed-review.json"
+      ]
     }
   }
 }

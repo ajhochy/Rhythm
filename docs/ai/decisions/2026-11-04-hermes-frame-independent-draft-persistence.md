@@ -39,11 +39,15 @@ input scheduling.
 The six actual-component controls fail three cases on original source and
 all pass on the candidate. The complete related composer/store selection
 passes 477 tests. Renderer TypeScript passes with the real public fixture
-and workspace-local dependency closure. Signed runtime confirmation is
-pending.
+and workspace-local dependency closure. The signed 973b9e8285 four-case regression passed, including its
+preceding draft producer. The same-worker disposal/MCP follow-up passed
+two cases. The original complete sweep retains its original result.
 
 GitNexus did not index the external Hermes renderer. Direct caller review
 covers the shared ChatBar input path. The qualification pin has a low-risk
 index result.
 
 [Original control](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/hermes-editor-frame-red-t5ma4yar/receipt.json) · [Related controls](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/hermes-editor-related-53gwl2x7/receipt.json) · [Renderer types](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/hermes-editor-types-scj7fh8g/receipt.json)
+
+
+[Signed four-case regression](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-973b9e8285-hermes-regression-pTCWhv/closed-review.json) · [Same-worker compatibility](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-973b9e8285-hermes-disposal-regression-emxJGm/closed-review.json)
