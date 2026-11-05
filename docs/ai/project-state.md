@@ -71,8 +71,12 @@ Connected phones and computers stay authorized until manually removed or
 revoked. The user declined automatic expiry. See the
 [decision](decisions/2026-11-05-relay-device-grant-lifetime.md).
 
+New Rhythm projects belong to their creator and are private until the
+creator chooses to share them. Implementation and verification remain
+pending. See the [decision](decisions/2026-11-05-new-project-privacy.md).
+
 ## Pending decisions
 
-Projects owner/hosted-title/Gallery/reattach policy remains pending.
+Hosted-title/Gallery/reattach policy remains pending.
 
 [Exact results and every remaining boundary](runs/2026-11-04-sandbox-final-validation.md)
