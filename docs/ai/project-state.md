@@ -67,9 +67,12 @@ The user selected device-wide Dayflow permission and shared imported
 Dayflow activity across Rhythm accounts on the same Mac.
 See the [decision](decisions/2026-11-05-dayflow-device-permission.md).
 
+Connected phones and computers stay authorized until manually removed or
+revoked. The user declined automatic expiry. See the
+[decision](decisions/2026-11-05-relay-device-grant-lifetime.md).
+
 ## Pending decisions
 
-Relay expiry and projects
-owner/hosted-title/Gallery/reattach policy remain pending.
+Projects owner/hosted-title/Gallery/reattach policy remains pending.
 
 [Exact results and every remaining boundary](runs/2026-11-04-sandbox-final-validation.md)
