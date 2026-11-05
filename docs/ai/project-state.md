@@ -75,8 +75,12 @@ New Rhythm projects belong to their creator and are private until the
 creator chooses to share them. Implementation and verification remain
 pending. See the [decision](decisions/2026-11-05-new-project-privacy.md).
 
+Browser/hosted conversations should receive AI-generated titles based on
+their content. Implementation review and verification remain pending.
+See the [decision](decisions/2026-11-05-hosted-conversation-titles.md).
+
 ## Pending decisions
 
-Hosted-title/Gallery/reattach policy remains pending.
+Gallery/reattach policy remains pending.
 
 [Exact results and every remaining boundary](runs/2026-11-04-sandbox-final-validation.md)
