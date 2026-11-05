@@ -11,7 +11,7 @@
 import { randomUUID } from 'node:crypto';
 import { test as unverified } from '@playwright/test';
 import { test, expect } from './feature-test';
-import { W2Dir, W2ManagedSkills, W2Profiles, W2_LUNA, w2AssertOwner, w2EngineJson, w2EngineSession, w2EnsureLuna, w2Fixture,
+import { W2Dir, W2ManagedSkills, W2Profiles, W2_LUNA, w2AssertOwner, w2EngineJson, w2EngineSession, w2EnsureLuna, w2LunaTest, w2Fixture,
   w2Loan, w2NoToolsBoundary, w2ProjectedRules, type W2Json, type W2Message, type W2Part } from './helpers/w2-memory-shared';
 import { cleanupOwnedOnce, waitForTerminalRuns, type OwnedOnce, type Schedule } from './helpers/w5-schedules-fixture';
 
@@ -24,7 +24,7 @@ const diagnostic = (part: W2Part) => JSON.stringify([part.state?.output ?? null,
 
 if (!manifestPath) {
   unverified(title, () => { throw new Error('UNVERIFIED: exact disposable synthetic actor manifest and bounded model loan required'); });
-} else test(title, async ({}, testInfo) => {
+} else w2LunaTest(title, async ({}, testInfo) => {
   test.setTimeout(420_000);
   // Bug caught: the child session gets no skill scope (task.ts childSkillAllowlist falling back to
   // "all skills"), or it carries the right allowlist but the skill tool's execute-time guard is missing

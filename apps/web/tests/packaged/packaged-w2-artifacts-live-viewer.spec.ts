@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { test as unverified, type Page, type Request } from '@playwright/test';
 import { test, expect, expectOwnedApiErrorLine, API, OwnedRecords, assertResponse, localRows, responseFor } from './feature-test';
 import { hardDeleteOwnedLiveArtifact, privateActor, restoreArtifactTabs } from './helpers/w2-research-owned';
-import { W2Dir, W2Profiles, w2AssertOwner, w2EnsureLuna, w2EnsureRhythmMcp, w2Fixture, w2Loan, w2PinnedSession, w2ProjectedRules,
+import { W2Dir, W2Profiles, w2AssertOwner, w2EnsureLuna, w2LunaTest, w2EnsureRhythmMcp, w2Fixture, w2Loan, w2PinnedSession, w2ProjectedRules,
   w2WaitTurn } from './helpers/w2-memory-shared';
 
 // The real artifact store, the packaged sandboxed frame and its closed host bridge; nothing is routed.
@@ -176,7 +176,7 @@ if (!manifestPath) {
     } finally { await cleanup(page, ids, [title]); }
   });
 
-  test(titles.mcp, async ({ page }) => {
+  w2LunaTest(titles.mcp, async ({ page }) => {
     // Bug: the agent-facing live-artifact tool reading a different actor's store, or a stale revision.
     // The tool reaches the model only through the lazy MCP dispatcher of a profile whose scope grants it;
     // the fixture's ordinary profiles grant no rhythm tools, so this case owns an exact one-tool profile.

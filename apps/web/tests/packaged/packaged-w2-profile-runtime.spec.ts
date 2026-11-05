@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { test as unverified } from '@playwright/test';
 import { test, expect, OwnedRecords } from './feature-test';
-import { W2Dir, W2ManagedSkills, W2Profiles, w2AssertOwner, w2EngineJson, w2EngineSession, w2EnsureLuna, w2Fixture,
+import { W2Dir, W2ManagedSkills, W2Profiles, w2AssertOwner, w2EngineJson, w2EngineSession, w2EnsureLuna, w2LunaTest, w2Fixture,
   w2Loan, w2NoToolsBoundary, w2PinnedSession, w2ProjectedRules, w2WaitTurn, type W2Json, type W2Part } from './helpers/w2-memory-shared';
 
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
@@ -38,7 +38,7 @@ if (!manifestPath) {
   for (const title of [scopeTitle, childTitle])
     unverified(title, () => { throw new Error('UNVERIFIED: exact disposable synthetic actor manifest and bounded model loan required'); });
 } else {
-  test(scopeTitle, async ({ page }, testInfo) => {
+  w2LunaTest(scopeTitle, async ({ page }, testInfo) => {
     test.setTimeout(330_000);
     // Bug caught: the saved allowedSkillsJson never reaches the engine session (so a
     // restricted profile can still load any skill), one profile's allowlist leaks into another
@@ -130,7 +130,7 @@ if (!manifestPath) {
     }
   });
 
-  test(childTitle, async ({ page }) => {
+  w2LunaTest(childTitle, async ({ page }) => {
     test.setTimeout(240_000);
     // Bug caught: a delegated profile-less child (#1012/#1120 fallback) gets an unrestricted
     // skill scope instead of the parent's saved allowlist.

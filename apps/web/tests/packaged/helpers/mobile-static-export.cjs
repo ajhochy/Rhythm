@@ -96,4 +96,14 @@ function readMobileStaticExport(input, revision) {
   return { files, manifestSha256: input.manifestSha256, fileCount: names.length, bytes: total };
 }
 
-module.exports = { readMobileStaticExport };
+function mobileStaticDocumentRoutes(sdkSessionId) {
+  assert.match(sdkSessionId, /^ses_[A-Za-z0-9]+$/);
+  return new Map([
+    ['/', '/index.html'],
+    ['/agents', '/agents.html'],
+    ['/settings', '/settings.html'],
+    [`/agents/chats/${sdkSessionId}`, '/agents/chats/[sessionId].html'],
+  ]);
+}
+
+module.exports = { readMobileStaticExport, mobileStaticDocumentRoutes };

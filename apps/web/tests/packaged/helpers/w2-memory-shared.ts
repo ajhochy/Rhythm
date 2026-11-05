@@ -4,7 +4,7 @@
 import { lstatSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import type { Frame, Page, Request } from '@playwright/test';
-import { expect, API, ENGINE, ObservedApi, expectedRevision, localRows } from '../feature-test';
+import { test, expect, API, ENGINE, ObservedApi, expectedRevision, localRows } from '../feature-test';
 import { OwnedMemoryFixture } from '../private-memory-fixture';
 import { readQualificationFixture, type QualificationManifest } from '../../../../../tools/testing/qualification_fixture.mjs';
 
@@ -51,10 +51,31 @@ export function w2Loan(manifest: QualificationManifest, needMs: number) {
   return loan!.stopAt! - 30_000;
 }
 
+async function w2LunaCatalogRow(api: ObservedApi) {
+  const catalog = await api.json<W2Json[]>('/agents/models/catalog/full');
+  return catalog.find(row => row.provider === W2_LUNA.providerID && row.modelId === W2_LUNA.modelID);
+}
+
+export const w2LunaTest = test.extend<{}, { authorizedLunaReady: void }>({
+  authorizedLunaReady: [async ({ engineColdStart }, use) => {
+    void engineColdStart;
+    const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
+    if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1')
+      throw new Error('UNVERIFIED: exact disposable synthetic actor and bounded model loan required');
+    const { api } = w2Fixture(manifestPath);
+    // The catalog can still be cold after the engine and bridge are ready.
+    // Resolve its read-only authorization before the case audit and model turns.
+    await expect.poll(async () => (await w2LunaCatalogRow(api))?.authorized === true, {
+      timeout: 15_000, intervals: [250, 500, 1_000],
+      message: 'The exact loaned Luna model must be authorized before the case starts',
+    }).toBe(true);
+    await use();
+  }, { scope: 'worker', auto: true, timeout: 30_000 }],
+});
+
 /** Luna must be authorized, visible and live in the decision catalog before any fixed-model turn. */
 export async function w2EnsureLuna(api: ObservedApi) {
-  const catalog = await api.json<W2Json[]>('/agents/models/catalog/full');
-  const luna = catalog.find(row => row.provider === W2_LUNA.providerID && row.modelId === W2_LUNA.modelID);
+  const luna = await w2LunaCatalogRow(api);
   if (!luna) throw new Error('UNVERIFIED: live authorized Luna catalog entry is missing');
   expect(luna.authorized).toBe(true);
   if (!luna.visible) {

@@ -1,7 +1,7 @@
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { test as unverified } from '@playwright/test';
 import { test, expect, OwnedRecords, localRows } from './feature-test';
-import { W2Dir, W2Profiles, W2_NO_TOOLS, w2AssertOwner, w2EnsureLuna, w2Fixture, w2Loan, w2MemoryNote,
+import { W2Dir, W2Profiles, W2_NO_TOOLS, w2AssertOwner, w2EnsureLuna, w2LunaTest, w2Fixture, w2Loan, w2MemoryNote,
   w2NoToolsBoundary, w2PinnedSession, w2ProjectedRules, w2WaitTurn, type W2Json } from './helpers/w2-memory-shared';
 
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
@@ -24,7 +24,7 @@ const word = () => Array.from(randomBytes(7), byte => 'bcdfghjklmnprstvz'[byte %
 
 if (!manifestPath) {
   unverified(title, () => { throw new Error('UNVERIFIED: exact disposable synthetic actor manifest and bounded model loan required'); });
-} else test(title, async ({ page }, testInfo) => {
+} else w2LunaTest(title, async ({ page }, testInfo) => {
   test.setTimeout(300_000);
   // Bug caught: retrieval finds the fact but the excerpt never reaches the engine's system
   // context (or is judged on text other than what is injected), or a bare "Thanks." still

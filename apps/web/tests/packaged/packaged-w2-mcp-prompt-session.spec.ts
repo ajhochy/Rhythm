@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { test as unverified, type Page } from '@playwright/test';
 import { test, expect, OwnedRecords, localRows, expectOwnedApiErrorLine } from './feature-test';
-import { W2Dir, W2Profiles, W2_NO_TOOLS, w2AssertOwner, w2EngineJson, w2EnsureLuna, w2EnsureRhythmMcp, w2Fixture, w2Loan,
+import { W2Dir, W2Profiles, W2_NO_TOOLS, w2AssertOwner, w2EngineJson, w2EnsureLuna, w2LunaTest, w2EnsureRhythmMcp, w2Fixture, w2Loan,
   w2NoToolsBoundary, w2PinnedSession, w2ProjectedRules, w2WaitTurn, type W2Json, type W2Message } from './helpers/w2-memory-shared';
 
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
@@ -74,7 +74,7 @@ if (!manifestPath) {
   for (const title of [skillTitle, deliverTitle, overrideTitle])
     unverified(title, () => { throw new Error('UNVERIFIED: exact disposable synthetic actor manifest and bounded model loan required'); });
 } else {
-  test(skillTitle, async ({ page }) => {
+  w2LunaTest(skillTitle, async ({ page }) => {
     test.setTimeout(200_000);
     // Bug caught: the HTTP prompt path never injects a matching allowlisted skill, counts uses
     // before/without the engine accepting the turn, or counts the same turn twice.
@@ -119,7 +119,7 @@ if (!manifestPath) {
     }
   });
 
-  test(deliverTitle, async ({ page }) => {
+  w2LunaTest(deliverTitle, async ({ page }) => {
     test.setTimeout(240_000);
     // Bug caught: the real MCP tool loses the signed caller identity (logged as http/unattributed),
     // or the delivered turn runs outside the target's stored profile/SDK session.
@@ -153,7 +153,7 @@ if (!manifestPath) {
     } finally { await finish(ctx); }
   });
 
-  test(overrideTitle, async ({ page }) => {
+  w2LunaTest(overrideTitle, async ({ page }) => {
     test.setTimeout(200_000);
     // Bug caught: an `agent` field smuggled into the signed MCP arguments switches the target's
     // engine agent, or is audited/delivered instead of being refused before dispatch.

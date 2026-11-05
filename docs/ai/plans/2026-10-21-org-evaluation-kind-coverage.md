@@ -79,3 +79,14 @@ The first table records historical source statements; the following current sour
 | publish-skill-to-org | Confined POST/DELETE receiver and remote state/fetch checks exist. | Remote-only unpublish can prove load→not-found/404/catalog exclusion. Local-copy unpublish correctly leaves local use available. Publish has duplicate local/remote name selection ambiguity; fetch+matching load does not prove remote-only use, and original already has usable local skill. A legitimate receiver side-effect1→1 is not quality improvement0→1. |
 
 No historical live receipt is erased or promoted to current qualification. Create-agent, four MCP-scope kinds, workflow-prompt-fix and refine-skill proposals remain separate. O1 positive diagnosis, O4 ordinary changed-skill use and O9 self-approval authority remain open; O10 new-skill/executable-test generation is outside implemented Reviewer scope.
+
+## Signed 152368 refine-skill result
+
+The real private-engine pair loaded the exact distinct original and changed
+skill bytes. The same frozen task scored 0 then 1. Both arms settled within
+the shared 100,000-token cap, using 11,036 tokens with zero outstanding and
+no unknown usage. The owned loan fixture was scrubbed after evidence capture.
+This closes the scoped refine-skill comparison. Reviewer diagnosis, approval,
+ordinary post-approval use and held-out validation have separate claims.
+
+[Closed pair receipt](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-152368e493-org-skill-Lz0KEy/closed-review.json)

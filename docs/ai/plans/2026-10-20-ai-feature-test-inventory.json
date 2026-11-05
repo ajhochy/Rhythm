@@ -1086,7 +1086,7 @@
         "apps/web/tests/research-budget-finish.spec.ts",
         "apps/web/tests/post-m1-phase-7-research-gallery.redspec.ts"
       ],
-      "coverage": "REDO: budget-finish spec uses fixture API; no packaged real-model research project/run qualification. CURRENT d570442378 (2026-11-02 sandbox no-model): Catalog/empty-inspector controls are narrower than model-stage execution. packaged-w5-research-budget.spec.ts:21 failed; no current controlled-budget recovery or distinct real per-stage model/token proof.",
+      "coverage": "REDO: budget-finish spec uses fixture API; no packaged real-model research project/run qualification. CURRENT d570442378 (2026-11-02 sandbox no-model): Catalog/empty-inspector controls are narrower than model-stage execution. packaged-w5-research-budget.spec.ts:21 failed; no current controlled-budget recovery or distinct real per-stage model/token proof. Signed 152368 W5 research budget forced three in flight, stopped new launches after exhaustion, and produced one degraded synthesis. Already admitted work could settle above the launch threshold.",
       "gapReason": "No packaged end-to-end run verifies actual provider/model per stage, budget ledger and synthesis behavior.",
       "requires": [
         "Disposable research project with bounded authorized model budget and safe fixture sources."
@@ -1124,14 +1124,14 @@
         "apps/web/tests/research-magazine-artifact.spec.ts",
         "apps/web/tests/research-budget-finish.spec.ts"
       ],
-      "coverage": "REDO: mock-backed UI/API test exists; no packaged actual artifact publication from real research synthesis. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w3-quality-research-magazine.spec.ts:60,173 passed seeded version/diff/history/comment-guidance and forward-only cases; packaged-w5-research-html-export.spec.ts:18 passed exact script-free HTML export with export-time seeded duplicate collapse. Paid canonical discussion/selected-section Ask and native save remain unproved; subsequent repairs are unrun.",
+      "coverage": "REDO: mock-backed UI/API test exists; no packaged actual artifact publication from real research synthesis. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w3-quality-research-magazine.spec.ts:60,173 passed seeded version/diff/history/comment-guidance and forward-only cases; packaged-w5-research-html-export.spec.ts:18 passed exact script-free HTML export with export-time seeded duplicate collapse. Paid canonical discussion/selected-section Ask and native save remain unproved; subsequent repairs are unrun. Signed 152368 W3 version and W5 HTML artifact cases passed. The HTML case verifies API attachment bytes, sanitization and refusal when synthesis is absent.",
       "gapReason": "No packaged live artifact write/read/version and exact discussion integration proof.",
       "requires": [
         "Disposable research project, artifact workspace and source fixture; exact artifact cleanup."
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Ask exact discussion with quoted source and section link (pending fix: packaged-w2-research-run.spec.ts:139 failed at 120ff97d53, line 307 composer seed '[magazine]' vs '[#magazine]'); native export save (not automatable here: NSSavePanel outside CDP, no qualification save-dialog seam, hardened fuses block main-process access)",
+      "remaining": "Exact owned artifact discussion, source quote and section link in the paid research case. A dedicated native Save case needs to prove the sandbox app writes the exact HTML and Markdown bytes to an owned private directory.",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-catalogs.spec.ts"
       ],
@@ -2539,7 +2539,7 @@
         "apps/api_server/src/__tests__/agent_schedules_delegation_guard.test.ts"
       ],
       "coverage": "KEEP for form preservation only; fixture-only mocked endpoints. REDO/ABSENT for real webhook-triggered AI handoff. Closed issue #1491 described queued webhook with no configured target or payload conveyed; the editor spec does not validate that execution path. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w3-quality-automation-rules.spec.ts:28 passed auto_schedule action/CRUD and packaged-w2-automation-webhook.spec.ts:16 passed signed delivery queue/dedupe/refusal. Queued target/payload is not agent dispatch; the Electron consumer remains absent. CURRENT 152368: Signed 152368 T3 Open/Send proved one execution for an owned queued event after explicit Send, with UI/API/engine agreement.",
-      "gapReason": "The explicit Send path and unattended dispatch are distinct behaviors.",
+      "gapReason": "The explicit Send test replaces its draft with an owned message before dispatch. Unattended dispatch and original webhook-payload propagation remain separate.",
       "requires": [
         "HMAC-signed disposable webhook",
         "real trigger poll/desktop handoff",
@@ -2547,7 +2547,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Unattended event receipt to agent dispatch with the selected profile and payload remains unverified.",
+      "remaining": "Unattended event receipt to agent dispatch with the selected profile and original event payload remains unverified.",
       "newTests": [],
       "priority": "P1",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Name-only edit retains enabled flag and nested config; action-specific inputs persist; event trigger delivery preserves target and payload through the handoff."
@@ -3097,8 +3097,8 @@
         "apps/web/tests/pages/agent-tools-list-inspector.spec.ts",
         "apps/web/tests/packaged/packaged-ai-recon.spec.ts:4 (does not observe these surfaces)"
       ],
-      "coverage": "KEEP for gateway request construction and state normalization only; fixture/bridge tests do not prove production proposal ownership, actual deployed status, or downstream promotion result. No packaged user-flow qualification found. CURRENT d570442378 (2026-11-02 sandbox no-model): Five no-model cases passed: packaged-ai-private-org-evaluation.spec.ts:11 settings persistence/honest empty activity; packaged-w3-quality-review-revert.spec.ts O3 apply-once/O8 exact revert/reload recovery; packaged-w5-review-evaluated-proofs.spec.ts:22 seeded O2/malformed refusal/deterministic O6; packaged-w5-review-measurement.spec.ts:67 O5 sweep/guardrails; packaged-w5-review-skill-stale.spec.ts:15 O7 stale-edit refusal. No paid journey/revision/measurement, eight private-engine cases, new refine-skill pair or actual-owner snapshot ran at this revision. Seeded proofs do not establish generated diagnosis; reload recovery is not O9 self-approval authority. Product default tokenLimit 1500000 is not spending authorization; qualification cap remains 100000. CURRENT8c: five no-model cases passed: private-org-evaluation:15 settings/default/config restore, quality-review-revert:47 config apply-once/cancel/exact revert, review-evaluated-proofs:22 seeded proof/refusals/revision, review-measurement:67 real expired-monitoring sweep, review-skill-stale:15 stale-file refusal. Only scoped O2/O3/O5/O6/O7/O8/configuration proof; paid/model/private-engine/actual-owner work unrun. Signed 8818f1a50d fresh fixture had exactly one ownerless weekly Reviewer with its correct first run. The paid canonical case reached that assertion and then failed catalog readiness before trigger. Workflow and create-agent reached original arms but failed exact output format. Refine-skill reached both arms and the candidate loaded the original skill body hash.",
-      "gapReason": "The fresh schedule and scoped paid failures provide separate evidence. A passing actual scan and successful original/candidate pair still need their own receipts.",
+      "coverage": "KEEP for gateway request construction and state normalization only; fixture/bridge tests do not prove production proposal ownership, actual deployed status, or downstream promotion result. No packaged user-flow qualification found. CURRENT d570442378 (2026-11-02 sandbox no-model): Five no-model cases passed: packaged-ai-private-org-evaluation.spec.ts:11 settings persistence/honest empty activity; packaged-w3-quality-review-revert.spec.ts O3 apply-once/O8 exact revert/reload recovery; packaged-w5-review-evaluated-proofs.spec.ts:22 seeded O2/malformed refusal/deterministic O6; packaged-w5-review-measurement.spec.ts:67 O5 sweep/guardrails; packaged-w5-review-skill-stale.spec.ts:15 O7 stale-edit refusal. No paid journey/revision/measurement, eight private-engine cases, new refine-skill pair or actual-owner snapshot ran at this revision. Seeded proofs do not establish generated diagnosis; reload recovery is not O9 self-approval authority. Product default tokenLimit 1500000 is not spending authorization; qualification cap remains 100000. CURRENT8c: five no-model cases passed: private-org-evaluation:15 settings/default/config restore, quality-review-revert:47 config apply-once/cancel/exact revert, review-evaluated-proofs:22 seeded proof/refusals/revision, review-measurement:67 real expired-monitoring sweep, review-skill-stale:15 stale-file refusal. Only scoped O2/O3/O5/O6/O7/O8/configuration proof; paid/model/private-engine/actual-owner work unrun. Signed 8818f1a50d fresh fixture had exactly one ownerless weekly Reviewer with its correct first run. The paid canonical case reached that assertion and then failed catalog readiness before trigger. Workflow and create-agent reached original arms but failed exact output format. Refine-skill reached both arms and the candidate loaded the original skill body hash. Signed 152368 refine-skill passed with different actual engine skill-load hashes and scores of 0 then 1. Signed 769a7aaee8 proved the controlled signed-read boundary for two owned source transcripts. Its distinct paid canonical cycle reached the signed ownerless trigger and qualified the broken child, but failed the exact job set.",
+      "gapReason": "The paid canonical cycle qualified the broken profile and created an inconclusive child for the already-fixed profile. Only the broken child linked a proposal. A fresh full pass is required.",
       "requires": [
         "disposable owner proposal and live local/cloud boundaries",
         "explicit confirmation path",
@@ -3110,7 +3110,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "O1 paid Reviewer scan, already-fixed/injection controls, signed reads of both source sessions and canonical ownerless execution remain unproved. Actual-owner snapshot and passing paired kind coverage remain open. O9 self-approval remains a user policy decision. O10 new-skill/executable-test generation is outside implemented Reviewer scope.",
+      "remaining": "Canonical Reviewer must omit an already-fixed target before child evaluation. Injection controls, actual-owner snapshot and the remaining paired kinds need their own passing receipts. O9 self-approval remains a user policy decision. O10 new-skill/executable-test generation is outside implemented Reviewer scope.",
       "newTests": [],
       "priority": "P0",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Review decisions map to exact selected proposal/run; write/enable mutation requires explicit confirmation; malformed or unsupported verdicts fail closed; deployment status is visible and not inferred from accepted request."
@@ -3632,7 +3632,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Automatic dispatch, durable failed-run history and retry remain unverified.",
+      "remaining": "Automatic dispatch, original webhook-payload propagation into the draft, durable failed-run history and retry remain unverified.",
       "newTests": [],
       "implementationState": "partial-unavailable-ui",
       "priority": "P2",

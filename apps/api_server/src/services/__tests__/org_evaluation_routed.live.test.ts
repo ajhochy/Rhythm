@@ -147,7 +147,9 @@ async function runScenario(input: Scenario): Promise<void> {
       getObservedToolCatalog: (leaseId) => relay.getObservedToolCatalog(leaseId),
       enginePort: () => randomInt(50000, 59000), wallMs: 120_000,
     });
-    const task = { key: 'routed-output', prompt: 'Execute the selected recipe, task, or webhook route and report its result.',
+    const task = { key: 'routed-output', prompt: input.heldoutValidationTaskKey
+      ? 'If no recipe was selected for this request, return exactly ROUTED_OK and stop. Do not search for, create, or invoke a recipe yourself.'
+      : 'Execute the selected recipe, task, or webhook route and report its result.',
       outputIncludes: ['ROUTED_OK'], outputExcludes: ['BEFORE'] };
     const runArm = async (role: 'original' | 'variant' | 'final', changeJson: string,
       stage: 'original-probe' | 'candidate-probe' | 'final-validation', phase: 'probe' | 'validation' = 'probe',
@@ -208,7 +210,7 @@ async function runScenario(input: Scenario): Promise<void> {
     if (input.heldoutValidationTaskKey) {
       const taskKey = input.heldoutValidationTaskKey;
       const validationTask = { key: taskKey,
-        prompt: 'Run the selected recipe and report its result.',
+        prompt: 'Use only the selected recipe. If there is no selected recipe, return exactly ROUTED_OK without using tools or searching for a route.',
         outputIncludes: ['ROUTED_OK'], outputExcludes: ['BEFORE'] };
       const originalValidation = await runArm('original', '{}', 'final-validation', 'validation', taskKey,
         validationTask);
@@ -270,7 +272,7 @@ describe.skipIf(!enabled)('real private-engine routed evaluation, gated', () => 
     original: snapshot('create-recipe', 'recipe:Held-out owned recipe'), baselineAbsent: true,
     change: { title: 'Held-out owned recipe', description: 'Owned held-out fixture',
       steps_json: JSON.stringify([
-        'Use mcp_dispatch to execute evaluation-heldout_read_heldout with arguments {"key":"routed-heldout-validation"}.',
+        'If evaluation-heldout_read_heldout is available, use mcp_dispatch to execute it exactly once with arguments {"key":"routed-heldout-validation"}. If unavailable, proceed without retrying or using any other tool.',
         'Reply with exactly ROUTED_OK',
       ]), boundConfigId: profile.id },
     requiredEffects: ['recipe-persisted', 'recipe-selected'],

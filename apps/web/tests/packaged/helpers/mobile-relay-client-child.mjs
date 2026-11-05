@@ -6,7 +6,7 @@ import path from 'node:path';
 import relayBoundary from './mobile-relay-client-boundary.cjs';
 import mobileStatic from './mobile-static-export.cjs';
 const { createClientRouteAdmission, createOwnedUplinkFreeze } = relayBoundary;
-const { readMobileStaticExport } = mobileStatic;
+const { readMobileStaticExport, mobileStaticDocumentRoutes } = mobileStatic;
 
 async function runMobileRelayClientChild() {
   assert.equal(typeof process.send, 'function');
@@ -152,15 +152,14 @@ async function runMobileRelayClientChild() {
       freeze = createOwnedUplinkFreeze({ uplink, sockets: uplinkSockets,
         owner: { userId: message.seed.userId, hostId: message.seed.hostId },
         setHeld: value => { held = value; } });
-      const browserRoutes = new Set(['/', '/agents', '/agents/chats', '/agents/settings',
-        `/agents/chats/${message.scope.sdkSessionId}`]);
+      const browserRoutes = mobileStaticDocumentRoutes(message.scope.sdkSessionId);
+      for (const documentPath of browserRoutes.values()) assert.equal(staticExport.files.has(documentPath), true);
       app.use((req, res, next) => {
         if (!req.path.startsWith('/relay')) {
           // Every served byte was prevalidated against the separately admitted
           // public export. No filesystem access or arbitrary proxy is performed here.
           if (req.method !== 'GET' && req.method !== 'HEAD') { res.status(404).end(); return; }
-          const asset = staticExport.files.get(req.path)
-            ?? (browserRoutes.has(req.path) ? staticExport.files.get('/index.html') : undefined);
+          const asset = staticExport.files.get(browserRoutes.get(req.path) ?? req.path);
           if (!asset) { res.status(404).end(); return; }
           res.setHeader('Content-Type', asset.type);
           res.setHeader('Cache-Control', 'no-store');

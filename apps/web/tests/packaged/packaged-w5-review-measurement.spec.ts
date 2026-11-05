@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { test as unverified, type Page, type Request } from '@playwright/test';
 import { test, expect, assertResponse, localRows, OwnedRecords, responseFor } from './feature-test';
 import { aiSurfaces, openAiSurface } from './ai-surfaces';
-import { W2Dir, W2ManagedSkills, W2Profiles, w2AssertOwner, w2EngineJson, w2EnsureLuna, w2Fixture, w2Loan, w2PinnedSession,
+import { W2Dir, W2ManagedSkills, W2Profiles, w2AssertOwner, w2EngineJson, w2EnsureLuna, w2LunaTest, w2Fixture, w2Loan, w2PinnedSession,
   w2ProjectedRules, w2WaitTurn, type W2Part } from './helpers/w2-memory-shared';
 import { manifestPathOrNull, privateActor, sha256, shortNonce, withFixtureDb, type Manifest, type Profile } from './helpers/w2-schedules-fixture';
 
@@ -146,7 +146,7 @@ const diagnostic = (part: W2Part) => JSON.stringify(part.state?.output ?? part.s
 
 if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
   unverified(skillTitle, () => { throw new Error('UNVERIFIED: exact disposable fixture, RHYTHM_FEATURE_MODEL=1 and a bounded model loan are required'); });
-} else test(skillTitle, async ({ page }, testInfo) => {
+} else w2LunaTest(skillTitle, async ({ page }, testInfo) => {
   // Bugs caught: O5 — approving a body change never starts the real measurement, the judge's baseline/post
   // scores and reason are not persisted, a 'kept' decision with post <= baseline (or an UNKNOWN score kept),
   // a revert that does not restore the prior SKILL.md. O4 — the next real run still loads the old body

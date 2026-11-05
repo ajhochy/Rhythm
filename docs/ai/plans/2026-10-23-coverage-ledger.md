@@ -695,3 +695,21 @@ markers remain in the original evidence. Closing COLONY-02 leaves 33 open
 user-feature rows plus two separate audit boundaries. The one reached
 non-prerequisite failure was the late Hermes API reset during the MCP
 Inspector's audit. Preserve the earlier trace-enabled privacy counterexample.
+
+## 2026-11-04 signed 769a7aaee8 and exact research custody
+
+- The exact signed transcript-read diagnostic passed for the two disposable
+  owned sessions. The canonical paid scan used a distinct fixture. It qualified
+  its broken target but also evaluated the already-fixed target, which stopped
+  inconclusive without a proposal. The full canonical assertion failed.
+- Research budget W5 at line 21 passed on signed 152368. Three admitted
+  researchers ran concurrently, new launches stopped on exhaustion, and the
+  job finished once with an explicit degraded synthesis. Admitted work
+  settled above the launch threshold. W3 magazine lines 60 and 173 and W5
+  HTML export at line 18 passed on the same exact report.
+- T3's explicit Send used an edited draft and observed one scripted provider
+  turn with exact UI/API/engine readback. Keep the original event payload in
+  the draft, unattended dispatch, durable history and failed-run retry open.
+- Native H3's single approval event and Reject result cover the controlled
+  action. Exactly-once workflow notification presentation after replay or
+  reopen needs its own rendered workflow event and durable join.

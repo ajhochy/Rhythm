@@ -151,6 +151,16 @@ test('[AI GAP:HERMES-01][HERMES-05] an installed Hermes update with a forged sig
   // Bug: an unsigned or forged installed artifact is imported into main, a rejected update is retried on every
   // launch, or the bundled fallback runs silently with no statement of which copy is live and why.
   const fixture = companionFixture('Hermes installed-update rejection');
+  // Revoke the previous document before the new forged update can be considered.
+  // Reloading an already-mounting Hermes page can spend its one pending attempt
+  // on the revoked renderer and leave the measured attach without the notice.
+  const revoked = hermesGuests(page);
+  await page.goto('rhythm://app/index.html#/settings');
+  await page.reload();
+  await waitForSignedIn(page);
+  await expect.poll(() => revoked.every(guest => guest.isClosed()), {
+    timeout: 60_000, message: 'The previous Hermes attachment must retire before the forged update is staged',
+  }).toBe(true);
   const version = `99.0.${Date.now() % 100_000}-qualification`;
   const ledgerPath = path.join(fixture.userDataPath, 'hermes-desktop-updates.json');
   const versionRoot = path.join(fixture.userDataPath, 'hermes-desktop-versions', version);
@@ -166,12 +176,8 @@ test('[AI GAP:HERMES-01][HERMES-05] an installed Hermes update with a forged sig
     await writeFile(path.join(versionRoot, 'manifest.sig'), Buffer.alloc(64).toString('base64'), { mode: 0o600 });
     await writeFile(ledgerPath, `${JSON.stringify({ schemaVersion: 1, versions: { ...ledger.versions, [version]: { attempts: 0, sequence: 99_999, state: 'pending' } } }, null, 2)}\n`, { mode: 0o600 });
 
-    // A full document reload revokes the retained child, so the next attach selects among launch candidates again.
-    await page.goto('rhythm://app/index.html#/hermes');
-    const revoked = hermesGuests(page);
-    await page.reload();
-    await waitForSignedIn(page);
-    const desktop = await hermesDesktop(page, revoked);
+    // The first Hermes attachment in the new document must select the staged update.
+    const desktop = await hermesDesktop(page);
     await waitForHermesUsable(desktop);
     await expect(page.locator('.hermes-fallback-notice'), 'the shell must say the bundled copy is running and why')
       .toHaveText(`Hermes ${version} failed to start; running the bundled copy.`);

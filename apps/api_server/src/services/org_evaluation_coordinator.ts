@@ -483,6 +483,9 @@ export class OrgEvaluationCoordinator {
         const found = parseReviewDiagnoses(await this.deps.model({ jobId: cycle.id, stage: 'generator', prompt:
         `Review the following verified read-only application context. Return ONLY a JSON object {"diagnoses":[]}.
 Do not invent failures. A diagnosis requires two distinct cited session/message IDs and exact quotes from context.
+Compare every cited historical failure with the exact target's current revision and current instructions or configuration.
+For refine-config, omit an instruction repair when the current profile already requires that behavior and the evidence does not show a failure under those instructions.
+If no current failure remains supported by the evidence, return {"diagnoses":[]}.
 Supported kinds: ${ORG_EVALUATION_PROPOSAL_KINDS.join(', ')}.
 The trusted proposal dialect is:
 ${orgEvaluationSchemaHints()}

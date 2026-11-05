@@ -14,7 +14,7 @@ import path from 'node:path';
 import { test as unverified } from '@playwright/test';
 import { test, expect, localRows, OwnedRecords, type Row } from './feature-test';
 import { expandRailGroup, openFixtureDb, preserveRailGroups } from './helpers/w2-sessions-fixture';
-import { W2Profiles, w2AssertOwner, w2EnsureLuna, w2Fixture, w2Loan, w2NoToolsBoundary, w2ProjectedRules, w2WaitTurn, W2_LUNA,
+import { W2Profiles, w2AssertOwner, w2EnsureLuna, w2LunaTest, w2Fixture, w2Loan, w2NoToolsBoundary, w2ProjectedRules, w2WaitTurn, W2_LUNA,
   type W2Json } from './helpers/w2-memory-shared';
 
 const manifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
@@ -35,7 +35,7 @@ unverified(galleryTitle, () => {
 
 if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
   unverified(title, () => { throw new Error('UNVERIFIED: an explicit disposable fixture with the reviewed OpenAI model loan and RHYTHM_FEATURE_MODEL=1 are required'); });
-} else test(title, async ({ page }) => {
+} else w2LunaTest(title, async ({ page }) => {
   // Bug caught: the image_generation grant not projected (tool never offered), a provider-executed result that
   // never becomes a tool part, a generated file never registered (or registered twice, or outside the session's
   // project), served bytes that differ from what the provider returned, or a transcript part that loses its
