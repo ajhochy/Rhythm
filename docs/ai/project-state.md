@@ -55,9 +55,12 @@ The user authorized one paid OpenAI message through the isolated Hermes
 sandbox to verify real chat and saved history. Execution and evidence
 review remain pending. See the [authorization](decisions/2026-11-05-hermes-one-turn-test-authorization.md).
 
+The user authorized a sandbox-only usage input to verify provider percentage
+semantics, including 75% used becoming 25% remaining. Implementation and
+verification remain pending. See the [decision](decisions/2026-11-05-sandbox-usage-test-input.md).
+
 ## Pending decisions
 
-The usage URL hook,
 Dayflow 2.7.5 and account-switch consent, relay expiry, and projects
 owner/hosted-title/Gallery/reattach policy remain pending.
 
