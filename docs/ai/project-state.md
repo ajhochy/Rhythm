@@ -45,9 +45,15 @@ the fixture remains retained. The revision child reached its 100,000-token
 cap, left its request pending, removed its fixture and failed source-hash
 verification. These separate custody results remain unqualified.
 
+## Decided policy
+
+O9 is resolved. Every proposed self-improvement change requires explicit
+human approval before application. Implementation and sandbox verification
+remain pending. See the [decision](decisions/2026-11-05-self-improvement-human-approval.md).
+
 ## Pending decisions
 
-Reviewer self-approval, the Hermes Luna grant, the usage URL hook,
+The Hermes Luna grant, the usage URL hook,
 Dayflow 2.7.5 and account-switch consent, relay expiry, and projects
 owner/hosted-title/Gallery/reattach policy remain pending.
 
