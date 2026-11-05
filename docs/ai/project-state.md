@@ -51,9 +51,13 @@ O9 is resolved. Every proposed self-improvement change requires explicit
 human approval before application. Implementation and sandbox verification
 remain pending. See the [decision](decisions/2026-11-05-self-improvement-human-approval.md).
 
+The user authorized one paid OpenAI message through the isolated Hermes
+sandbox to verify real chat and saved history. Execution and evidence
+review remain pending. See the [authorization](decisions/2026-11-05-hermes-one-turn-test-authorization.md).
+
 ## Pending decisions
 
-The Hermes Luna grant, the usage URL hook,
+The usage URL hook,
 Dayflow 2.7.5 and account-switch consent, relay expiry, and projects
 owner/hosted-title/Gallery/reattach policy remain pending.
 
