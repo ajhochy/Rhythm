@@ -2069,8 +2069,8 @@
         "apps/api_server/src/__tests__/dayflow_coordinator_server_composition_contract.test.ts",
         "apps/api_server/src/__tests__/live_e2e_1213_scheduler_local_routing.test.ts"
       ],
-      "coverage": "KEEP API focused real SQLite/sandbox evidence; REDO page mock for packaged route only if UI acceptance required CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w5-dayflow-import-refusals.spec.ts:81 and packaged-w2-companions-dayflow.spec.ts:71 passed manual preview/redaction/import; no mount read; consent/revocation/config/source-change holds; wrong-schema refusal; fresh-consent completion; duplicate skip; forgetting/disable; unchanged source bytes. packaged-w3-companions-dayflow-import.spec.ts:52 failed, so provider-input integration gains no current credit. Manual import after selecting Automatic is not automatic cadence with unbound/ambiguous histories. CURRENT8c: w2-companions-dayflow:131 and w5-dayflow-import-refusals:81 passed manual selected import/source-byte custody, no mount read, missing/revoked/stale/source-change holds, wrong-schema refusal, fresh consent completion and duplicate skip. Provider-input case170 failed final audit. No scheduled automatic-entry credit.",
-      "gapReason": "UI test runs E40 harness with fake bridge. API has real synthetic SQLite and env-gated live tests; Dayflow scheduled qualification has recorded partial/held paths and must not be represented as all green.",
+      "coverage": "COVERED by prior manual/refusal cases and signed 5376026144 dedicated controlled automatic import. Two real 15-minute ticks left the same observation visibly pending without consent and imported it after authenticated grant, without manual preview/commit or source mutation. Two bound chats received joined evidence. The unbound chat received none. A receiver with a malformed retained manifest showed a visible hold, durable revalidation-failure code and zero additional dispatch or provider request. Synthetic journal, scripted provider and retained fixture.",
+      "gapReason": "Resolved for the controlled selected-source, consent, import and receiving-context contracts. Installed/native Dayflow and real-account policy retain separate rows.",
       "requires": [
         "operator-sanitized read-only Dayflow fixture",
         "approved sandbox for live backend",
@@ -2080,8 +2080,10 @@
       "trackingStatus": "No issue number assigned in this ledger; #1605 tracks native viewport only and remains open.",
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "scheduled/automatic import with an unbound chat or ambiguous history completes or holds visibly (no test yet)",
-      "newTests": [],
+      "remaining": "",
+      "newTests": [
+        "apps/web/tests/packaged/packaged-w7-dayflow-automatic-import.spec.ts"
+      ],
       "priority": "P1",
       "backendProofRequired": "Actual signed artifact/native module and viewport receipts; selected-source import agrees with owned API context and consent, without extra recording authority. No source access on mount; dated preview; only selected records commit after consent; stale/revoked/mismatched authority holds safely."
     },
@@ -3101,7 +3103,7 @@
         "apps/web/tests/pages/agent-tools-list-inspector.spec.ts",
         "apps/web/tests/packaged/packaged-ai-recon.spec.ts:4 (does not observe these surfaces)"
       ],
-      "coverage": "KEEP for gateway request construction and state normalization only; fixture/bridge tests do not prove production proposal ownership, actual deployed status, or downstream promotion result. No packaged user-flow qualification found. CURRENT d570442378 (2026-11-02 sandbox no-model): Five no-model cases passed: packaged-ai-private-org-evaluation.spec.ts:11 settings persistence/honest empty activity; packaged-w3-quality-review-revert.spec.ts O3 apply-once/O8 exact revert/reload recovery; packaged-w5-review-evaluated-proofs.spec.ts:22 seeded O2/malformed refusal/deterministic O6; packaged-w5-review-measurement.spec.ts:67 O5 sweep/guardrails; packaged-w5-review-skill-stale.spec.ts:15 O7 stale-edit refusal. No paid journey/revision/measurement, eight private-engine cases, new refine-skill pair or actual-owner snapshot ran at this revision. Seeded proofs do not establish generated diagnosis; reload recovery is not O9 self-approval authority. Product default tokenLimit 1500000 is not spending authorization; qualification cap remains 100000. CURRENT8c: five no-model cases passed: private-org-evaluation:15 settings/default/config restore, quality-review-revert:47 config apply-once/cancel/exact revert, review-evaluated-proofs:22 seeded proof/refusals/revision, review-measurement:67 real expired-monitoring sweep, review-skill-stale:15 stale-file refusal. Only scoped O2/O3/O5/O6/O7/O8/configuration proof; paid/model/private-engine/actual-owner work unrun. Signed 8818f1a50d fresh fixture had exactly one ownerless weekly Reviewer with its correct first run. The paid canonical case reached that assertion and then failed catalog readiness before trigger. Workflow and create-agent reached original arms but failed exact output format. Refine-skill reached both arms and the candidate loaded the original skill body hash. Signed 152368 refine-skill passed with different actual engine skill-load hashes and scores of 0 then 1. Signed 769a7aaee8 proved the controlled signed-read boundary for two owned source transcripts. Its distinct paid canonical cycle reached the signed ownerless trigger and qualified the broken child, but failed the exact job set.",
+      "coverage": "KEEP for gateway request construction and state normalization only; fixture/bridge tests do not prove production proposal ownership, actual deployed status, or downstream promotion result. No packaged user-flow qualification found. CURRENT d570442378 (2026-11-02 sandbox no-model): Five no-model cases passed: packaged-ai-private-org-evaluation.spec.ts:11 settings persistence/honest empty activity; packaged-w3-quality-review-revert.spec.ts O3 apply-once/O8 exact revert/reload recovery; packaged-w5-review-evaluated-proofs.spec.ts:22 seeded O2/malformed refusal/deterministic O6; packaged-w5-review-measurement.spec.ts:67 O5 sweep/guardrails; packaged-w5-review-skill-stale.spec.ts:15 O7 stale-edit refusal. No paid journey/revision/measurement, eight private-engine cases, new refine-skill pair or actual-owner snapshot ran at this revision. Seeded proofs do not establish generated diagnosis; reload recovery is not O9 self-approval authority. Product default tokenLimit 1500000 is not spending authorization; qualification cap remains 100000. CURRENT8c: five no-model cases passed: private-org-evaluation:15 settings/default/config restore, quality-review-revert:47 config apply-once/cancel/exact revert, review-evaluated-proofs:22 seeded proof/refusals/revision, review-measurement:67 real expired-monitoring sweep, review-skill-stale:15 stale-file refusal. Only scoped O2/O3/O5/O6/O7/O8/configuration proof; paid/model/private-engine/actual-owner work unrun. Signed 8818f1a50d fresh fixture had exactly one ownerless weekly Reviewer with its correct first run. The paid canonical case reached that assertion and then failed catalog readiness before trigger. Workflow and create-agent reached original arms but failed exact output format. Refine-skill reached both arms and the candidate loaded the original skill body hash. Signed 152368 refine-skill passed with different actual engine skill-load hashes and scores of 0 then 1. Signed 769a7aaee8 proved the controlled signed-read boundary for two owned source transcripts. Its distinct paid canonical cycle reached the signed ownerless trigger and qualified the broken child, but failed the exact job set. Signed 4d2967fe41 actual-owner snapshot passed settled history, exact failure bytes, raw profile/scope preservation and the existing batch cap. The raw capture and loan fixture were scrubbed. Scan-safety-only is allowed and does not prove positive diagnosis.",
       "gapReason": "Signed 6439bb3dd0 passed the canonical Playwright behavior for the broken and already-fixed targets. The post-test loan source digest check failed and the fixture was retained.",
       "requires": [
         "disposable owner proposal and live local/cloud boundaries",
@@ -3114,7 +3116,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Canonical loan custody, unattended weekly cadence, injection controls, actual-owner snapshot, ordinary approval and promotion, and remaining kind comparisons need separate passing receipts. O9 self-approval remains a user policy decision. O10 new-skill and executable-test generation remain outside implemented Reviewer scope.",
+      "remaining": "Canonical loan custody, unattended weekly cadence, injection controls, ordinary generated-proposal approval and promotion, and remaining kind comparisons need separate passing evidence. The b7e8050b3f journey diagnosed no target. Its separate revision child hit the 100,000-token cap and returned inconclusive.",
       "newTests": [],
       "priority": "P0",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Review decisions map to exact selected proposal/run; write/enable mutation requires explicit confirmation; malformed or unsupported verdicts fail closed; deployment status is visible and not inferred from accepted request."
@@ -4379,6 +4381,32 @@
         "research-magazine-artifact"
       ],
       "receipt": "/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/original-paid-26-ebe0b822d184-aggregate.json"
+    },
+    "current4d2967SandboxNoModel": {
+      "sourceRevision": "4d2967fe413dd48970e1c703202b20bd873d743a",
+      "status": "failed",
+      "tier": "no-model",
+      "passed": 256,
+      "failed": 50,
+      "skipped": 1,
+      "flaky": 0,
+      "inventoryMarkersAtExecution": 31,
+      "prerequisiteFailures": 16,
+      "reachedHermesDraftFailures": 3,
+      "unchangedDailyObservations": 2794,
+      "originals": "4d2967fe41-full-no-model-originals-cb2fb4ff5b498532/custody.json",
+      "sourceMatchedHermesCandidateRuntimePending": true
+    },
+    "signedDayflowAutomaticReconciliation": {
+      "sourceRevision": "5376026144eabb28cf77fdbf3d4b3dec38e72f4f",
+      "controlledDiagnosticPassed": 1,
+      "closedMarkers": [
+        "DAYFLOW-03"
+      ],
+      "openUserFeatureRows": 30,
+      "auditBoundaries": 2,
+      "fixtureRetained": true,
+      "receipt": "/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-5376026144-dayflow-automatic-YByLaR/controlled-closure-review.json"
     }
   }
 }

@@ -30,6 +30,8 @@ the same profile would require extra budget and another successful tool turn.
 The overview and the batch keep their existing limits. A batch can use its
 own budget to represent the selected profile. The targeted regression
 failed at the missing summary on original source and all 76 owning tests
-passed with the change. Exact signed owner-snapshot confirmation is pending.
+passed with the change. The signed 4d2967fe41 owner snapshot passed its
+history and profile preservation assertions. Both raw capture and loan
+fixture were scrubbed after 98 unchanged daily observations.
 
 [Failing control](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/final-reviewer-batch-red-ga2k85dx/receipt.json) · [Passing control](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/final-reviewer-batch-green-fyet7dp7/receipt.json)

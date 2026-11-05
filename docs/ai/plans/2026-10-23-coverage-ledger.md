@@ -757,3 +757,36 @@ The exact path guard refused the returned destination before writing a file.
 The Markdown panel was never opened.
 
 [Original paid aggregate](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/original-paid-26-ebe0b822d184-aggregate.json) · [Native HTML panel observation](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-b7e8050b3f-research-native-save-native-save-v1-RMSYMX/native-html-panel-only-observation.json)
+
+## Controlled automatic import and signed 4d2967fe41
+
+The dedicated signed 5376026144 Dayflow test completes the last
+`DAYFLOW-03` clause. Two genuine 15-minute ticks held and then completed
+one observation with no manual import and unchanged source bytes. The
+test joined two bound receivers, refused evidence to the unbound receiver
+and visibly held an ambiguous retained history without a new dispatch.
+The fixture is retained. This uses a synthetic journal and scripted
+provider. Installed Dayflow, native effects and real-account policy keep
+their separate rows.
+
+[Controlled Dayflow closure](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-5376026144-dayflow-automatic-YByLaR/controlled-closure-review.json)
+
+The complete signed 4d2967fe41 no-model sweep recorded 256 passes,
+50 failures, one skip and zero flaky results. It executed with 31
+feature markers. Sixteen failures were native, dedicated-window or
+external prerequisites. Three Hermes draft failures were reached. The
+window closed and drained after 2,794 unchanged daily observations.
+Its exact shared originals were retained and fingerprinted before reuse.
+
+[Original custody](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/4d2967fe41-full-no-model-originals-cb2fb4ff5b498532/custody.json) · [Structural results](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/4d2967fe41-full-no-model-originals-cb2fb4ff5b498532/structural-results.json)
+
+The signed actual-owner snapshot passed its settled-history, failure-byte,
+profile-summary and scope-preimage assertions. Both raw capture and loan
+fixture were removed, and source hashes matched. The case permits a
+scan-safety outcome, so this earns preservation and safe-scan credit.
+
+[Owner snapshot closure](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-4d2967fe41-org-snapshot-DW0tp3/closed-review.json)
+
+The current inventory has 30 open user-feature rows and two separate audit
+boundaries. This count includes the controlled Dayflow closure made after
+the full sweep. It does not change that sweep's original marker failures.

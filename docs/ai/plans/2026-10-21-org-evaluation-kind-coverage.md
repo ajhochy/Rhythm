@@ -127,3 +127,27 @@ source digest check failed, so the fixture remains in custody and the
 complete loan lifecycle remains unqualified.
 
 [Canonical behavior and custody receipt](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-6439bb3dd0-org-seed-fixed-AXDjq6/closed-review.json)
+
+## Signed b7e8050b3f paid follow-up
+
+| Comparison | Exact stopping point | Settled tokens | Receipt |
+|---|---|---:|---|
+| Create agent | Original returned fenced JSON. The changed arm was unstarted. | 1,408 | [Closed review](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-b7e8050b3f-org-agent-1126fc/closed-review.json) |
+| Grant delegation | Original made zero of two required tool calls. The changed arm was unstarted. | 2,443 | [Closed review](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-b7e8050b3f-org-grant-delegation-GLO14f/closed-review.json) |
+| Remote skill unpublish | Original load and changed receiver/effect observed. The changed model skipped its required load attempt, leaving the exact not-found outcome unproved. | 8,272 | [Closed review](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-b7e8050b3f-org-unpublish-n5LzWh/closed-review.json) |
+| Expand delegation | Original made zero of three required root tool calls. The changed arm was unstarted. | 2,964 | [Closed review](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-b7e8050b3f-org-expand-kaR2yd/closed-review.json) |
+| External skill adoption | Pinned provenance preflight passed. The original made zero of three required root tool calls. The changed arm was unstarted. | 2,193 | [Closed review](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-b7e8050b3f-org-external-hrrYMX/closed-review.json) |
+| Publish skill | Original completed the skill load and scored 0 against the positive control requirement of 1. The changed arm was unstarted. | 5,728 | [Closed review](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-b7e8050b3f-org-publish-XfBkB9/closed-review.json) |
+
+All six paired fixtures scrubbed. Remote publication would need an exact
+receiver effect and distinguishable remote load. A 1-to-1 availability tie
+would leave the quality-improvement claim open.
+
+The paid journey qualified a scan root with zero diagnosis children. It
+therefore stopped before proposal approval and ordinary use. The separate
+revision run created an exact-target child. That child hit the whole-run
+100,000-token budget, finished inconclusive and left its durable request
+pending. The window closed after 155 unchanged observations. The loan
+fixture is absent and the scrub receipt records failed source-hash verification.
+
+[Journey](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-b7e8050b3f-org-paid-xBEcxM/closed-review.json) · [Revision closure](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-b7e8050b3f-org-paid-7jnKnp/structural-closure.json)
