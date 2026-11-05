@@ -867,16 +867,22 @@ export class OrgReviewerService {
       .filter((recipe) => ownerCanRead(ownerUserId, recipe.ownerUserId))
       .sort((a, b) => a.id.localeCompare(b.id));
     const skillBodies = new Map(new AgentSkillsRepository().list().map((skill) => [skill.id, skill.body]));
+    // The overview spends a shared byte budget on its index and catalogs.
+    // Give each selected profile its own summary under the batch's byte limit.
+    const profilesById = new Map(this.configs.list()
+      .filter((profile) => byProfile.has(profile.id))
+      .map((profile) => [profile.id, profileSummary(profile)]));
     const batches: JsonRecord[] = [];
-    for (const group of byProfile.values()) for (let index = 0; index < group.length; index += 2) {
+    for (const [profileId, group] of byProfile) for (let index = 0; index < group.length; index += 2) {
       const pair = group.slice(index, index + 2);
       // An odd final session still needs a same-profile comparator for a
       // diagnosis to cite two distinct sessions from this bounded fragment.
       if (pair.length === 1 && group.length > 1) pair.unshift(group[0]);
       const profileIds = new Set(pair.map((entry) => String(entry.profileId ?? '')));
+      const profile = profilesById.get(profileId);
       const batch: JsonRecord = {
         sessionEvidence: pair,
-        profiles: (overview.profiles as JsonRecord[]).filter((entry) => profileIds.has(String(entry.id))),
+        profiles: profile ? [profile] : [],
         schedules: (overview.schedules as JsonRecord[]).filter((entry) => profileIds.has(String(entry.agentConfigId))),
         skills: overview.skills,
         recipes: [],

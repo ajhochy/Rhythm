@@ -731,3 +731,29 @@ idle after sandbox startup reconciliation. Both the raw snapshot and loan
 fixture were removed after closure. [Snapshot custody](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-6439bb3dd0-org-snapshot-GNLhbS/closed-review.json)
 
 [Legacy workflow notification](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-6439bb3dd0-hermes-workflow-notification-workflow-notification-v1-r2-rwDj1O/closed-review.json) · [Mobile browser result](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-6439bb3dd0-mobile-browser-recon-mobile-recon-v8-hzit94/closed-review.json) · [Org evaluation kind comparisons](2026-10-21-org-evaluation-kind-coverage.md#signed-6439bb3dd0-paid-evidence)
+
+## Signed paid selections through b7e8050b3f
+
+All 26 original selectors have passing receipts across three signed revisions.
+Cases 1–7 passed at 769a7aaee8, case 10 at 6439bb3dd0, and cases 8–9 and
+11–26 at b7e8050b3f. The final 18-case window closed and drained with
+1,084 unchanged daily observations and every started fixture scrubbed.
+
+| Cases | Clause observed | Still open |
+| --- | --- | --- |
+| 8–10 and 25 | Real prompt memory admission and provenance, next-turn abstention, separate skill scopes, and a delegated child inheriting scope and receiving an actual forbidden-skill refusal. | Native memory consent and revoke, real Hermes restart, child override and live revocation. |
+| 11 | Distinct selected lead and researcher models served their assigned stages, persisted usage joined exact stage/session totals, the source URL was deduped, and one private magazine was published. Source Ask opened the owned discussion. Selected-section Ask reused it with the exact quote and anchor, and the return visibly scrolled the cached magazine. | Successful source fetch/archive, selected-section submitted answer, and native file persistence. The test accepts either ordinary or degraded completion and its structural summary does not identify the branch. |
+| 12–15 | Manual schedule trigger, in-flight replay dedupe, next trigger after terminal success and preserved daily slot. Real child answer and engine deletion, owned worktree write/reset, and exact one-request cookbook launch. | Natural recurrence, failed-run retry, named-profile delegation and account-switch behavior are separate. |
+| 16–17 and 23 | Actual workflow stage sessions and stored gate verdict, durable cancellation, and token threshold stopping the next dispatch. | The case-16 verdicts route to the same finish. Distinct branch proof remains in the separate W5 body. |
+| 18–19 | Primary Chat survives lost acknowledgement with one prompt and durable journal. Two Coordinator goals overlap, settle distinct committed worktrees, and each gets exactly one SDK wake plus at least one attributable post-wake Secretary report. | Restart/ownership coverage for Primary Chat, report deduplication, Coordinator usage reconciliation and active restart. |
+| 20–21 and 26 | Provider usage/API-to-UI comparison, one real generated PNG tied to the owned project/session, and the shipped Anthropic plugin serving the admitted model and loaned account. | Raw provider percentage semantics, Gallery provenance, video/audio, and complete Anthropic model coverage. |
+| 22 and 24 | UI-approved seeded skill change, real outcome measurement and ordinary use of changed bytes. Routed model and decision survive actual API/engine restart with one classification. | Generated Reviewer chain and measurement-driven rollback, router bearer proof and provider failover. |
+
+The final paid Research test closes the remaining marker clauses for
+`research-model-planning-budget` and `research-projects-and-magazine-artifacts`.
+`research-magazine-artifact` remains open for native HTML and Markdown Save.
+The signed HTML panel opened and accepted one click on the expected filename.
+The exact path guard refused the returned destination before writing a file.
+The Markdown panel was never opened.
+
+[Original paid aggregate](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/original-paid-26-ebe0b822d184-aggregate.json) · [Native HTML panel observation](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/evidence-b7e8050b3f-research-native-save-native-save-v1-RMSYMX/native-html-panel-only-observation.json)

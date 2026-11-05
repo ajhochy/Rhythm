@@ -1086,16 +1086,17 @@
         "apps/web/tests/research-budget-finish.spec.ts",
         "apps/web/tests/post-m1-phase-7-research-gallery.redspec.ts"
       ],
-      "coverage": "REDO: budget-finish spec uses fixture API; no packaged real-model research project/run qualification. CURRENT d570442378 (2026-11-02 sandbox no-model): Catalog/empty-inspector controls are narrower than model-stage execution. packaged-w5-research-budget.spec.ts:21 failed; no current controlled-budget recovery or distinct real per-stage model/token proof. Signed 152368 W5 research budget forced three in flight, stopped new launches after exhaustion, and produced one degraded synthesis. Already admitted work could settle above the launch threshold.",
-      "gapReason": "No packaged end-to-end run verifies actual provider/model per stage, budget ledger and synthesis behavior.",
+      "coverage": "COVERED by signed b7e8050b3f paid Research execution and signed 152368e493 controlled exhaustion. The paid test selected distinct affordable lead and researcher models in the UI, joined actual stage model and usage to persisted transcripts, and produced synthesis. The controlled test observed three researchers in flight, stopped new dispatch on exhaustion, and produced one degraded synthesis. Work already admitted could settle above the launch threshold.",
+      "gapReason": "Resolved for configured stage model execution, bounded launch and degraded synthesis.",
       "requires": [
         "Disposable research project with bounded authorized model budget and safe fixture sources."
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Distinct lead and researcher models actually run per stage: the run never asserted the two choices differ, so a one-model catalog would pass silently; the assertion is added for the next run (pending fix: packaged-w2-research-run.spec.ts:139 failed at 120ff97d53)",
+      "remaining": "",
       "newTests": [
-        "apps/web/tests/packaged/packaged-ai-catalogs.spec.ts"
+        "apps/web/tests/packaged/packaged-w2-research-run.spec.ts",
+        "apps/web/tests/packaged/packaged-w5-research-budget.spec.ts"
       ],
       "priority": "P1",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Configured lead/researcher models appear in run stages; bounded parallel work stays within budget; exhausted runs synthesize available evidence and disclose degraded completion."
@@ -1124,16 +1125,18 @@
         "apps/web/tests/research-magazine-artifact.spec.ts",
         "apps/web/tests/research-budget-finish.spec.ts"
       ],
-      "coverage": "REDO: mock-backed UI/API test exists; no packaged actual artifact publication from real research synthesis. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w3-quality-research-magazine.spec.ts:60,173 passed seeded version/diff/history/comment-guidance and forward-only cases; packaged-w5-research-html-export.spec.ts:18 passed exact script-free HTML export with export-time seeded duplicate collapse. Paid canonical discussion/selected-section Ask and native save remain unproved; subsequent repairs are unrun. Signed 152368 W3 version and W5 HTML artifact cases passed. The HTML case verifies API attachment bytes, sanitization and refusal when synthesis is absent.",
-      "gapReason": "No packaged live artifact write/read/version and exact discussion integration proof.",
+      "coverage": "SCOPED signed b7e8050b3f paid publication, exact discussion and same-byte reload, plus signed 152368e493 controlled version, comment and HTTP export checks. The signed native HTML panel opened and accepted one Save click, then the exact destination guard refused the returned path before writing.",
+      "gapReason": "Native HTML and Markdown Save bytes remain unverified. The controlled case did not reach the Markdown panel. The paid run used a failed fixture source and asserted the selected-section draft and anchor rather than a submitted answer.",
       "requires": [
         "Disposable research project, artifact workspace and source fixture; exact artifact cleanup."
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Exact owned artifact discussion, source quote and section link in the paid research case. A dedicated native Save case needs to prove the sandbox app writes the exact HTML and Markdown bytes to an owned private directory.",
+      "remaining": "Native HTML and Markdown Save to an admitted private destination. The native HTML attempt reached the panel, but the path classifier refused the result before writing. Markdown was unattempted.",
       "newTests": [
-        "apps/web/tests/packaged/packaged-ai-catalogs.spec.ts"
+        "apps/web/tests/packaged/packaged-w2-research-run.spec.ts",
+        "apps/web/tests/packaged/packaged-w3-quality-research-magazine.spec.ts",
+        "apps/web/tests/packaged/packaged-w5-research-html-export.spec.ts"
       ],
       "priority": "P2",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Same run+bytes is no-op; changed output versions; Ask opens exact discussion with quoted section/source link; export saves HTML/Markdown; per-run sources dedupe."
@@ -2625,8 +2628,8 @@
         "apps/web/tests/research-magazine-artifact.spec.ts",
         "apps/web/tests/pages/dashboard.spec.ts"
       ],
-      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: an owned Research project was created through the UI, showed a truthful empty inspector and zero runs, archived with API/SQLite owner readback, and recovered from one catalog 503. CURRENT d570442378 (2026-11-02 sandbox no-model): Catalog/empty-inspector controls remain narrower than a real research run. packaged-w5-research-budget.spec.ts:21 failed. No paid canonical-run discussion/context or exact selected-section Ask evidence from this no-model window.",
-      "gapReason": "Owned empty-project CRUD/archive and catalog recovery passed; actual research output to durable artifact and discussion remains unproven.",
+      "coverage": "COVERED by signed b7e8050b3f paid run, signed 152368e493 controlled budget and magazine tests, and signed 28bcc2aa44 scoped project CRUD. The paid run persisted owned output and a deduplicated source record, opened its exact artifact discussion, and reused that conversation for the selected-section draft and anchor. Controlled checks cover seeded version, comment and degraded history behavior.",
+      "gapReason": "Resolved for owned Research history, magazine publication and exact discussion target. Successful source capture and a submitted selected-section answer are separate boundaries.",
       "requires": [
         "disposable research project",
         "scripted or provider-free real engine",
@@ -2635,10 +2638,11 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Ask about this targets the exact artifact discussion (pending fix: packaged-w2-research-run.spec.ts:139 failed at 120ff97d53)",
+      "remaining": "",
       "newTests": [
-        "apps/web/tests/packaged/packaged-ai-catalogs.spec.ts",
-        "apps/web/tests/packaged/packaged-ai-private-gallery-research.spec.ts"
+        "apps/web/tests/packaged/packaged-w2-research-run.spec.ts",
+        "apps/web/tests/packaged/packaged-w5-research-budget.spec.ts",
+        "apps/web/tests/packaged/packaged-w3-quality-research-magazine.spec.ts"
       ],
       "priority": "P1",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Budget exhaustion finishes explicitly, run history retains outputs/sources, parallel work has one terminal outcome, Ask about this targets exact artifact discussion, comments/version state round-trip."
@@ -4355,6 +4359,26 @@
       "inventoryMarkers": 34,
       "unchangedDailyObservations": 2751,
       "originals": "152368e493-full-no-model-originals-7012bf1181b041f0/custody.json"
+    },
+    "signedB7e8050PaidReconciliation": {
+      "sourceRevision": "b7e8050b3fab0dd419d6e2559e990d9d03b8e491",
+      "originalPaidSelectorsPassed": 26,
+      "signedRevisions": [
+        "769a7aaee8",
+        "6439bb3dd0",
+        "b7e8050b3f"
+      ],
+      "openUserFeatureRowsBefore": 33,
+      "openUserFeatureRowsAfter": 31,
+      "auditBoundaryRows": 2,
+      "rowsClosed": [
+        "research-model-planning-budget",
+        "research-projects-and-magazine-artifacts"
+      ],
+      "rowsNarrowed": [
+        "research-magazine-artifact"
+      ],
+      "receipt": "/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/original-paid-26-ebe0b822d184-aggregate.json"
     }
   }
 }

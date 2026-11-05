@@ -1197,6 +1197,38 @@ describe('OrgReviewerService bounded context and identity', () => {
     }
   });
 
+  it('includes the exact profile summary in a diagnosis batch after the overview omits it', async () => {
+    // Profiles compete with the session index for one overview byte budget.
+    // The per-profile batch still has room for its own selected profile.
+    for (let index = 0; index < 16; index++) {
+      const profile = configs.insert({
+        id: `a-overview-pressure-${String(index).padStart(2, '0')}`, label: 'Overview pressure', icon: 'report',
+        enabled: true, isAgent: true, schedulable: true, systemPrompt: 'p'.repeat(4_000),
+      });
+      occurrence(profile.id);
+    }
+    const systemPrompt = 'Write the report with the required heading. ' + 't'.repeat(3_950);
+    const allowedSkillsJson = JSON.stringify(['scope-' + 's'.repeat(900)]);
+    const profile = configs.insert({
+      id: 'zzz-overview-omitted-target', label: 'Target under overview pressure', icon: 'report',
+      enabled: true, isAgent: true, schedulable: true, systemPrompt, allowedSkillsJson,
+    });
+    const source = occurrence(profile.id);
+    const overview = await service.context({}, reviewer) as {
+      sessions: Array<{ sessionId: string }>; profiles: Array<{ id: string }>;
+    };
+    expect(overview.sessions.some(row => row.sessionId === source.sessionId)).toBe(true);
+    expect(overview.profiles.some(row => row.id === profile.id)).toBe(false);
+
+    const context = await service.evaluationContext(null) as { batches: Array<{
+      sessionEvidence: Array<{ sessionId: string }>; profiles: Array<Record<string, unknown>>;
+    }> };
+    const batch = context.batches.find(row => row.sessionEvidence.some(item => item.sessionId === source.sessionId));
+    expect(batch?.profiles).toEqual([expect.objectContaining({ id: profile.id, systemPrompt: systemPrompt.slice(0, 4_000),
+      targetRevision: String(profile.revision ?? 0), allowedSkillsJson })]);
+    expect(Buffer.byteLength(JSON.stringify(batch), 'utf8')).toBeLessThanOrEqual(23_000);
+  });
+
   it('keeps each target revision when an oversized pair omits configuration summaries', async () => {
     const profileId = configs.insert({
       id: `omitted-summary-target-${randomUUID()}`, label: 'Omitted summary target', icon: 'report',
