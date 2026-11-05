@@ -1,6 +1,6 @@
 // Update this only with the corresponding reviewed embedded artifact source.
 // Runtime checks prevent a mutable local Hermes installation from being loaded.
-export const PINNED_HERMES_DESKTOP_SOURCE_COMMIT = 'e4fd13874523a270227a386f107fa2f1bb9eb2ba';
+export const PINNED_HERMES_DESKTOP_SOURCE_COMMIT = '0e859763bce71e889986df2ce90d7e34b0d703a9';
 
 // Ed25519 release key (issue-1570). The private half is only the CI secret
 // HERMES_DESKTOP_MANIFEST_SIGNING_KEY; add a key here before rotating it, remove the old one after.

@@ -229,3 +229,49 @@ test('M27 qualification refuses simultaneous historical live-M1 selection', () =
   rejectBridge(descriptor(), { environment: { EXPO_PUBLIC_E2E_LIVE_M1: '1' },
     liveBridge: { userId: 43, deviceToken: 'g'.repeat(43), gatewayBaseUrl: 'http://127.0.0.1:4099' } });
 });
+
+test('M28 static and initial browser account renders agree in web qualification', () => {
+  const { createElement } = require('react');
+  const { renderToString } = require('react-dom/server');
+  const provider = readFileSync(new URL('../providers/rhythm-account-provider.tsx', import.meta.url), 'utf8');
+  const compiledProvider = ts.transpileModule(provider, { compilerOptions: {
+    module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022,
+  } }).outputText;
+
+  const firstRender = (runtime, platform = 'web') => {
+    const exports = {};
+    const imports = {
+      react: require('react'),
+      'react/jsx-runtime': require('react/jsx-runtime'),
+      'react-native': { Platform: { OS: platform } },
+      '@rhythm/mobile-runtime': { mobileRuntimeVariant: runtime },
+      '@/lib/auth/hosted-mobile-oauth': {},
+      '@/lib/auth/rhythm-session-store': { RhythmSessionStore: class {} },
+      '@/lib/transport/rhythm-cloud-client': { RhythmCloudClient: class {} },
+      'expo-secure-store': { getItemAsync() { throw Error('First render must not read secure storage'); } },
+    };
+    const context = vm.createContext({ exports, module: { exports },
+      process: { env: { EXPO_PUBLIC_RHYTHM_CLOUD_URL: ORIGIN } },
+      require(name) {
+        assert.ok(Object.hasOwn(imports, name), 'Only reviewed first-render dependencies');
+        return imports[name];
+      },
+    });
+    new vm.Script(compiledProvider, { filename: 'rhythm-account-provider.tsx' }).runInContext(context, { timeout: 1000 });
+    const { RhythmAccountProvider, useRhythmAccount } = exports;
+    function AccountState() {
+      const { state, isRestoring, user } = useRhythmAccount();
+      return createElement('output', null, isRestoring ? 'restoring' : state + ' ' + (user?.id ?? 'anonymous'));
+    }
+    return renderToString(createElement(RhythmAccountProvider, null, createElement(AccountState)));
+  };
+
+  const server = firstRender(ready({ browser: false }).runtime);
+  const browser = ready().runtime;
+  // Regression: the browser had an admitted owner while static rendering
+  // had none, so the index initially rendered a different account branch.
+  assert.equal(firstRender(browser), server);
+  assert.equal(server, '<output>restoring</output>');
+  assert.equal(firstRender(browser, 'ios'), '<output>signedIn 41</output>');
+  assert.equal(firstRender({ enabled: false, accountUser: null }), '<output>restoring</output>');
+});

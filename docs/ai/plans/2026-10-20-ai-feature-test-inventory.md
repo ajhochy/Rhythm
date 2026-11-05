@@ -167,3 +167,13 @@ The original inventory table above is historical. The current machine-readable i
 DAYFLOW-01 now has passing fixture-owned disappearance/status and invalid-artifact refusal proof; external Open/relaunch remains intentionally unavailable and non-mac fallback unrun. COLONY-01 committed-frame boundaries and corrupted-artifact controls passed; DAYFLOW-03 manual consent/import refusals and controlled-CLI Engraph manager passed again. Five no-model Org cases retain only their asserted settings, seeded proof/refusal, apply/revert, sweep and stale-approval scopes. No paid/private-engine/model/actual-owner kind proof was run.
 
 CROSS-01 finalized-evidence privacy is reopened: a counts-only scan of the completed229 trace finds32 synthetic transcript-sentinel occurrences after decompression; the finalized reportJSON has0. The test scans before teardown and does not decompress ZIP files. Values were not emitted. This is a test-evidence privacy overclaim, not proof of a real-credential leak. Current open user-feature rows:34, plus2 audit boundaries; runtime markers remain33. Zero full feature rows closed. See the ledger and JSON for exact references and remaining boundaries.
+
+## Signed 152368 evidence update
+
+The two remaining COLONY-02 malformed-store cases passed. The current
+inventory has 33 open user-feature rows and two audit boundaries. H3 v8
+proved the controlled native rejection and durable result. Exactly-once
+host notification remains open. T3 proved explicit Open and Send on the
+owned queued trigger. Unattended dispatch, failed-run history and retry
+retain separate open clauses. See the
+[coverage ledger](2026-10-23-coverage-ledger.md#2026-11-04-signed-152368-follow-up).

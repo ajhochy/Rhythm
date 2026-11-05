@@ -20,12 +20,35 @@ type Settings = { tokenLimit: number; candidateCount: 2 | 3; lookbackDays: 7 | 1
 const scheduleColumns = `id,name,description,schedule_type,scheduled_time,scheduled_day,cron_expression,run_at,timezone,
   prompt,agent_kind,agent_config_id,model_provider,model_id,allowed_mcps_json,allowed_skills_json,enabled,created_by_user_id`;
 
+type CatalogRow = { provider: string; modelId: string; authorized: boolean };
+const canonicalModelAuthorized = (rows: CatalogRow[]) => rows.some(row =>
+  row.provider === 'anthropic' && row.modelId === 'claude-sonnet-4-5' && row.authorized);
+
+const canonicalTest = test.extend<{}, { authorizedModelReady: void }>({
+  authorizedModelReady: [async ({ engineColdStart }, use) => {
+    void engineColdStart;
+    if (!manifestPath || process.env.RHYTHM_QUALIFICATION_ORG_SEED_FIXED !== '1' ||
+        process.env.RHYTHM_FEATURE_MODEL !== '1') throw new Error('Canonical loan fixture required');
+    const { manifest } = readQualificationFixture(manifestPath, expectedRevision);
+    const api = new ObservedApi(API, {
+      authorization: `Bearer ${readFileSync(manifest.syntheticActor.tokenPath, 'utf8')}`,
+    });
+    // Engine/bridge health precedes the first bounded provider catalogue read.
+    // This preflight only reads fixture authorization before the case audits and
+    // triggers work. It neither changes the model nor spends the evaluation.
+    await expect.poll(async () => canonicalModelAuthorized(await api.json<CatalogRow[]>('/agents/models/catalog/full')),
+      { timeout: 15_000, intervals: [250, 500, 1_000], message: 'The exact loaned Sonnet model must be authorized before the case starts' })
+      .toBe(true);
+    await use();
+  }, { scope: 'worker', auto: true, timeout: 30_000 }],
+});
+
 // Regression caught: canonical NULL-owner admission must scan both current targets,
 // improve only the still-broken one, and leave an already-fixed target unchanged.
-test.use({ trace: 'off', video: 'off' });
+canonicalTest.use({ trace: 'off', video: 'off' });
 if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1' || process.env.RHYTHM_QUALIFICATION_ORG_SEED_FIXED !== '1') {
   unverified(title, () => { throw new Error('UNVERIFIED: dedicated canonical-seed diagnostic and one approved100k/10-minute loan required'); });
-} else test(title, async function runCanonicalSeedFixedReview({ page }, testInfo) {
+} else canonicalTest(title, async function runCanonicalSeedFixedReview({ page }, testInfo) {
   test.setTimeout(550_000);
   const { manifest } = readQualificationFixture(manifestPath, expectedRevision);
   const custody = captureFixtureCustody(manifest);
@@ -73,8 +96,8 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1' || process.env.RHY
   expect(enabledSchedules.find(row => row.id === seed.id)?.next_run_at).toBeTruthy();
   for (const row of enabledSchedules) if (row.next_run_at !== null)
     expect(Date.parse(row.next_run_at), 'scheduled work must not become due during this one-cycle loan').toBeGreaterThan(loan!.stopAt);
-  const modelCatalog = await api.json<Array<{ provider: string; modelId: string; authorized: boolean }>>('/agents/models/catalog/full');
-  expect(modelCatalog.some(row => row.provider === 'anthropic' && row.modelId === 'claude-sonnet-4-5' && row.authorized)).toBe(true);
+  const modelCatalog = await api.json<CatalogRow[]>('/agents/models/catalog/full');
+  expect(canonicalModelAuthorized(modelCatalog)).toBe(true);
   const originalSettings = await api.json<Settings>('/agent-org-proposals/evaluations/settings');
   const settings: Settings = { tokenLimit: CANONICAL_REVIEW_TOKEN_CAP, candidateCount: 2, lookbackDays: 7 };
   const marker = { schemaVersion: 1, case: 'canonical-seed-fixed-v1', sourceRevision: expectedRevision, fixtureRoot: manifest.fixtureRoot,

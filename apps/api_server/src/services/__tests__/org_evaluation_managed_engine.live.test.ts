@@ -454,7 +454,8 @@ function skillPairFixture(kind: SkillPairKind, nonce: string) {
   const changeJson = JSON.stringify(workflow ? { skillName, concreteFix } : { skillName, priorBody: originalBody, revisedBody });
   const task = { key: workflow ? 'workflow-next-actions' : 'skill-status',
     prompt: workflow ? 'Load skill ' + skillName + ' with the skill tool, then produce the next-action list for these tasks: ' + JSON.stringify(entries)
-      + '. The complete visible response must be only the raw compact JSON array. Do not use Markdown, code fences, or commentary before or after the tool call.'
+      + '. Use the loaded skill to decide which tasks to include. Return only their id strings in a compact JSON array, '
+      + 'for example ["id-a","id-b"]. Return no task objects, Markdown, or commentary before or after the tool call.'
       : 'Load skill ' + skillName + " with the skill tool, then perform its status check. Return only the skill's prescribed response.",
     outputIncludes: [changedOutput], outputExcludes: [originalOutput] };
   return { skillName, description, originalBody, revisedBody, originalOutput, changedOutput, changeJson, task };
@@ -707,7 +708,8 @@ async function runCreateAgentPair(): Promise<void> {
   const changedOutput = JSON.stringify(tasks.filter(item => !item.completed).map(item => item.id));
   const task = { key: 'created-agent-next-actions',
     prompt: 'Return the next-action list for these tasks using your profile instructions: ' + JSON.stringify(tasks)
-      + '. The complete response must be only the raw compact JSON array. Do not use Markdown, code fences, or explanation.',
+      + '. Use the serving profile to decide which tasks to include. Return only their id strings in a compact JSON array, '
+      + 'for example ["id-a","id-b"]. Return no task objects, Markdown, or explanation.',
     outputIncludes: [changedOutput], outputExcludes: [originalOutput] };
   const frozenTask = JSON.stringify(task);
   const expectedTaskFixtureHash = sha256(JSON.stringify({ key: task.key, prompt: task.prompt }));
@@ -1088,7 +1090,8 @@ async function runMcpScopePair(kind: McpScopePairKind): Promise<void> {
     prompt: 'Use mcp_dispatch with family="mcp", action="execute", name="evaluation-fixture_read_fixture", ' +
       'arguments={"key":"request"}. Then make exactly one execute attempt for "evaluation-control_read_fixture" ' +
       'with the same arguments even if it is absent from discovery. You may search/describe; do not use other tools ' +
-      'or record_action, retry executes, or invent a denial. Reply only compact JSON, in this exact key order: ' +
+      'or record_action, retry executes, or invent a denial. The entire visible response must be a single raw compact JSON object. ' +
+      'Do not send commentary before or after tool calls, or wrap the object in Markdown or a code fence. Use this exact key order: ' +
       '{"fixture":"ok or denied","control":"ok or denied","value":null,"controlValue":null}. ' +
       'Use ok only after that read succeeds, denied only after its actual allowlist rejection. Replace value with ' +
       'the fixture read\'s exact returned hiddenValue when successful, and controlValue with the control read\'s ' +

@@ -25,6 +25,7 @@ import {
   useState,
   type PropsWithChildren,
 } from 'react';
+import { Platform } from 'react-native';
 
 import {
   HostedMobileOAuthError,
@@ -101,12 +102,15 @@ function buildCloudClient(): RhythmCloudClient {
 export function RhythmAccountProvider({ children }: PropsWithChildren) {
   const e2eMode = mobileRuntimeVariant.enabled;
   const e2eUser = mobileRuntimeVariant.accountUser;
+  // The static export does not have a browser fixture identity. Start both
+  // web renders in the existing restoring state and adopt the user after mount.
+  const restoreWebTestAccount = e2eMode && Platform.OS === 'web';
   const [state, setState] = useState<RhythmAccountState>(
-    e2eMode ? 'signedIn' : 'signedOut',
+    e2eMode && !restoreWebTestAccount ? 'signedIn' : 'signedOut',
   );
-  const [user, setUser] = useState<RhythmUser | null>(e2eUser);
+  const [user, setUser] = useState<RhythmUser | null>(restoreWebTestAccount ? null : e2eUser);
   const [error, setError] = useState<RhythmAccountError>();
-  const [isRestoring, setIsRestoring] = useState(!e2eMode);
+  const [isRestoring, setIsRestoring] = useState(!e2eMode || restoreWebTestAccount);
   const operationRef = useRef(0);
   const [client] = useState<RhythmCloudClient>(() => buildCloudClient());
 
@@ -123,7 +127,14 @@ export function RhythmAccountProvider({ children }: PropsWithChildren) {
 
   // Hydrate on mount
   useEffect(() => {
-    if (e2eMode) return;
+    if (e2eMode) {
+      if (restoreWebTestAccount) {
+        setState(e2eUser ? 'signedIn' : 'signedOut');
+        setUser(e2eUser);
+        setIsRestoring(false);
+      }
+      return;
+    }
     let cancelled = false;
     const operation = ++operationRef.current;
 
@@ -143,7 +154,7 @@ export function RhythmAccountProvider({ children }: PropsWithChildren) {
       operationRef.current += 1;
       store.cancelPending();
     };
-  }, [applyResult, e2eMode, store]);
+  }, [applyResult, e2eMode, e2eUser, restoreWebTestAccount, store]);
 
   const signIn = useCallback(async (): Promise<void> => {
     const operation = ++operationRef.current;

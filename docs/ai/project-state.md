@@ -2,52 +2,38 @@
 
 ## Current focus
 
-Complete isolated feature qualification. Qualification uses API 4098, engine
-4097, gateway 4099 and relay 4100. The daily Rhythm listeners and ancestry are
-observed read-only. Overall qualification remains unfinished.
+Complete isolated feature qualification on local branch
+`test/feature-playwright-2026-10-19`. Qualification uses API 4098, engine
+4097, gateway 4099 and relay 4100. Daily listeners and ancestry are observed
+read-only. Overall qualification remains open.
 
-## Branch and runtime
+## Current evidence
 
-Local branch `test/feature-playwright-2026-10-19` in the qualification
-checkout. The last admitted signed artifact is `8818f1a50d`, with Hermes
-`e4fd138745`. Strict signing and coexistence smoke passed. The next signed
-artifact will include the private worker managed-skill copy repair.
+- Signed 152368 passed strict signature, fresh sandbox smoke and coexistence.
+  Its unfiltered no-model run had 257 passes, 51 failures and one skip.
+  Thirty-four were inventory markers. A late Hermes API reset reached the MCP
+  Inspector audit. The Hermes disposal change has a failing-then-passing
+  owning test and awaits signed behavioral confirmation.
+- Current API full verification on 152368 passed 9,500 tests, with 440 gated
+  skips. The isolated canonical wrapper supersedes the earlier XDG wrapper
+  result. Five original live cases passed, one exhausted its 100,000-token
+  cap and two stopped at Docker vetting. Every loan fixture was scrubbed.
+- Signed refine-skill proved distinct loaded bodies and scores of 0 then 1.
+  The workflow, create-agent and MCP scope cases retain exact output checks
+  and now specify their required response shape in the task prompt. The
+  canonical Reviewer comparison preflights authorization for the same model.
+- Native H3 rejected the displayed controlled approval and verified its
+  durable outcome. Exactly-once host notification remains open. T3 explicit
+  Open/Send and both remaining Colony scanner clauses passed.
+- The sealed mobile browser attempt reached the real relay and observed a
+  hydration mismatch. The first-render repair passes the controlled SSR
+  regression. Settings and Send still require native browser confirmation.
 
-The current signed relay diagnostic passed all three cases. It proved
-once-only prompt execution after reconnect, ordered outbox and transcript
-resync, restart recovery without re-pairing, and verifier-only grant issuance
-and revocation over the real hop. All 161 daily observations matched. Signed
-6b9 plus Hermes e4 displayed the controlled approval card and acknowledged
-presentation. Native decision remains open. The dedicated 187 privacy scan
-found no synthetic sentinels in 87 inspected files with tracing off. Ordinary
-trace-enabled evidence remains open. The adopted trigger Open/Send ordinary
-case has no standalone passing receipt yet.
+## Remaining work
 
-## Verification and remaining work
+Signed rebuild, targeted and full no-model confirmation, original paid
+selections, remaining managed pairs, Reviewer and exact-owner snapshot,
+mobile and remote web, and native Flutter Settings. Physical phone/APNs,
+external entitlements and protected native controls need separate proof.
 
-- Last unfiltered no-model window at bc7 ended with 254 passed, 53 failed and
-  one skipped. Thirty-four were inventory markers. Retained original reports
-  distinguish reached failures from missing prerequisites.
-- The last successful broad API result was 9,499 passed and 440 skipped under
-  the canonical isolated wrapper. The 8818 run used the older XDG wrapper and
-  reproduced 19 failures in the same five suites. Rerun exact current source
-  with the canonical environment before claiming a current API pass.
-- Fresh signed 8818 fixture proved the first occurrence of the ownerless weekly
-  Reviewer. The canonical paid attempt stopped before trigger on
-  `engine_unverified` in the signed model catalog. Preserve its closed fixture
-  and originals. Reproduce the catalog boundary before another loan.
-- Workflow and create-agent used only their original arms. The model returned
-  Markdown around the expected IDs. Both fixtures were scrubbed. The prompts
-  now specify raw JSON for both arms, with strict assertions retained.
-- Refine-skill reached both arms. The variant loaded the original body. The
-  copied worker file mode regression failed as expected and now passes
-  21/21. The paid end-to-end regression awaits a signed rebuild.
-- Remaining work includes the full no-model and paid windows, other paired
-  kinds, the exact-owner snapshot, mobile browser and remote web behavior,
-  and isolated native Flutter Settings. Physical phone/APNs, hardware,
-  entitlement and native permission boundaries retain separate evidence.
-- User decisions on the Luna grant, Dayflow allowlist and consent, usage test
-  hook, Reviewer self-approval, relay grant expiration, projects and resumable
-  reattach stay open.
-
-[Latest run](runs/2026-11-04-relay-and-worker-skill-custody.md)
+[Latest run](runs/2026-11-04-live-case-and-packaged-follow-up.md)

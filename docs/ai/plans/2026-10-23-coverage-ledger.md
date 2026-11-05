@@ -679,3 +679,19 @@ transcript receipt is
 `H/cross-original-admission-1873169e79-ef837570f6f14e429c50e644bbe42583/privacy-verdict.json`.
 The six row edits narrow individual clauses. The inventory's open-row count
 is unchanged.
+
+## 2026-11-04 signed 152368 follow-up
+
+| Row | Passing body and scope | Open clause |
+| --- | --- | --- |
+| `COLONY-02` | `packaged-w2-companions-colony.spec.ts:266` asserted named OpenCode and Kilo Code schema failures, unchanged store bytes and no new SQLite sidecars. `packaged-w3-companions-colony.spec.ts:167` asserted named Claude Code, Cursor and Antigravity wrong-type failures and byte preservation. Both passed with the recovered scanner source and signed artifact. | Closed. |
+| `HERMES-03` | Controlled native H3 v8 joined the owned approval card, its presentation ACK, actual macOS Reject action, the authoritative owner and retired nonce, and guest rejection. | Exactly-once workflow notification in the intended host. |
+| `automation-rules-schedule-actions`, `ai-webhook-management-and-trigger` | `packaged-ai-trigger-open-send.spec.ts:266` asserted an editable draft, zero runs before explicit Send and one joined UI/API/engine run afterward. The separately routed live case 6 refused bad HMAC and scored the intended child after valid recipe delivery. | Unattended UI dispatch, failed-run history and retry. |
+| `self-improvement-proposals-promotion` | Signed refine-skill used the exact original and changed worker skill bytes and scored the same task 0 then 1. | Canonical paid scan, exact-owner snapshot and the remaining kind pairs. |
+
+This full no-model run collected 309 cases and recorded 257 passes, 51
+failures, one skip and zero flaky results. Its historical 34 inventory
+markers remain in the original evidence. Closing COLONY-02 leaves 33 open
+user-feature rows plus two separate audit boundaries. The one reached
+non-prerequisite failure was the late Hermes API reset during the MCP
+Inspector's audit. Preserve the earlier trace-enabled privacy counterexample.

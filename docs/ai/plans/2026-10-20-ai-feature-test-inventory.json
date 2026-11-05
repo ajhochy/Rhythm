@@ -1458,8 +1458,8 @@
         "apps/electron/test/hermes-desktop-ownership-live.test.mjs",
         "apps/api_server/src/services/hermes_notify_service.ts"
       ],
-      "coverage": "KEEP boundary/unit tests; ABSENT packaged user-visible approval journey CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w4-companions-hermes.spec.ts:32 and packaged-w6-hermes-notify-api-unavailable.spec.ts:49 passed durable inbox scope/read/ACK and API-outage redelivery/reconnect. Rhythm-side decisions and transport ACKs do not establish child approval display/decision or host notification presentation. CURRENT8c: w4-companions-hermes:32 passed durable scoped inbox and ACK contracts. Outage/reconnect261 failed only final permission-list audit after recorded body/cleanup passed, so earns no fresh whole-case credit. Actual child approval/display and host notification consumer remain missing. Signed 6b9ca8859c with Hermes e4fd138745 displayed the approval card and observed its presentation ACK in the controlled H3 recon.",
-      "gapReason": "The signed controlled case reached display and presentation ACK. The separate native decision and notification assertions have no passing receipt.",
+      "coverage": "KEEP boundary/unit tests; ABSENT packaged user-visible approval journey CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w4-companions-hermes.spec.ts:32 and packaged-w6-hermes-notify-api-unavailable.spec.ts:49 passed durable inbox scope/read/ACK and API-outage redelivery/reconnect. Rhythm-side decisions and transport ACKs do not establish child approval display/decision or host notification presentation. CURRENT8c: w4-companions-hermes:32 passed durable scoped inbox and ACK contracts. Outage/reconnect261 failed only final permission-list audit after recorded body/cleanup passed, so earns no fresh whole-case credit. Actual child approval/display and host notification consumer remain missing. Signed 6b9ca8859c with Hermes e4fd138745 displayed the approval card and observed its presentation ACK in the controlled H3 recon. CURRENT 152368: Native H3 v8 joined the owned embedded card, macOS Reject action, retired nonce, authoritative owner, guest rejection, and presentation ACK.",
+      "gapReason": "The native decision is covered for the controlled rejection fixture. The same run did not assert an exactly-once workflow notification in the host.",
       "requires": [
         "actual packaged apps",
         "synthetic approval/workflow",
@@ -1469,7 +1469,7 @@
       "trackingStatus": "Issue #1540 is open; it covers Rhythm inside Hermes, not the embedded Hermes Desktop tab. Its approval-policy feature is a separate host direction; do not infer it as completed by B3 shipment.",
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Embedded native approval decision, exact nonce retirement and guest rejection remain unverified. The host notification exactly-once clause remains open.",
+      "remaining": "Exactly-once notification in the intended Hermes host remains unverified.",
       "newTests": [],
       "priority": "P1",
       "backendProofRequired": "Actual pinned Hermes child and gateway/durable session state agree; explicit ownership/privacy before any mutation. Correct owner can decide the displayed approval; notification is associated with durable workflow/session and appears once in the intended host."
@@ -1723,8 +1723,8 @@
         "apps/electron/test/colony-installed/verify.test.mjs",
         "apps/web/tests/pages/colony.spec.ts"
       ],
-      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: Bot Crossing host/scene paged inventory and retained child agreed under real native attachment. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, no-model): packaged-ai-colony-sources.spec.ts:120 enabled a disposable healthy Hermes state.db and a malformed Codex home; the list UI showed the honest \"Some sources could not be read: Codex\" alert while the healthy Hermes row stayed visible, inventory/warnings readback agreed, and SHA-256 of both stores and the workspace was unchanged. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w2-companions-colony.spec.ts:266 and packaged-w3-companions-colony.spec.ts:167 failed at missing named OpenCode/Claude warnings; schema-less and wrong-type clauses remain open. Narrow healthy/missing-store/non-SQLite Hermes/provenance/activity and untouched-store controls passed at w3:107,137; w2:140,227; packaged-w5-colony-activity.spec.ts:207. CURRENT8c: healthy/missing-store/provenance/activity controls passed, including w5-colony-activity:207. Named-source tests failed at OpenCode (case124) and Claude Code (168); later Kilo/Cursor/Antigravity assertions were not reached. Exact pinned source repair is not available or credited.",
-      "gapReason": "Existing UI tests synthesize the bridge/inventory; native tests use fixtures. No Playwright assertion proves packaged source discovery and read-only behavior together.",
+      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: Bot Crossing host/scene paged inventory and retained child agreed under real native attachment. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, no-model): packaged-ai-colony-sources.spec.ts:120 enabled a disposable healthy Hermes state.db and a malformed Codex home; the list UI showed the honest \"Some sources could not be read: Codex\" alert while the healthy Hermes row stayed visible, inventory/warnings readback agreed, and SHA-256 of both stores and the workspace was unchanged. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w2-companions-colony.spec.ts:266 and packaged-w3-companions-colony.spec.ts:167 failed at missing named OpenCode/Claude warnings; schema-less and wrong-type clauses remain open. Narrow healthy/missing-store/non-SQLite Hermes/provenance/activity and untouched-store controls passed at w3:107,137; w2:140,227; packaged-w5-colony-activity.spec.ts:207. CURRENT8c: healthy/missing-store/provenance/activity controls passed, including w5-colony-activity:207. Named-source tests failed at OpenCode (case124) and Claude Code (168); later Kilo/Cursor/Antigravity assertions were not reached. Exact pinned source repair is not available or credited. CURRENT 152368: Both remaining malformed-store cases passed on signed 152368. The scanner named each failed source and preserved the fixture store bytes. The OpenCode and Kilo case also checked for new SQLite sidecars.",
+      "gapReason": "No remaining clause. Signed Bot Crossing derives from the recovered exact upstream pin.",
       "requires": [
         "read-only sanitized harness fixture",
         "pre/post source hashes",
@@ -1734,7 +1734,7 @@
       "trackingStatus": "open; scanner/source discovery code and contract tests exist; no complete packaged acceptance proof",
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Wrong-type Claude Code/Cursor/Antigravity session store named as failed (8c case168 fails at Claude Code; later sources not reached); schema-less OpenCode/Kilo stores named as failed with unchanged bytes (8c case124 fails at OpenCode; Kilo assertions not reached). Exact pinned source unavailable; no repair credited.",
+      "remaining": "",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-companions.spec.ts",
         "apps/web/tests/packaged/packaged-ai-colony-sources.spec.ts"
@@ -2538,8 +2538,8 @@
         "apps/web/tests/pages/agent-tools-list-inspector.spec.ts:60-72",
         "apps/api_server/src/__tests__/agent_schedules_delegation_guard.test.ts"
       ],
-      "coverage": "KEEP for form preservation only; fixture-only mocked endpoints. REDO/ABSENT for real webhook-triggered AI handoff. Closed issue #1491 described queued webhook with no configured target or payload conveyed; the editor spec does not validate that execution path. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w3-quality-automation-rules.spec.ts:28 passed auto_schedule action/CRUD and packaged-w2-automation-webhook.spec.ts:16 passed signed delivery queue/dedupe/refusal. Queued target/payload is not agent dispatch; the Electron consumer remains absent.",
-      "gapReason": "Rule CRUD and actual event receipt/agent dispatch are different claims; UI spec stubs all backend requests.",
+      "coverage": "KEEP for form preservation only; fixture-only mocked endpoints. REDO/ABSENT for real webhook-triggered AI handoff. Closed issue #1491 described queued webhook with no configured target or payload conveyed; the editor spec does not validate that execution path. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w3-quality-automation-rules.spec.ts:28 passed auto_schedule action/CRUD and packaged-w2-automation-webhook.spec.ts:16 passed signed delivery queue/dedupe/refusal. Queued target/payload is not agent dispatch; the Electron consumer remains absent. CURRENT 152368: Signed 152368 T3 Open/Send proved one execution for an owned queued event after explicit Send, with UI/API/engine agreement.",
+      "gapReason": "The explicit Send path and unattended dispatch are distinct behaviors.",
       "requires": [
         "HMAC-signed disposable webhook",
         "real trigger poll/desktop handoff",
@@ -2547,7 +2547,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "event receipt to agent dispatch with the selected profile and payload (not automatable here: no packaged component consumes pending_claude_triggers (only the Flutter AgentTriggerWatcher does); the queued target+payload half is covered by packaged-w2-automation-webhook.spec.ts:16)",
+      "remaining": "Unattended event receipt to agent dispatch with the selected profile and payload remains unverified.",
       "newTests": [],
       "priority": "P1",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Name-only edit retains enabled flag and nested config; action-specific inputs persist; event trigger delivery preserves target and payload through the handoff."
@@ -3623,8 +3623,8 @@
       "existingTests": [
         "apps/web/tests/tools.spec.ts"
       ],
-      "coverage": "REDO: live page explicitly says no live webhook gateway is registered CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w2-automation-webhook.spec.ts:16 passed signed queue/dedupe/refusal, with auto_schedule action/CRUD at packaged-w3-quality-automation-rules.spec.ts:28. Tests intentionally expect no agent dispatch while the Electron consumer is absent; run history/failure/retry remain open.",
-      "gapReason": "Live UI intentionally renders Not available for live sessions yet. No packaged endpoint management or exactly-once real execution proof.",
+      "coverage": "REDO: live page explicitly says no live webhook gateway is registered CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w2-automation-webhook.spec.ts:16 passed signed queue/dedupe/refusal, with auto_schedule action/CRUD at packaged-w3-quality-automation-rules.spec.ts:28. Tests intentionally expect no agent dispatch while the Electron consumer is absent; run history/failure/retry remain open. CURRENT 152368: Signed 152368 T3 Open/Send proved one execution after the draft was sent. Routed live case 6 rejected bad HMAC and dispatched a valid recipe event to its scored child.",
+      "gapReason": "The explicit Send test and routed recipe test leave unattended UI history and retry open.",
       "requires": [
         "live webhook UI/gateway",
         "nonce-owned endpoint and inert event",
@@ -3632,7 +3632,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "delivery to exactly one agent run with durable run history, failed run and retry (not automatable here: no packaged component consumes pending_claude_triggers)",
+      "remaining": "Automatic dispatch, durable failed-run history and retry remain unverified.",
       "newTests": [],
       "implementationState": "partial-unavailable-ui",
       "priority": "P2",
@@ -4343,6 +4343,18 @@
         "Finalized229 trace contains32 synthetic transcript-sentinel occurrences; final reportJSON0. No values emitted; not a real-credential leak claim.",
         "Remaining provider/device/hosted/relay/paid requirements unchanged; later source regressions are not packaged proof."
       ]
+    },
+    "current152368SandboxNoModel": {
+      "sourceRevision": "152368e493c31ece4c4c1efcb1f57dfeba784138",
+      "status": "failed",
+      "tier": "no-model",
+      "passed": 257,
+      "failed": 51,
+      "skipped": 1,
+      "flaky": 0,
+      "inventoryMarkers": 34,
+      "unchangedDailyObservations": 2751,
+      "originals": "152368e493-full-no-model-originals-7012bf1181b041f0/custody.json"
     }
   }
 }
