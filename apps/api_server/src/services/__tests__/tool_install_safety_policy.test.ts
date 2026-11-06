@@ -131,13 +131,13 @@ describe('D1.4 tool-install safety policy', () => {
     const proposal = (await proposals.findByIdAsync(proposalId))!;
     await expect(
       applyProposal(proposal, { deps: safetyDeps(reports, 'conditional') }),
-    ).rejects.toThrow('dedicated vetted lifecycle');
+    ).rejects.toThrow('Raw proposal application requires exact human or isolated authority');
     expect((await proposals.findByIdAsync(proposal.id))?.status).toBe('proposed');
   });
 
   it('refuses the separate unattended optimizer apply path before it can mutate status', async () => {
     const proposal = (await proposals.findByIdAsync(proposalId))!;
-    await expect(applyUnattendedProposal(proposal, { proposalsRepo: proposals })).resolves.toEqual({ status: 'refused-high-risk' });
+    await expect(applyUnattendedProposal(proposal, { proposalsRepo: proposals })).resolves.toEqual({ status: 'refused-high-risk', reason: 'human-approval-required' });
     expect((await proposals.findByIdAsync(proposal.id))?.status).toBe('proposed');
   });
 });

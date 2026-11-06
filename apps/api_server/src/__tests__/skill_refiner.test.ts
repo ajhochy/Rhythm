@@ -13,6 +13,8 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
+import { createSkillPolicyHumanFixture, type SkillPolicyHumanFixture } from './helpers/skill_policy_human_fixture';
+vi.mock('../services/opencode_engine', () => ({ opencodeClient: { isReady: false, hasOwnedEngine: false, reloadSkills: vi.fn(async () => []), reloadConfig: vi.fn(async () => true) } }));
 
 import { runMigrations } from '../database/migrations';
 import { setDb } from '../database/db';
@@ -104,11 +106,13 @@ describe('skill_refiner.isSameSkill', () => {
 
 describe('skill_refiner.refineExistingSkill', () => {
   let repo: AgentSkillsRepository;
+  let fixture: SkillPolicyHumanFixture;
   const REAL_VITEST = process.env.VITEST;
   const REAL_NODE = process.env.NODE_ENV;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     setDb(makeDb());
+    fixture = await createSkillPolicyHumanFixture();
     repo = new AgentSkillsRepository();
     // Lift the test guard so the real branch logic runs; the INJECTED judge
     // guarantees no model is hit. Restored in afterEach.
@@ -117,6 +121,7 @@ describe('skill_refiner.refineExistingSkill', () => {
   });
 
   afterEach(() => {
+    fixture.dispose();
     if (REAL_VITEST === undefined) delete process.env.VITEST;
     else process.env.VITEST = REAL_VITEST;
     if (REAL_NODE === undefined) delete process.env.NODE_ENV;
@@ -130,13 +135,22 @@ describe('skill_refiner.refineExistingSkill', () => {
     ...over,
   });
 
+  async function queued(source = 'auto-refined') {
+    const rows = await fixture.queued(candidate().title); expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ status: 'proposed', ownerUserId: fixture.ownerId, kind: 'refine-skill' });
+    expect(JSON.parse(rows[0].provenanceJson!)).toMatchObject({ source: 'automatic-skill-review', humanReviewRequired: true, sourceSessionId: fixture.sourceId, generatedBy: source, confidence: 0.8 });
+    expect(JSON.parse(rows[0].changeJson!)).toMatchObject({ skillName: candidate().title, priorBody: '# Old exact body', revisedBody: expect.stringContaining(candidate().title) });
+    expect(repo.findByTitle(candidate().title)?.description).toBe('old');
+    expect(repo.findByTitle(candidate().title)?.version).toBe(1);
+  }
+
   // #794 — the apply step is now over the LIVE engine skill set, not the DB row.
   // Inject a double so the refiner's decision logic is tested without a real
   // SKILL.md write or engine call. The default outcome reports a managed apply.
   const applied = (outcome: ApplyOutcome = 'applied-managed') =>
     vi.fn(async (_candidate: ApplyCandidate): Promise<ApplyOutcome> => outcome);
 
-  it('judge "better" + confidence >= existing → delegates apply, returns revised', async () => {
+  it('judge "better" + confidence >= existing → queues exact owned review without applying', async () => {
     repo.create({
       title: 'Send the weekly staff email',
       description: 'old',
@@ -144,49 +158,52 @@ describe('skill_refiner.refineExistingSkill', () => {
       status: 'published',
     });
 
+    fixture.seed(candidate().title, '# Old exact body\n', 'old');
     const applyToEngine = applied();
     const result = await refineExistingSkill(candidate(), {
+      sourceSessionId: fixture.sourceId,
       repo,
       judge: async () => better(),
       applyToEngine,
     });
-    expect(result).toBe('revised');
-    // The apply step is handed the matched engine skill `name` (the title) +
-    // candidate confidence/source — NOT a DB-row id.
-    expect(applyToEngine).toHaveBeenCalledTimes(1);
-    expect(applyToEngine.mock.calls[0][0]).toMatchObject({
-      name: 'Send the weekly staff email',
-      confidence: 0.8,
-      source: 'auto-refined',
-    });
-    expect(applyToEngine.mock.calls[0][0].body).toContain('Send the weekly staff email');
+    expect(result).toBe('proposed');
+    await queued();
+    expect(applyToEngine).not.toHaveBeenCalled();
+
   });
 
-  it('external fork-to-shadow apply outcome also maps to revised', async () => {
+  it('an injected external auto-apply success cannot replace an owned human review', async () => {
     repo.create({ title: 'Send the weekly staff email', description: 'old', confidence: 0.7 });
+    fixture.seed(candidate().title, '# Old exact body\n', 'old');
     const result = await refineExistingSkill(candidate(), {
+      sourceSessionId: fixture.sourceId,
       repo,
       judge: async () => better(),
       applyToEngine: applied('applied-external-fork'),
     });
-    expect(result).toBe('revised');
+    expect(result).toBe('proposed');
+    await queued();
   });
 
-  it('teacher-refined source override is forwarded to the apply step', async () => {
+  it('teacher-refined source override is retained in the owned review provenance', async () => {
     repo.create({ title: 'Send the weekly staff email', description: 'old', confidence: 0.7 });
+    fixture.seed(candidate().title, '# Old exact body\n', 'old');
     const applyToEngine = applied();
     await refineExistingSkill(candidate(), {
+      sourceSessionId: fixture.sourceId,
       repo,
       judge: async () => better(),
       source: 'teacher-refined',
       applyToEngine,
     });
-    expect(applyToEngine.mock.calls[0][0].source).toBe('teacher-refined');
+    expect(applyToEngine).not.toHaveBeenCalled();
+    await queued('teacher-refined');
   });
 
   it('apply outcome "no-target" → kept (live set lacks the name)', async () => {
     repo.create({ title: 'Send the weekly staff email', description: 'old', confidence: 0.7 });
     const result = await refineExistingSkill(candidate(), {
+      sourceSessionId: fixture.sourceId,
       repo,
       judge: async () => better(),
       applyToEngine: applied('no-target'),
@@ -196,8 +213,10 @@ describe('skill_refiner.refineExistingSkill', () => {
 
   it('judge "worse" → existing unchanged, apply never called', async () => {
     repo.create({ title: 'Send the weekly staff email', description: 'old', confidence: 0.7 });
+    fixture.seed(candidate().title, '# Old exact body\n', 'old');
     const applyToEngine = applied();
     const result = await refineExistingSkill(candidate(), {
+      sourceSessionId: fixture.sourceId,
       repo,
       judge: async () => worse(),
       applyToEngine,
@@ -208,8 +227,10 @@ describe('skill_refiner.refineExistingSkill', () => {
 
   it('judge "equal" → existing unchanged, apply never called', async () => {
     repo.create({ title: 'Send the weekly staff email', description: 'old', confidence: 0.7 });
+    fixture.seed(candidate().title, '# Old exact body\n', 'old');
     const applyToEngine = applied();
     const result = await refineExistingSkill(candidate(), {
+      sourceSessionId: fixture.sourceId,
       repo,
       judge: async () => equal(),
       applyToEngine,
@@ -220,8 +241,10 @@ describe('skill_refiner.refineExistingSkill', () => {
 
   it('judge throws → existing unchanged, no throw, apply never called', async () => {
     repo.create({ title: 'Send the weekly staff email', description: 'old', confidence: 0.7 });
+    fixture.seed(candidate().title, '# Old exact body\n', 'old');
     const applyToEngine = applied();
     const result = await refineExistingSkill(candidate(), {
+      sourceSessionId: fixture.sourceId,
       repo,
       judge: async () => {
         throw new Error('boom');
@@ -235,6 +258,7 @@ describe('skill_refiner.refineExistingSkill', () => {
   it('candidate confidence < existing → kept WITHOUT consulting judge or apply', async () => {
     repo.create({ title: 'Send the weekly staff email', description: 'old', confidence: 0.9 });
     const judge = vi.fn(async () => better());
+    fixture.seed(candidate().title, '# Old exact body\n', 'old');
     const applyToEngine = applied();
     const result = await refineExistingSkill(candidate({ confidence: 0.5 }), {
       repo,
@@ -257,17 +281,20 @@ describe('skill_refiner.refineExistingSkill', () => {
     expect(applyToEngine).not.toHaveBeenCalled();
   });
 
-  it('matches by title even when getRelevant returns nothing → delegates apply', async () => {
+  it('matches by title even when getRelevant returns nothing → queues exact review', async () => {
     repo.create({ title: 'Send the weekly staff email', description: 'old', confidence: 0.7 });
+    fixture.seed(candidate().title, '# Old exact body\n', 'old');
     const applyToEngine = applied();
     const result = await refineExistingSkill(candidate(), {
+      sourceSessionId: fixture.sourceId,
       repo,
       judge: async () => better(),
       getRelevant: () => [], // title match should still win
       applyToEngine,
     });
-    expect(result).toBe('revised');
-    expect(applyToEngine).toHaveBeenCalledTimes(1);
+    expect(result).toBe('proposed');
+    await queued();
+    expect(applyToEngine).not.toHaveBeenCalled();
   });
 });
 

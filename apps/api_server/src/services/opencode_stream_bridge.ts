@@ -1910,7 +1910,7 @@ export class OpencodeStreamBridge {
     }
 
     // If no session mapping found, use the event's sessionID as a fallback key
-    const eventId = localSessionId ?? opencodeSessionId;
+    let eventId = localSessionId ?? opencodeSessionId;
     if (!eventId) {
       // Events without a session ID (e.g. file.edited) are still broadcast
       // with the event type so Flutter can handle them globally if needed
@@ -2576,6 +2576,7 @@ export class OpencodeStreamBridge {
             if (childRow) {
               // Register in the session map so subsequent events route correctly.
               opencodeSessionMap.set(childRow.id, opencodeSessionId);
+              eventId = childRow.id;
               // Broadcast the new child session so live Flutter clients update their list.
               broadcastSessionUpdated(childRow);
               logger.info(

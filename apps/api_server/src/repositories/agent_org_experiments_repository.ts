@@ -1,3 +1,4 @@
+import { postApplyObservedRegressionSql } from '../models/post_apply_event';
 /**
  * W6-c3 — the experiment store.
  *
@@ -332,7 +333,7 @@ export class AgentOrgExperimentsRepository {
       post_apply_regressions AS (
         SELECT COUNT(DISTINCT event.id) AS total
         FROM agent_org_post_apply_events event
-        WHERE event.revert_status = 'reverted'
+        WHERE ${env.dbClient === 'postgres' ? "event.revert_status = 'reverted'" : postApplyObservedRegressionSql('event')}
           AND NOT EXISTS (
             SELECT 1
             FROM agent_org_experiments experiment

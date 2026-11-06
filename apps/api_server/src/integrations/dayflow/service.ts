@@ -18,6 +18,7 @@ import {
   receiptMatchesCandidate,
   sameDayflowQualifiedEvidenceCandidate,
   type DayflowQualificationAuthority,
+  type DayflowDeviceSourceProvenance,
   type DayflowQualificationCandidate,
   type DayflowQualifiedEvidencePage,
   type DayflowQualifiedReferencePage,
@@ -75,6 +76,7 @@ type QualifiedEvidenceStateCandidate = {
   canonicalContentHash: string;
   contentHash: string;
   canonicalSourceKey: string;
+  sourceProvenance?: DayflowDeviceSourceProvenance;
   qualifiedAt: string;
 };
 
@@ -330,7 +332,7 @@ export class DayflowIntegrationService {
       catch { return false; }
       if (!this.qualifiedReaderStillCurrent(preparation, generation)) return false;
       const reference = qualification.reference;
-      return reference.ownerUserId === finalScope.ownerUserId &&
+      return (qualification.schemaVersion === 2) === (finalScope.deviceWide === true) && reference.ownerUserId === finalScope.ownerUserId &&
         reference.projectId === finalScope.projectId &&
         reference.namespace === finalScope.namespace &&
         reference.sourceInstance === finalScope.sourceInstance &&
@@ -454,8 +456,7 @@ export class DayflowIntegrationService {
       scope.namespace !== preparation.namespace ||
       scope.sourceInstance !== preparation.sourceInstance ||
       scope.configurationGeneration !== preparation.configurationGeneration ||
-      scope.ownerUserId !== input.ownerUserId ||
-      scope.projectId !== input.projectId
+      (!scope.deviceWide && (scope.ownerUserId !== input.ownerUserId || scope.projectId !== input.projectId))
     ) return unavailableQualifiedPage();
 
     return this.qualifiedEvidenceStateNow(input, scope, preparation)?.page ?? unavailableQualifiedPage();
@@ -524,7 +525,7 @@ export class DayflowIntegrationService {
     if (!preparation || !this.qualifiedReaderStillCurrent(preparation, generation)) return null;
     const snapshot = this.currentQualificationScopeSnapshot(preparation);
     if (!snapshot.supported || !snapshot.scope ||
-        snapshot.scope.ownerUserId !== input.ownerUserId || snapshot.scope.projectId !== input.projectId) return null;
+        (!snapshot.scope.deviceWide && (snapshot.scope.ownerUserId !== input.ownerUserId || snapshot.scope.projectId !== input.projectId))) return null;
     try { this.revalidateAppliedJournalSelectionNow(); }
     catch { return null; }
     if (!this.qualifiedReaderStillCurrent(preparation, generation)) return null;
@@ -539,6 +540,22 @@ export class DayflowIntegrationService {
       revision: state.revision,
       configured: true,
     });
+  }
+
+  isDeviceSourceCandidateCurrent(candidate: import('../../contracts/dayflow_coordinator_reader_contract').DayflowQualifiedEvidenceCandidate): boolean {
+    try {
+      if (!candidate.sourceProvenance || this.disposed || this.readerSourceInvalidated || this.sourceConsentFenceUnsafe) return false;
+      const preparation = this.qualifiedReaderPreparation();
+      if (!preparation) return false;
+      const snapshot = this.currentQualificationScopeSnapshot(preparation);
+      if (!snapshot.supported || !snapshot.scope?.deviceWide) return false;
+      const generation = this.generation;
+      this.revalidateAppliedJournalSelectionNow();
+      if (!this.qualifiedReaderStillCurrent(preparation, generation)) return false;
+      const input = { ownerUserId: candidate.reference.ownerUserId, projectId: candidate.reference.projectId, limit: 3000 };
+      const state = this.qualifiedEvidenceStateNow(input, snapshot.scope, preparation);
+      return !!state && state.page.candidates.some(current => sameDayflowQualifiedEvidenceCandidate(current, candidate));
+    } catch { return false; }
   }
 
   private currentQualificationScopeSnapshot(
@@ -619,6 +636,8 @@ export class DayflowIntegrationService {
         }
         return null;
       }
+      if (scope.deviceWide && receipt.schemaVersion !== 2) return null;
+      if (!scope.deviceWide && receipt.schemaVersion !== 1) return null;
       const reference = receipt.reference;
       // A foreign receipt is never a reason to expose or reject the current
       // actor's complete scope; it is simply not part of this scope.
@@ -640,7 +659,8 @@ export class DayflowIntegrationService {
       ) continue;
       const existing = candidates.get(reference.canonicalId);
       const candidate: QualifiedEvidenceStateCandidate = {
-        reference,
+        reference: scope.deviceWide ? { ...reference, ownerUserId: input.ownerUserId, projectId: input.projectId } : reference,
+        ...(receipt.sourceProvenance ? { sourceProvenance: receipt.sourceProvenance } : {}),
         canonicalContentHash: receipt.canonicalContentHash,
         contentHash: entry.contentHash,
         canonicalSourceKey: entry.canonicalSourceKey!,
@@ -671,9 +691,7 @@ export class DayflowIntegrationService {
     const revision = dayflowReaderBinding({
       scope,
       configurationGeneration: preparation.configurationGeneration,
-      candidates: ordered.map(({ reference, canonicalContentHash, contentHash, canonicalSourceKey, qualifiedAt }) => ({
-        reference, canonicalContentHash, contentHash, canonicalSourceKey, qualifiedAt,
-      })),
+      candidates: ordered,
     });
     let start = 0;
     if (input.cursor) {
@@ -695,7 +713,7 @@ export class DayflowIntegrationService {
         schemaVersion: 1,
         status: 'available',
         references: selected.map(({ reference }) => reference),
-        candidates: selected.map(({ reference, canonicalContentHash, contentHash, canonicalSourceKey }) => ({ reference, canonicalContentHash, contentHash, canonicalSourceKey })),
+        candidates: selected.map(({ reference, canonicalContentHash, contentHash, canonicalSourceKey, sourceProvenance }) => ({ reference, canonicalContentHash, contentHash, canonicalSourceKey, ...(sourceProvenance ? { sourceProvenance } : {}) })),
         nextCursor,
       },
     };
@@ -750,16 +768,20 @@ export class DayflowIntegrationService {
     const prior = this.config.sourceConsent;
     const priorIsLive = !!prior && prior.revokedAt === undefined && !this.sourceConsentFenceUnsafe &&
       !this.deps.ledger.isSourceConsentGenerationRevoked(prior.consentGeneration);
-    if (priorIsLive && prior &&
-        (prior.ownerUserId !== scope.ownerUserId || prior.projectId !== scope.projectId)) {
-      throw new Error('INVALID_REQUEST');
-    }
-    if (priorIsLive) return;
+    if (priorIsLive && prior?.schemaVersion === 2) return; // One device grant; no account re-grant.
     const now = new Date((this.deps.now ?? Date.now)()).toISOString();
+    const retiredSourceConsents = [...(this.config.retiredSourceConsents ?? [])];
+    if (prior && !retiredSourceConsents.some(record => record.consentGeneration === prior.consentGeneration)) {
+      if (retiredSourceConsents.length >= 256) throw new Error('SOURCE_CONSENT_AUDIT_CAPACITY');
+      // Preserve exact provenance and retire old authority before the config rename.
+      this.fenceActiveSourceConsent(now);
+      retiredSourceConsents.push(structuredClone(prior));
+    }
     const next = validateDayflowConfig({
       ...this.config,
+      ...(retiredSourceConsents.length ? { retiredSourceConsents } : {}),
       sourceConsent: {
-        schemaVersion: 1,
+        schemaVersion: 2,
         ownerUserId: scope.ownerUserId,
         projectId: scope.projectId,
         authorizingSessionId: scope.authorizingSessionId,
@@ -782,8 +804,8 @@ export class DayflowIntegrationService {
   revokeAuthenticatedSourceConsent(scope: AuthenticatedDayflowSourceScope): void {
     this.assertOperational();
     const current = this.config.sourceConsent;
-    if (!current || current.ownerUserId !== scope.ownerUserId ||
-        current.projectId !== scope.projectId) {
+    if (!Number.isSafeInteger(scope.ownerUserId) || scope.ownerUserId <= 0 || !isReaderId(scope.projectId) || !isReaderId(scope.authorizingSessionId) ||
+        !current || (current.schemaVersion !== 2 && (current.ownerUserId !== scope.ownerUserId || current.projectId !== scope.projectId))) {
       throw new Error('INVALID_REQUEST');
     }
     this.fenceActiveSourceConsent(new Date((this.deps.now ?? Date.now)()).toISOString());
@@ -876,13 +898,25 @@ export class DayflowIntegrationService {
       const sourceId = sourceIdFor(candidate); const ledger = this.deps.ledger; const prior = ledger?.get(sourceId);
       if (!this.isCurrentGeneration(generation) || (renewal && !this.qualifiedRenewalStillCurrent(renewal))) break;
       if (prior?.pendingCreateAt) {
+        if (this.config.sourceConsent?.schemaVersion === 2) {
+          const preparation = this.qualifiedReaderPreparation();
+          const current = preparation ? this.currentQualificationScopeSnapshot(preparation) : null;
+          // A pending row is not proof that a canonical file never landed. Never
+          // let a later grant actor re-index uncertain existing bytes as their own.
+          if (!current?.supported || !current.scope?.deviceWide ||
+              prior.pendingSourceConsentGeneration !== current.scope.consentGeneration ||
+              !prior.sourceProvenance || prior.sourceProvenance.canonicalOwnerUserId !== current.scope.ownerUserId ||
+              prior.sourceProvenance.canonicalProjectId !== current.scope.projectId) {
+            failed.push(sourceId); continue;
+          }
+        }
         if (!this.deps.memoryClient.createOnly || prior.revisionHash !== candidate.revisionHash || prior.contentHash !== createHash('sha256').update(contentFor(candidate)).digest('hex') || !prior.operationId) { conflicts.push(sourceId); continue; }
         try {
           const receipt = await this.deps.memoryClient.createOnly({ operationId: prior.operationId, id: prior.memoryId, content: contentFor(candidate), sourceId, observation: candidate });
           if (receipt.id !== prior.memoryId) throw new Error('Dayflow canonical import receipt has an unexpected id.');
           if (!(await this.producerStillCurrent(generation))) break;
           const completed = await this.attachQualification(
-            { ...prior, memoryId: receipt.id, pendingCreateAt: undefined, canonicalSourceKey: receipt.canonicalSourceKey },
+            { ...prior, memoryId: receipt.id, pendingCreateAt: undefined, canonicalSourceKey: receipt.canonicalSourceKey, ...(receipt.sourceProvenance ? { sourceProvenance: receipt.sourceProvenance } : {}) },
             candidate,
             receipt.canonicalContentHash,
           );
@@ -920,6 +954,7 @@ export class DayflowIntegrationService {
             content: contentFor(candidate),
             sourceId,
             observation: candidate,
+            ...(this.config.sourceConsent?.schemaVersion === 2 ? { sourceProvenance: prior.sourceProvenance ?? { schemaVersion: 2 as const, canonicalOwnerUserId: prior.qualification!.reference.ownerUserId, canonicalProjectId: prior.qualification!.reference.projectId } } : {}),
           });
           // Renewal may only adopt the immutable note already represented by
           // this completed ledger row. A newly-created response is not proof
@@ -933,7 +968,7 @@ export class DayflowIntegrationService {
           }
           if (!(await this.producerStillCurrent(generation))) break;
           const completed = await this.attachQualification(
-            { ...prior, memoryId: receipt.id, canonicalSourceKey: priorQualification.canonicalSourceKey },
+            { ...prior, memoryId: receipt.id, canonicalSourceKey: priorQualification.canonicalSourceKey, ...(receipt.sourceProvenance ? { sourceProvenance: receipt.sourceProvenance } : {}) },
             candidate,
             priorQualification.canonicalContentHash,
           );
@@ -973,7 +1008,19 @@ export class DayflowIntegrationService {
         const memoryId = prior && prior.revisionHash !== candidate.revisionHash
           ? stableRevisionMemoryId(sourceId, candidate.revisionHash)
           : stableMemoryId(sourceId);
-        const entry = { sourceId, revisionHash: candidate.revisionHash, memoryId, contentHash, exportVersion: candidate.exportVersion, operationId: randomUUID(), importedAt: new Date((this.deps.now ?? Date.now)()).toISOString() };
+        let pendingDeviceOrigin: { sourceProvenance: DayflowDeviceSourceProvenance; pendingSourceConsentGeneration: string } | undefined;
+        if (this.config.sourceConsent?.schemaVersion === 2) {
+          const preparation = this.qualifiedReaderPreparation();
+          const current = preparation ? this.currentQualificationScopeSnapshot(preparation) : null;
+          if (!preparation || !current?.supported || !current.scope?.deviceWide || !this.qualifiedReaderStillCurrent(preparation, generation)) { failed.push(sourceId); continue; }
+          this.revalidateAppliedJournalSelectionNow();
+          pendingDeviceOrigin = {
+            sourceProvenance: { schemaVersion: 2, canonicalOwnerUserId: current.scope.ownerUserId, canonicalProjectId: current.scope.projectId },
+            pendingSourceConsentGeneration: current.scope.consentGeneration,
+          };
+        }
+        const entry = { sourceId, revisionHash: candidate.revisionHash, memoryId, contentHash, exportVersion: candidate.exportVersion, operationId: randomUUID(), importedAt: new Date((this.deps.now ?? Date.now)()).toISOString(), ...(pendingDeviceOrigin ?? {}) };
+        // Original source identity is durable BEFORE the canonical writer can create anything.
         ledger?.journalCreate(entry);
         const pending = ledger?.get(sourceId) ?? entry;
         const memoryClient = this.deps.memoryClient;
@@ -984,7 +1031,7 @@ export class DayflowIntegrationService {
           if (created.id !== pending.memoryId) throw new Error('Dayflow canonical import receipt has an unexpected id.');
           createdId = created.id;
           if (!(await this.producerStillCurrent(generation))) break;
-          completed = await this.attachQualification({ ...pending, memoryId: created.id, pendingCreateAt: undefined, canonicalSourceKey: created.canonicalSourceKey }, candidate, created.canonicalContentHash);
+          completed = await this.attachQualification({ ...pending, memoryId: created.id, pendingCreateAt: undefined, canonicalSourceKey: created.canonicalSourceKey, ...(created.sourceProvenance ? { sourceProvenance: created.sourceProvenance } : {}) }, candidate, created.canonicalContentHash);
         } else {
           const created = await this.deps.memoryClient.create({ id: pending.memoryId, content, sourceId, observation: candidate });
           createdId = created.id;
@@ -1104,6 +1151,7 @@ export class DayflowIntegrationService {
     memoryId: string,
     canonicalContentHash: string,
     canonicalSourceKey: string | undefined,
+    sourceProvenance?: DayflowDeviceSourceProvenance,
   ): DayflowQualificationCandidate | null {
     const preparation = this.qualifiedReaderPreparation();
     if (!preparation || !/^[a-f0-9]{64}$/.test(canonicalContentHash) || !canonicalSourceKey) return null;
@@ -1128,6 +1176,7 @@ export class DayflowIntegrationService {
       observedEnd,
       canonicalContentHash,
       canonicalSourceKey,
+      ...(sourceProvenance ? { sourceProvenance } : {}),
     };
   }
   /** A missing/broken authority receipt leaves the import usable for its owner but held for agent reads. */
@@ -1141,6 +1190,7 @@ export class DayflowIntegrationService {
       entry.memoryId,
       canonicalContentHash,
       entry.canonicalSourceKey,
+      entry.sourceProvenance,
     );
     if (!candidate || !this.deps.qualificationAuthority) return entry;
     try {
@@ -1182,8 +1232,7 @@ export class DayflowIntegrationService {
           snapshot.scope.namespace !== preparation.namespace ||
           snapshot.scope.sourceInstance !== preparation.sourceInstance ||
           snapshot.scope.configurationGeneration !== preparation.configurationGeneration ||
-          reference.ownerUserId !== snapshot.scope.ownerUserId ||
-          reference.projectId !== snapshot.scope.projectId) return false;
+          (!snapshot.scope.deviceWide && (reference.ownerUserId !== snapshot.scope.ownerUserId || reference.projectId !== snapshot.scope.projectId))) return false;
       if (this.receiptCouldBelongToCurrentScope(reference, snapshot.scope, preparation)) {
         return Date.parse(reference.expiresAt) <=
           (options?.renewBefore ?? (this.deps.now ?? Date.now)());
@@ -1317,6 +1366,7 @@ export class DayflowIntegrationService {
   ): boolean {
     const reference = receipt.reference;
     return typeof entry.canonicalSourceKey === 'string' &&
+      JSON.stringify(receipt.sourceProvenance) === JSON.stringify(entry.sourceProvenance) &&
       reference.namespace === preparation.namespace &&
       reference.sourceInstance === preparation.sourceInstance &&
       reference.sourceId === opaqueReaderId('card', entry.sourceId) &&
@@ -1337,6 +1387,7 @@ export class DayflowIntegrationService {
   ): boolean {
     const reference = receipt.reference;
     return typeof entry.canonicalSourceKey === 'string' &&
+      JSON.stringify(receipt.sourceProvenance) === JSON.stringify(entry.sourceProvenance) &&
       reference.sourceId === opaqueReaderId('card', entry.sourceId) &&
       reference.sourceRevision === opaqueReaderId('revision', entry.revisionHash) &&
       reference.sourceHash === entry.revisionHash &&
@@ -1512,10 +1563,10 @@ function stableRevisionMemoryId(sourceId: string, revisionHash: string): string 
 function canonicalIso(value: string): string | null { const parsed = new Date(value); return Number.isNaN(parsed.valueOf()) ? null : parsed.toISOString(); }
 function isReaderId(value: string): boolean { return /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/.test(value); }
 function sameQualificationScope(
-  left: { ownerUserId: number; projectId: string; namespace: string; sourceInstance: string; consentGeneration: string; configurationGeneration: string },
-  right: { ownerUserId: number; projectId: string; namespace: string; sourceInstance: string; consentGeneration: string; configurationGeneration: string },
+  left: { deviceWide?: true; ownerUserId: number; projectId: string; namespace: string; sourceInstance: string; consentGeneration: string; configurationGeneration: string },
+  right: { deviceWide?: true; ownerUserId: number; projectId: string; namespace: string; sourceInstance: string; consentGeneration: string; configurationGeneration: string },
 ): boolean {
-  return left.ownerUserId === right.ownerUserId && left.projectId === right.projectId &&
+  return left.deviceWide === right.deviceWide && left.ownerUserId === right.ownerUserId && left.projectId === right.projectId &&
     left.namespace === right.namespace && left.sourceInstance === right.sourceInstance &&
     left.consentGeneration === right.consentGeneration && left.configurationGeneration === right.configurationGeneration;
 }

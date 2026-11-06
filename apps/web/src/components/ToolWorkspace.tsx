@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type Rea
 import { FIXED_NOW } from '../fixtures';
 import { useGateway } from '../gateway/context';
 import type { AgentMemory } from '../gateway/memory';
-import type { OrgProposal } from '../gateway/org-proposals';
+import type { OrgProposal, OrgProposalRollbackReview, GeneratedSkillReview, ExactBodyReview, LegacySkillAction } from '../gateway/org-proposals';
 import { ScheduleGatewayError, type ScheduledTask, type ScheduledTaskInput, type ScheduledTaskRun } from '../gateway/schedules';
 import { formatLocalDateTime, isConsumedOnceSchedule, localDateTimeToIso, scheduleTimeZones, validateScheduleTiming } from '../scheduleTiming.mjs';
 import type { AgentRunQuality } from '../gateway/run-quality';
@@ -10,7 +10,7 @@ import type { CommandEntry, ManagedCommandContent } from '../gateway/commands';
 import type { CookbookRecipe } from '../gateway/cookbook';
 import type { ResearchProject as LiveResearchProject, ResearchProjectRun } from '../gateway/research';
 import type { ModelChoice } from '../gateway/sessions';
-import type { AgentDesign, AgentDesignFolder } from '../gateway/designs';
+import type { AgentDesign, AgentDesignFolder, GeneratedGalleryImage, GeneratedGalleryProject } from '../gateway/designs';
 import type { GmailSignal } from '../gateway/integrations';
 import type { SkillEntry } from '../gateway/skills';
 import { Icon } from '../icons';
@@ -1465,7 +1465,7 @@ type Proposal = { id: string; title: string; kind: string; risk: string; rationa
 // post-m1-phase-5 c2b: the pending human-approval boundary (apps/api_server/src/controllers/agent_approvals_controller.ts:118-186)
 // is a single shared list — Review Queue must read it live, the same GET /agent-approvals the
 // originating transcript reads, never the seeded org-optimizer proposal fixtures below.
-const reviewStatuses = ['proposed', 'sandbox-running', 'sandbox-vetted', 'pending', 'revision-requested', 'approved', 'rejected', 'applied', 'measuring', 'active', 'reverted', 'failed'];
+const reviewStatuses = ['proposed', 'sandbox-running', 'sandbox-vetted', 'pending', 'revision-requested', 'approved', 'rejected', 'applied', 'measuring', 'active', 'reverted', 'failed', 'reconciliation-required'];
 const appliedStatuses = new Set(['applied', 'measuring', 'active', 'reverted']);
 const revisionNoteMaxBytes = 4_000;
 
@@ -1473,6 +1473,61 @@ function ToolSafetyDetails({ proposal }: { proposal: OrgProposal }) {
   const safety = proposal.toolSafety;
   if (!safety || safety.state !== 'ready') return <p className="tool-notice" role="status">Approval unavailable: tool safety projection is {safety?.state ?? 'missing'}.</p>;
   return <section className="tool-safety-summary" aria-label="Tool safety summary"><h3>Tool safety review</h3><dl><div><dt>Verdict</dt><dd>{safety.verdict}</dd></div><div><dt>Tool</dt><dd>{safety.tool?.name} · {safety.tool?.packageSource}</dd></div><div><dt>Forbidden paths</dt><dd>{safety.forbiddenPathViolations?.map((entry) => `${entry.label} (${entry.count})`).join(', ') || 'None'}</dd></div><div><dt>Network hosts</dt><dd>{safety.networkCalls?.map((entry) => `${entry.host} (${entry.count})`).join(', ') || 'None'}</dd></div><div><dt>Workspace writes</dt><dd>{safety.workspaceWriteCount}</dd></div><div><dt>Credential attempts</dt><dd>{safety.credentialAccessAttemptsCount}</dd></div><div><dt>Scenarios</dt><dd>{safety.scenarioAttemptsCount}</dd></div><div><dt>Duration</dt><dd>{safety.sandboxDurationMs} ms</dd></div><div><dt>Reason</dt><dd>{safety.reason ?? 'None'}</dd></div></dl></section>;
+}
+
+function ExactBodyDetails({ review, committed = false }: { review: ExactBodyReview; committed?: boolean }) {
+  if (review.contentState !== 'complete') return <section aria-label="Exact skill and recipe review"><p role="status" data-testid="body-review-unavailable">{review.contentState === 'expansion-required' ? 'The complete review exceeds the display limit. Approval is unavailable.' : 'Complete current and resulting content is unavailable. Refresh and prepare an exact review before approval.'}</p></section>;
+  const action = { 'create-skill': 'Create skill', 'refine-skill': 'Refine skill instructions', 'consolidate-skill': 'Consolidate two skills', 'refine-recipe': 'Refine recipe',
+    'restore-skill-body': 'Restore skill instructions', 'restore-consolidation': 'Restore both skills', 'restore-recipe': 'Restore recipe' }[review.action];
+  const textStyle = { whiteSpace: 'pre-wrap' as const, overflowWrap: 'anywhere' as const };
+  return <section aria-label="Exact skill and recipe review" data-testid="exact-body-review"><h3>{action}</h3>
+    {review.targets.map(target => <section key={target.role} aria-label={`${target.role}: ${target.title}`} data-testid={`body-target-${target.role}`}>
+      <h4>{target.title}{target.role === 'survivor' ? review.action === 'restore-consolidation' ? ' · Restore kept skill' : ' · Keep' : target.role === 'retired' ? review.action === 'restore-consolidation' ? ' · Restore retired skill' : ' · Retire' : ''}</h4>
+      {(['before', 'after'] as const).map(phase => { const state = target[phase]; return <div key={phase}>
+        <h4>{phase === 'before' ? committed ? 'Recorded prior content' : 'Current content' : committed ? 'Reviewed resulting content' : 'Resulting content'}</h4>
+        {target.role !== 'recipe' && <><p>{state.managedFile === 'absent' ? 'No managed file exists.' : 'Managed file present.'} Status: {state.status}</p><p>Description: {state.description ?? '(not set)'}</p></>}
+        <pre data-testid={`body-${target.role}-${phase}`} style={textStyle}>{state.body === null ? '(no managed file)' : state.body === '' ? '(empty instructions)' : state.body}</pre>
+        {state.storedBody !== state.body && <><h5>Saved text</h5><pre data-testid={`body-${target.role}-${phase}-saved`} style={textStyle}>{state.storedBody ?? '(not set)'}</pre></>}
+      </div>; })}
+    </section>)}<p>No agent profile receives a skill grant from this decision.</p></section>;
+}
+
+function ProposalChangeDetails({ proposal }: { proposal: OrgProposal }) {
+  if (!proposal.changeJson || proposal.bodyReview || proposal.generatedSkillReview || proposal.kind === 'tool-install') return null;
+  return <section aria-label="Exact proposed change"><h3>Proposed change</h3>
+    <pre data-testid="proposal-change-raw" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{proposal.changeJson}</pre>
+  </section>;
+}
+
+function RollbackDetails({ review }: { review: OrgProposalRollbackReview }) {
+  if ('kind' in review) return <ExactBodyDetails review={review} />;
+  const field = { system_prompt: 'System instructions', model: 'Model', allowedMcpsJson: 'MCP tools',
+    allowedSkillsJson: 'Skills', corePermissionsJson: 'Core permissions', allowedDelegatesJson: 'Delegation roster',
+    prompt: 'Task instructions', description: 'Description', agentConfigId: 'Agent profile', cronExpression: 'Cron expression', scheduledTime: 'Scheduled time' }[review.field];
+  return <section aria-label="Exact rollback review"><h3>{review.targetType === 'scheduled_task' ? 'Scheduled task · ' : ''}{review.profileLabel} · {review.targetId}</h3><p>{field}</p>
+    <h4>Current value</h4><pre data-testid="rollback-current-value" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{review.currentValue === null ? review.field === 'corePermissionsJson' ? 'Use inherited defaults' : review.field === 'allowedDelegatesJson' ? 'No delegates configured' : '(not set)' : review.currentValue}</pre>
+    <h4>Value to restore</h4><pre data-testid="rollback-restored-value" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{review.restoredValue === null ? review.field === 'corePermissionsJson' ? 'Use inherited defaults' : review.field === 'allowedDelegatesJson' ? 'No delegates configured' : '(not set)' : review.restoredValue}</pre>
+    {review.targetType === 'scheduled_task' && 'currentNextRunAt' in review && <>
+      <h4>Current next run</h4><pre data-testid="rollback-current-next-run">{review.currentNextRunAt ?? '(not scheduled)'}</pre>
+      <h4>Restored next run</h4><pre data-testid="rollback-restored-next-run">{review.restoredNextRunAt}</pre>
+    </>}
+    <p>No newer edits will be overwritten. A changed target, saved file or review requires a new decision.</p></section>;
+}
+
+function GeneratedSkillDetails({ review, state }: { review: GeneratedSkillReview; state?: OrgProposal['generatedSkillState'] }) {
+  const message = state === 'catalog-confirmed' ? 'Engine catalog confirmed. No model execution was performed.'
+    : state === 'committed-pending-reload' ? 'Committed; engine reload pending. Runtime discovery has not been confirmed.'
+    : state === 'reconciliation-required' ? 'Reconciliation required. Inspect the current skill state before another decision.'
+    : state === 'review-required' ? 'Review required. A stale or failed decision must not be reused; refresh the current proposal.' : 'Awaiting a separate signed human approval. No skill or profile grant has been applied.';
+  if (review.contentState === 'invalid') return <section aria-label="Generated skill review"><p role="status" data-testid="generated-skill-unavailable">Complete generated skill content is unavailable. An exact action and complete review must be prepared before approval.</p><p role="status">{message}</p></section>;
+  if (review.contentState === 'expansion-required') return <section aria-label="Generated skill review"><h3>{review.skillName}</h3><p role="status" data-testid="generated-skill-unavailable">The complete review exceeds the display limit. Approval is unavailable; no truncated content can be signed.</p><p role="status">{message}</p></section>;
+  const action = { create: 'Create skill', refine: 'Refine skill', 'promote-legacy': 'Promote existing draft', 'replace-legacy': 'Replace existing draft', 'disable-legacy': 'Disable existing draft' }[review.action];
+  return <section aria-label="Exact generated skill review" data-testid="generated-skill-review"><h3>{review.skillName}</h3>
+    <p data-testid="generated-skill-action">{action} · Resulting status: {review.resultingStatus}</p>
+    <h4>Description</h4><p data-testid="generated-skill-description">{review.description ?? 'No description'}</p>
+    <h4>Prior instructions</h4><pre data-testid="generated-skill-prior" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{review.priorBody ?? 'New skill; no prior instructions.'}</pre>
+    <h4>Reviewed instructions</h4><pre data-testid="generated-skill-reviewed" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{review.reviewedBody ?? 'Disable this draft; no replacement instructions.'}</pre>
+    <p role="status" data-testid="generated-skill-state">{message}</p><p>No profile receives an automatic skill grant.</p></section>;
 }
 
 function LiveReviewTool() {
@@ -1486,6 +1541,15 @@ function LiveReviewTool() {
   const [revisionNote, setRevisionNote] = useState('');
   // A ref, not state: two clicks in one frame must not both pass the guard.
   const revisionInFlight = useRef(false);
+  const preparationInFlight = useRef(false);
+  const [preparation, setPreparation] = useState<OrgProposal | null>(null);
+  const [preparationAction, setPreparationAction] = useState<LegacySkillAction | ''>('');
+  const [replacementBody, setReplacementBody] = useState('');
+  const [preparationPending, setPreparationPending] = useState(false);
+  const createdAccessInFlight = useRef(false);
+  const [createdAccessPending, setCreatedAccessPending] = useState(false);
+  const [createdAccessNotice, setCreatedAccessNotice] = useState<{ proposalId: string; text: string } | null>(null);
+  const rollbackInFlight = useRef(false);
   const [revisionPending, setRevisionPending] = useState(false);
   const [trace, setTrace] = useState<Trace>({ method: 'GET', route: '/agent-org-proposals?status=proposed', detail: 'Loading organization proposals' });
   const effectiveId = selectedId ?? items[0]?.id ?? null;
@@ -1496,10 +1560,64 @@ function LiveReviewTool() {
   useEffect(() => { void load(); }, [status]); // eslint-disable-line react-hooks/exhaustive-deps
   const approveable = (proposal: OrgProposal) => proposal.kind === 'tool-install' ? proposal.status === 'sandbox-vetted' : proposal.status === 'proposed' || proposal.status === 'failed';
   const rejectable = (proposal: OrgProposal) => proposal.kind === 'tool-install' ? proposal.status === 'sandbox-vetted' || proposal.status === 'pending' : proposal.status === 'proposed';
-  const canApprove = (proposal: OrgProposal) => !proposal.evaluationProofInvalid && (proposal.source !== 'org-reviewer-evaluated' || proposal.preReviewEvaluation?.status === 'qualified') && (proposal.kind !== 'tool-install' || proposal.toolSafety?.state === 'ready' && ['safe', 'conditional'].includes(proposal.toolSafety.verdict));
+  const canApprove = (proposal: OrgProposal) => (!proposal.bodyReview || proposal.bodyReview.contentState === 'complete') && (!proposal.generatedSkillReview || proposal.generatedSkillReview.contentState === 'complete') && Boolean(proposal.kind === 'tool-install' && proposal.toolSafety?.verdict === 'conditional' ? proposal.humanApprovalConditionalChallenge : proposal.humanApprovalChallenge) && !proposal.evaluationProofInvalid && (proposal.source !== 'org-reviewer-evaluated' || proposal.preReviewEvaluation?.status === 'qualified') && (proposal.kind !== 'tool-install' || proposal.toolSafety?.state === 'ready' && ['safe', 'conditional'].includes(proposal.toolSafety.verdict));
   // System-global (unowned) evaluated proposals cannot be revised; the server refuses them too.
+  const rollbackStatus = (proposal: OrgProposal) => ['active', 'measuring'].includes(proposal.status) || proposal.status === 'applied' && !proposal.generatedSkillReview && proposal.bodyReview?.contentState === 'complete' && ['refine-skill', 'consolidate-skill', 'refine-recipe'].includes(proposal.bodyReview.action);
   const revisable = (proposal: OrgProposal) => typeof proposal.ownerUserId === 'number' && proposal.status === 'proposed' && proposal.source === 'org-reviewer-evaluated' && proposal.preReviewEvaluation?.status === 'qualified' && !proposal.evaluationProofInvalid;
-  const mutate = async () => { if (!confirmation) return; const { proposal, action } = confirmation; setConfirmation(null); setActionError(null); let failed = false; try { if (action === 'approve' || action === 'conditional') { const proof = proposal.preReviewEvaluation; await gateway.domains.orgProposals!.approve(proposal.id, action === 'conditional', proof ? { expectedEvaluationId: proof.evaluationId, finalCandidateHash: proof.finalCandidateHash, originalHash: proof.originalHash } : undefined); } if (action === 'reject') await gateway.domains.orgProposals!.reject(proposal.id); if (action === 'revert') await gateway.domains.orgProposals!.revert(proposal.id); } catch (err) { failed = true; setActionError(err instanceof Error ? err.message : 'Proposal update failed'); } await load(status, !failed); };
+  const mutate = async () => {
+    if (!confirmation || rollbackInFlight.current) return;
+    const { proposal, action } = confirmation;
+    if (action === 'revert') rollbackInFlight.current = true;
+    setConfirmation(null); setActionError(null);
+    let failed = false; let nextStatus = status; let createdId: string | null = null;
+    try {
+      if (action === 'approve' || action === 'conditional') {
+        const proof = proposal.preReviewEvaluation;
+        const updated = await gateway.domains.orgProposals!.approve(proposal.id, action === 'conditional',
+          proof ? { expectedEvaluationId: proof.evaluationId, finalCandidateHash: proof.finalCandidateHash, originalHash: proof.originalHash } : undefined,
+          action === 'conditional' ? proposal.humanApprovalConditionalChallenge : proposal.humanApprovalChallenge);
+        if (updated.status === 'applied' && updated.bodyReview?.contentState === 'complete' && updated.bodyReview.action === 'create-skill') {
+          nextStatus = 'applied'; createdId = updated.id;
+        }
+      }
+      if (action === 'reject') await gateway.domains.orgProposals!.reject(proposal.id);
+      if (action === 'revert') await gateway.domains.orgProposals!.revert(proposal.id,
+        proposal.rollbackReview && proposal.humanRollbackChallenge ? { rollbackReview: proposal.rollbackReview, humanRollbackChallenge: proposal.humanRollbackChallenge } : undefined);
+    } catch (err) { failed = true; setActionError(err instanceof Error ? err.message : 'Proposal update failed'); }
+    finally { rollbackInFlight.current = false; }
+    if (!failed && createdId) { setStatus(nextStatus); setSelectedId(createdId); }
+    await load(nextStatus, !failed);
+  };
+  const requestCreatedAccess = async (proposal: OrgProposal) => {
+    const reviewed = proposal.createdSkillAccessReview;
+    if (proposal.status !== 'applied' || !reviewed || reviewed.access !== 'review-available' || createdAccessInFlight.current) return;
+    createdAccessInFlight.current = true; setCreatedAccessPending(true); setActionError(null); setCreatedAccessNotice(null);
+    try {
+      const outcome = await gateway.domains.orgProposals!.prepareCreatedSkillGrant(proposal.id, reviewed);
+      if (outcome.kind === 'prepared') {
+        setSelectedId(outcome.proposal.id); setStatus('proposed');
+        await load('proposed');
+      } else {
+        setCreatedAccessNotice({ proposalId: proposal.id, text: outcome.kind === 'already-authorized'
+          ? 'This profile already has permission to use the skill.' : 'No profile access change is needed.' });
+        await load(status);
+      }
+    } catch (err) { setActionError(err instanceof Error ? err.message : 'Profile access review could not be prepared'); }
+    finally { createdAccessInFlight.current = false; setCreatedAccessPending(false); }
+  };
+  const requestPreparation = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!preparation?.legacySkillPreparation || !preparationAction || preparationInFlight.current) return;
+    preparationInFlight.current = true; setPreparationPending(true); setActionError(null);
+    try {
+      const updated = await gateway.domains.orgProposals!.prepareLegacySkill(preparation.id, preparation.legacySkillPreparation,
+        preparationAction, preparationAction === 'replace-legacy' ? replacementBody : undefined);
+      setItems(current => current.map(row => row.id === updated.id ? updated : row));
+      setSelectedId(updated.id); setPreparation(null);
+      setTrace({ method: 'POST', route: `/agent-org-proposals/${encodeURIComponent(updated.id)}/prepare-generated-skill`, detail: 'Exact review prepared. A separate signed approval is still required.' });
+    } catch (err) { setActionError(err instanceof Error ? err.message : 'Review preparation failed'); }
+    finally { preparationInFlight.current = false; setPreparationPending(false); }
+  };
   const requestRevision = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!revision) return;
@@ -1520,7 +1638,7 @@ function LiveReviewTool() {
     finally { revisionInFlight.current = false; setRevisionPending(false); }
   };
   const title = confirmation?.action === 'conditional' ? 'Approve conditional tool install?' : confirmation?.action === 'approve' ? 'Approve proposal?' : confirmation?.action === 'reject' ? 'Reject proposal?' : 'Revert applied change?';
-  const description = confirmation?.action === 'conditional' ? 'This tool install is conditional. Confirm that you explicitly approve the closed safety review above.' : 'The server remains authoritative. The queue will refresh after this decision.';
+  const description = confirmation?.action === 'revert' ? 'Confirm only the exact current and restored values below. This is a separate signed human decision.' : confirmation?.action === 'conditional' ? 'This tool install is conditional. Confirm that you explicitly approve the closed safety review above.' : 'The server remains authoritative. The queue will refresh after this decision.';
   return <ToolFrame slug="review" title="Review Queue" description="Review organization proposals and their applied-change history." trace={trace}>
     <OrgEvaluationPanel />
     <ListInspector
@@ -1530,10 +1648,26 @@ function LiveReviewTool() {
       onSelect={(rowId) => setSelectedId(rowId.slice('proposal-'.length))}
       loading={loading}
       error={error ? <section className="tool-state-panel error" data-testid="review-error"><span className="tool-state-code">Error</span><p>{error}</p></section> : undefined}
-      toolbar={<><label>Status<select value={status} onChange={(event) => setStatus(event.target.value)} data-testid="review-filter">{reviewStatuses.map((item) => <option key={item} value={item}>{item}</option>)}</select></label><button className="secondary-button compact" type="button" onClick={() => void load()} data-testid="review-refresh"><Icon name="refresh" size={14} />Refresh</button></>}
+      toolbar={<><label>Status<select value={status} onChange={(event) => setStatus(event.target.value)} data-testid="review-filter">{reviewStatuses.map((item) => <option key={item} value={item}>{item === 'reconciliation-required' ? 'Needs attention' : item}</option>)}</select></label><button className="secondary-button compact" type="button" onClick={() => void load()} data-testid="review-refresh"><Icon name="refresh" size={14} />Refresh</button></>}
       listFooter={<>{actionError && <p className="tool-notice error" role="alert" data-testid="review-action-error">{actionError}</p>}{appliedStatuses.has(status) && <p className="tool-notice"><strong>Applied Changes</strong> · deployment history remains separate from measured outcome.</p>}</>}
       emptyState={<EmptyState title="Nothing waiting for review">Choose a proposal status to inspect its review or applied-change history.</EmptyState>}
-      inspector={(item) => item && selected ? <article className="proposal-card" data-testid={`proposal-${selected.id}-details`}><header><span className="kind-badge">{selected.kind}</span><span className={`risk-badge ${selected.risk}`}>{selected.risk} risk</span></header><p>{selected.rationale ?? 'No rationale provided.'}</p><dl className="proposal-statuses"><div><dt>Deployment</dt><dd>{`Deployment: ${selected.status}`}</dd></div><div><dt>Outcome</dt><dd>{`Outcome: ${selected.outcomeStatus}`}</dd></div><div><dt>Created</dt><dd>{selected.createdAt ? <Timestamp value={selected.createdAt} /> : 'Unknown'}</dd></div><div><dt>Updated</dt><dd>{selected.updatedAt ? <Timestamp value={selected.updatedAt} /> : 'Unknown'}</dd></div></dl>{selected.preReviewEvaluation && <p className="tool-notice">Qualified evaluation {selected.preReviewEvaluation.evaluationId} · final version {selected.preReviewEvaluation.finalCandidateHash}</p>}{selected.status === 'revision-requested' && <p className="tool-notice" role="status">Revision requested. This evaluated proposal can no longer be approved or applied.</p>}{selected.evaluationProofInvalid && <p className="tool-notice error" role="alert">Approval unavailable: evaluated version proof is incomplete.</p>}{selected.experimentSummary && <div className="tool-notice experiment-summary"><strong>{selected.experimentSummary.collectingProgress === 'no_experiment' ? 'No experiment' : selected.experimentSummary.collectingProgress[0].toUpperCase() + selected.experimentSummary.collectingProgress.slice(1)} · {selected.experimentSummary.eligibleCount} eligible · {selected.experimentSummary.missingCount} missing</strong><span>Integrity: {selected.experimentSummary.treatmentIntegrity} · Guardrails: {selected.experimentSummary.guardrailStatus}</span>{selected.experimentSummary.terminalReason && <span>Decision: {selected.experimentSummary.terminalReason}</span>}{selected.experimentSummary.staleBeforeApplyConflict && <span role="alert">Candidate is stale before apply.</span>}</div>}{selected.kind === 'tool-install' && <ToolSafetyDetails proposal={selected} />}
+      inspector={(item) => item && selected ? <article className="proposal-card" data-testid={`proposal-${selected.id}-details`}><header><span className="kind-badge">{selected.kind}</span><span className={`risk-badge ${selected.risk}`}>{selected.risk} risk</span></header><p>{selected.rationale ?? 'No rationale provided.'}</p><dl className="proposal-statuses"><div><dt>Deployment</dt><dd>{`Deployment: ${selected.status}`}</dd></div><div><dt>Outcome</dt><dd>{`Outcome: ${selected.outcomeStatus}`}</dd></div><div><dt>Created</dt><dd>{selected.createdAt ? <Timestamp value={selected.createdAt} /> : 'Unknown'}</dd></div><div><dt>Updated</dt><dd>{selected.updatedAt ? <Timestamp value={selected.updatedAt} /> : 'Unknown'}</dd></div></dl>{selected.preReviewEvaluation && <p className="tool-notice">Qualified evaluation {selected.preReviewEvaluation.evaluationId} · final version {selected.preReviewEvaluation.finalCandidateHash}</p>}{selected.status === 'revision-requested' && <p className="tool-notice" role="status">Revision requested. This evaluated proposal can no longer be approved or applied.</p>}{selected.evaluationProofInvalid && <p className="tool-notice error" role="alert">Approval unavailable: evaluated version proof is incomplete.</p>}{selected.experimentSummary && <div className="tool-notice experiment-summary"><strong>{selected.experimentSummary.collectingProgress === 'no_experiment' ? 'No experiment' : selected.experimentSummary.collectingProgress[0].toUpperCase() + selected.experimentSummary.collectingProgress.slice(1)} · {selected.experimentSummary.eligibleCount} eligible · {selected.experimentSummary.missingCount} missing</strong><span>Integrity: {selected.experimentSummary.treatmentIntegrity} · Guardrails: {selected.experimentSummary.guardrailStatus}</span>{selected.experimentSummary.terminalReason && <span>Decision: {selected.experimentSummary.terminalReason}</span>}{selected.experimentSummary.staleBeforeApplyConflict && <span role="alert">Candidate is stale before apply.</span>}</div>}{selected.kind === 'tool-install' && <ToolSafetyDetails proposal={selected} />}{selected.generatedSkillReview && <GeneratedSkillDetails review={selected.generatedSkillReview} state={selected.generatedSkillState} />}{selected.bodyReview && <ExactBodyDetails review={selected.bodyReview} committed={['active', 'measuring', 'applied', 'reverted', 'reconciliation-required'].includes(selected.status)} />}
+        <ProposalChangeDetails proposal={selected} />
+        {selected.status === 'applied' && selected.createdSkillAccessReview && <section aria-label="Created skill profile access" data-testid="created-skill-access-review">
+          <h3>Profile access</h3>
+          <p>{selected.createdSkillAccessReview.profileLabel ?? selected.createdSkillAccessReview.skillName}</p>
+          <p role="status" data-testid="created-skill-access-state">{selected.ordinarySkillCreationState === 'engine-catalog-confirmed' ? 'Skill saved and checked.' : 'Skill saved. Availability is still being checked.'}</p>
+          <p>Creating this skill did not change profile access.</p>
+          {selected.createdSkillAccessReview.access === 'review-available' && <>
+            <p>Review a separate profile access change. A second approval is required.</p>
+            <button className="secondary-button" type="button" disabled={createdAccessPending}
+              onClick={() => void requestCreatedAccess(selected)} data-testid="prepare-created-skill-access">{createdAccessPending ? 'Preparing review…' : 'Review profile access'}</button>
+          </>}
+          {selected.createdSkillAccessReview.access === 'already-authorized' && <p>This profile already has permission to use the skill.</p>}
+          {selected.createdSkillAccessReview.access === 'no-profile' && <p>No profile access change is needed.</p>}
+          {selected.createdSkillAccessReview.access === 'held' && <p role="status">Refresh the skill before preparing profile access.</p>}
+          {createdAccessNotice?.proposalId === selected.id && <p role="status" data-testid="created-skill-access-notice">{createdAccessNotice.text}</p>}
+        </section>}
         <section data-testid="review-guidance" aria-label="Review guidance">
           {selected.reviewGuidance?.state === 'ready' ? <>
             <h3>Suggested verification</h3>
@@ -1544,9 +1678,17 @@ function LiveReviewTool() {
             <h3>Risk</h3><p>{selected.reviewGuidance.plan.risk}</p>
           </> : <p className="tool-notice" role="status">Verification guidance unavailable.</p>}
         </section>
-        <footer>{revisable(selected) && <button className="secondary-button" type="button" onClick={() => { setRevisionNote(''); setRevision(selected); }} data-testid={`proposal-revise-${selected.id}`}>Revise</button>}{rejectable(selected) && <button className="secondary-button" type="button" onClick={() => setConfirmation({ proposal: selected, action: 'reject' })} data-testid={`proposal-reject-${selected.id}`}>Reject</button>}{approveable(selected) && <button className="primary-button" type="button" disabled={!canApprove(selected)} title={!canApprove(selected) ? selected.evaluationProofInvalid ? 'Evaluated version proof is incomplete.' : 'A safe or conditionally safe closed tool-safety projection is required.' : undefined} onClick={() => setConfirmation({ proposal: selected, action: selected.kind === 'tool-install' && selected.toolSafety?.verdict === 'conditional' ? 'conditional' : 'approve' })} data-testid={`proposal-approve-${selected.id}`}>Approve</button>}{selected.status === 'active' && <button className="danger-button" type="button" onClick={() => setConfirmation({ proposal: selected, action: 'revert' })} data-testid={`proposal-revert-${selected.id}`}>Revert</button>}</footer></article> : <p>Select a proposal to inspect its evidence and available review actions.</p>}
+        {rollbackStatus(selected) && (!selected.rollbackReview || !selected.humanRollbackChallenge) && <p className="tool-notice" role="status" data-testid="rollback-unavailable">{selected.rollbackUnavailableMessage ?? 'Refresh and review the saved state before reverting.'}</p>}
+        <footer>{selected.legacySkillPreparation && <button className="secondary-button" type="button" onClick={() => { setPreparation(selected); setPreparationAction(''); setReplacementBody(selected.legacySkillPreparation!.candidateBody); }} data-testid="prepare-legacy-skill">Prepare exact review</button>}{revisable(selected) && <button className="secondary-button" type="button" onClick={() => { setRevisionNote(''); setRevision(selected); }} data-testid={`proposal-revise-${selected.id}`}>Revise</button>}{rejectable(selected) && <button className="secondary-button" type="button" onClick={() => setConfirmation({ proposal: selected, action: 'reject' })} data-testid={`proposal-reject-${selected.id}`}>Reject</button>}{approveable(selected) && <button className="primary-button" type="button" disabled={!canApprove(selected)} title={!canApprove(selected) ? selected.bodyReview && selected.bodyReview.contentState !== 'complete' ? 'Complete exact current and resulting content is required.' : selected.generatedSkillReview && selected.generatedSkillReview.contentState !== 'complete' ? 'Complete exact generated skill content is required.' : selected.evaluationProofInvalid ? 'Evaluated version proof is incomplete.' : 'A safe or conditionally safe closed tool-safety projection is required.' : undefined} onClick={() => setConfirmation({ proposal: selected, action: selected.kind === 'tool-install' && selected.toolSafety?.verdict === 'conditional' ? 'conditional' : 'approve' })} data-testid={`proposal-approve-${selected.id}`}>Approve</button>}{rollbackStatus(selected) && <button className="danger-button" type="button" disabled={!selected.rollbackReview || !selected.humanRollbackChallenge} onClick={() => setConfirmation({ proposal: selected, action: 'revert' })} data-testid={`proposal-revert-${selected.id}`}>Revert</button>}</footer></article> : <p>Select a proposal to inspect its evidence and available review actions.</p>}
     />
-    <FocusDialog open={Boolean(confirmation)} onClose={() => setConfirmation(null)} title={title} description={description} testId={confirmation?.action === 'conditional' ? 'proposal-conditional-dialog' : confirmation?.action === 'revert' ? 'proposal-revert-dialog' : 'proposal-confirm-dialog'}><div className="dialog-actions"><button className="secondary-button" type="button" onClick={() => setConfirmation(null)}>Cancel</button><button className={confirmation?.action === 'revert' ? 'danger-button' : 'primary-button'} type="button" onClick={() => void mutate()} data-testid={confirmation?.action === 'conditional' ? 'proposal-conditional-confirm' : confirmation?.action === 'revert' ? 'proposal-revert-confirm' : 'proposal-confirm'}>Confirm</button></div></FocusDialog>
+    <FocusDialog open={Boolean(confirmation)} onClose={() => setConfirmation(null)} title={title} description={description} testId={confirmation?.action === 'conditional' ? 'proposal-conditional-dialog' : confirmation?.action === 'revert' ? 'proposal-revert-dialog' : 'proposal-confirm-dialog'}>{confirmation?.action === 'revert' && confirmation.proposal.rollbackReview && <RollbackDetails review={confirmation.proposal.rollbackReview} />}{confirmation?.action === 'approve' && confirmation.proposal.bodyReview && <ExactBodyDetails review={confirmation.proposal.bodyReview} />}{confirmation?.action === 'approve' && confirmation.proposal.generatedSkillReview && <GeneratedSkillDetails review={confirmation.proposal.generatedSkillReview} state={confirmation.proposal.generatedSkillState} />}{confirmation?.action === 'approve' && <ProposalChangeDetails proposal={confirmation.proposal} />}<div className="dialog-actions"><button className="secondary-button" type="button" onClick={() => setConfirmation(null)}>Cancel</button><button className={confirmation?.action === 'revert' ? 'danger-button' : 'primary-button'} type="button" onClick={() => void mutate()} data-testid={confirmation?.action === 'conditional' ? 'proposal-conditional-confirm' : confirmation?.action === 'revert' ? 'proposal-revert-confirm' : 'proposal-confirm'}>Confirm</button></div></FocusDialog>
+    <FocusDialog open={Boolean(preparation)} onClose={() => { if (!preparationPending) setPreparation(null); }} title="Choose a legacy skill action" description="This prepares exact text for review. It does not publish, disable, or grant a skill. A separate signed approval follows." testId="legacy-skill-prepare-dialog"><form className="form-grid" onSubmit={event => void requestPreparation(event)}>
+      <h3>{preparation?.legacySkillPreparation?.skillName}</h3>
+      <h4>Recorded prior instructions</h4><pre data-testid="legacy-skill-prior" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{preparation?.legacySkillPreparation?.priorBody}</pre>
+      <label className="field span-2">Action<select value={preparationAction} onChange={event => setPreparationAction(event.target.value as LegacySkillAction | '')} required data-testid="legacy-skill-action"><option value="">Choose an action</option><option value="promote-legacy">Promote the unchanged draft</option><option value="replace-legacy">Replace with explicitly reviewed text</option><option value="disable-legacy">Disable the draft</option></select></label>
+      {preparationAction === 'replace-legacy' && <label className="field span-2">Complete replacement instructions<textarea rows={12} value={replacementBody} onChange={event => setReplacementBody(event.target.value)} maxLength={12000} required data-testid="legacy-skill-replacement" /></label>}
+      <footer className="dialog-actions span-2"><button className="secondary-button" type="button" disabled={preparationPending} onClick={() => setPreparation(null)}>Cancel</button><button className="primary-button" type="submit" disabled={preparationPending || !preparationAction || preparationAction === 'replace-legacy' && (!replacementBody.trim() || replacementBody.length > 12000)} data-testid="legacy-skill-prepare-confirm">Prepare review</button></footer>
+    </form></FocusDialog>
     <FocusDialog open={Boolean(revision)} onClose={() => { setRevision(null); setRevisionNote(''); }} title="Request revision?" description="The evaluated proposal will be retired from approval and re-evaluated against this reviewer note." testId="proposal-revise-dialog"><form className="form-grid" onSubmit={(event) => void requestRevision(event)}><label className="field span-2">Revision note<textarea value={revisionNote} onChange={(event) => setRevisionNote(event.target.value)} maxLength={revisionNoteMaxBytes} required rows={5} data-autofocus aria-invalid={revisionNoteTooLong || undefined} aria-describedby="proposal-revision-note-limit" data-testid="proposal-revision-note" /></label><p id="proposal-revision-note-limit" className={revisionNoteTooLong ? 'tool-notice error' : 'tool-notice'} role={revisionNoteTooLong ? 'alert' : undefined}>Revision notes may use up to 4,000 UTF-8 bytes.</p><footer className="dialog-actions span-2"><button className="secondary-button" type="button" onClick={() => { setRevision(null); setRevisionNote(''); }}>Cancel</button><button className="primary-button" type="submit" disabled={revisionPending || revisionNote.trim().length === 0 || revisionNoteTooLong} aria-busy={revisionPending || undefined} data-testid="proposal-revise-confirm">{revisionPending ? 'Requesting…' : 'Request revision'}</button></footer></form></FocusDialog>
   </ToolFrame>;
 }
@@ -1844,11 +1986,90 @@ function designBrowserUrl(design: AgentDesign, apiBase: string | undefined) {
   return /^https?:\/\//i.test(url) ? url : null;
 }
 
+/** Generated images stay outside the mutable agent_designs/folder/launch model. */
+function GeneratedProjectGallery({ project }: { project: GeneratedGalleryProject }) {
+  const api = useGateway().domains.designs!;
+  const [images, setImages] = useState<GeneratedGalleryImage[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [refresh, setRefresh] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [asset, setAsset] = useState<{ id: string; refresh: number; url: string | null; failed: boolean } | null>(null);
+  const [open, setOpen] = useState(false);
+  const selected = images.find(image => image.id === selectedId) ?? images[0] ?? null;
+
+  useEffect(() => {
+    let active = true;
+    setImages([]);
+    setLoading(true);
+    setError(null);
+    api.projectImages(project.id).then(rows => {
+      if (active) { setImages(rows); setLoading(false); }
+    }, () => {
+      if (active) { setError('Project images could not be loaded. Try again.'); setLoading(false); }
+    });
+    return () => { active = false; };
+  }, [api, project.id, refresh]);
+
+  useEffect(() => {
+    if (!selected) return;
+    let active = true;
+    let made: string | null = null;
+    const id = selected.id;
+    api.imageAsset(id, project.id).then(blob => {
+      made = URL.createObjectURL(blob);
+      if (active) setAsset({ id, refresh, url: made, failed: false });
+      else URL.revokeObjectURL(made);
+    }, () => { if (active) setAsset({ id, refresh, url: null, failed: true }); });
+    return () => { active = false; if (made) URL.revokeObjectURL(made); };
+  }, [api, project.id, selected?.id, refresh]);
+
+  const currentAsset = asset?.id === selected?.id && asset?.refresh === refresh ? asset : null;
+  const url = currentAsset?.failed ? null : currentAsset?.url ?? null;
+  const failed = () => { if (selected) setAsset(current => current?.id === selected.id && current?.refresh === refresh ? { ...current, failed: true } : current); };
+  return <>
+    <ListInspector
+      label={`${project.name} images`}
+      items={images.map(image => ({ id: `generated-image-${image.id}`, title: 'Generated image', subtitle: project.name, meta: image.mime }))}
+      selectedId={selected ? `generated-image-${selected.id}` : null}
+      onSelect={id => { setOpen(false); setSelectedId(id.slice('generated-image-'.length)); }}
+      loading={loading}
+      error={error ? <p role="alert" data-testid="gallery-generated-error">{error}</p> : undefined}
+      toolbar={<button className="secondary-button compact" type="button" onClick={() => { setOpen(false); setRefresh(value => value + 1); }} data-testid="gallery-generated-refresh"><Icon name="refresh" size={14} />Refresh</button>}
+      emptyState={<EmptyState title="No images yet">Images created in this project will appear here.</EmptyState>}
+      inspector={() => selected ? <>
+        <div className="tool-inspector-preview">{url
+          ? <img src={url} alt={`Generated image in ${project.name}`} data-testid="gallery-generated-preview" onError={failed} />
+          : currentAsset?.failed ? <p role="alert">This image could not be loaded. Refresh to try again.</p> : <p role="status">Loading image…</p>}</div>
+        <section className="gallery-detail"><strong>Generated image</strong><p>{project.name}</p><Timestamp value={selected.createdAt} /></section>
+        <button className="secondary-button" type="button" disabled={!url} onClick={() => setOpen(true)} data-testid="gallery-generated-open">Open image</button>
+      </> : <p>Select an image to preview it.</p>}
+    />
+    <FocusDialog open={open && Boolean(url)} title="Generated image" onClose={() => setOpen(false)} testId="gallery-generated-viewer" wide>
+      {url && <img className="gallery-viewer-media" src={url} alt={`Generated image in ${project.name}`} onError={failed} />}
+    </FocusDialog>
+  </>;
+}
+
 function LiveGalleryTool() {
   const gateway = useGateway();
   const { notify } = useFixtures();
   const api = gateway.domains.designs!;
   const [designs, setDesigns] = useState<AgentDesign[]>([]);
+  const [imageProjects, setImageProjects] = useState<GeneratedGalleryProject[]>([]);
+  const [imageProjectId, setImageProjectId] = useState('');
+  const [imageProjectsError, setImageProjectsError] = useState<string | null>(null);
+  const [imageDiscoveryRefresh, setImageDiscoveryRefresh] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setImageProjects([]);
+    setImageProjectId('');
+    setImageProjectsError(null);
+    api.imageProjects().then(rows => { if (active) setImageProjects(rows); }, () => {
+      if (active) setImageProjectsError('Project images are unavailable. Refresh to try again.');
+    });
+    return () => { active = false; };
+  }, [api, imageDiscoveryRefresh]);
   const [folders, setFolders] = useState<AgentDesignFolder[]>([]);
   const [filter, setFilter] = useState<GalleryFilter>('all');
   const [selectedId, setSelectedId] = useSelectedId('designId');
@@ -1985,7 +2206,19 @@ function LiveGalleryTool() {
     } catch (err) { notify(err instanceof Error ? err.message : 'Creative Media session could not be launched'); }
   };
 
-  return <ToolFrame slug="gallery" title="Creative Media" description="Browse agent designs and launch a Creative Media session from the selected artifact context." trace={trace}>
+  const imageProject = imageProjects.find(project => project.id === imageProjectId);
+  const galleryChoice = <>
+    <label className="gallery-move">Gallery <select aria-label="Gallery" value={imageProjectId} onChange={event => { closeViewer(); setImageProjectId(event.target.value); }} data-testid="gallery-project-select">
+      <option value="">All designs</option>{imageProjects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
+    </select></label>
+    {imageProjectsError && <p role="alert">{imageProjectsError}</p>}
+  </>;
+  if (imageProject) return <ToolFrame slug="gallery" title="Creative Media" description="Browse creative designs and images from your projects." trace={trace}>
+    {galleryChoice}<GeneratedProjectGallery key={imageProject.id} project={imageProject} />
+  </ToolFrame>;
+
+  return <ToolFrame slug="gallery" title="Creative Media" description="Browse creative designs and images from your projects." trace={trace}>
+    {galleryChoice}
     <div className="gallery-layout">
     <GalleryFolders
       folders={folders}
@@ -2004,7 +2237,7 @@ function LiveGalleryTool() {
       onSelect={(rowId) => setSelectedId(rowId.slice('design-'.length))}
       loading={loading}
       error={error ? <section className="tool-state-panel error" data-testid="gallery-error"><span className="tool-state-code">Error</span><p>{error}</p></section> : undefined}
-      toolbar={<button className="secondary-button compact" type="button" onClick={() => void load()} data-testid="gallery-refresh"><Icon name="refresh" size={14} />Refresh</button>}
+      toolbar={<button className="secondary-button compact" type="button" onClick={() => { void load(); setImageDiscoveryRefresh(value => value + 1); }} data-testid="gallery-refresh"><Icon name="refresh" size={14} />Refresh</button>}
       emptyState={filter === 'all' ? <EmptyState title="No creative artifacts yet">Generated images, documents, and interactive artifacts will collect here.</EmptyState> : <EmptyState title="Nothing here yet">Drag artifacts onto this folder, or use Move to in the inspector.</EmptyState>}
       inspector={(item) => item && selected ? <><div className="tool-inspector-preview"><DesignPreview key={selected.id} design={selected} /></div><section className="gallery-detail" aria-live="polite" data-testid="gallery-detail"><span className="tool-icon"><Icon name={selected.artifactType === 'html' ? 'artifact' : 'gallery'} /></span><div><span className="eyebrow">Selected artifact</span>{renaming
         ? <form onSubmit={renameDesign}><input name="title" aria-label="Design title" defaultValue={selected.title ?? ''} autoFocus maxLength={200} data-testid="gallery-design-rename-input" onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); setRenaming(false); } }} onBlur={(event) => event.currentTarget.form?.requestSubmit()} /></form>

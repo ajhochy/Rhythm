@@ -1,10 +1,21 @@
+import { readFileSync } from 'node:fs';
 import Database from 'better-sqlite3';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { getDb, setDb } from '../database/db';
 import { runMigrations } from '../database/migrations';
 import { AgentConfigsRepository } from '../repositories/agent_configs_repository';
 import { AgentOrgProposalsRepository } from '../repositories/agent_org_proposals_repository';
+import * as projectionService from '../services/agent_profile_projection_service';
+import { createW1SignedScopeFixture, prepareW1RollbackFile, refuseW1RollbackReview, rejectW1SignedApply } from './helpers/w1_signed_scope_fixture';
+
+// Inert engine transport only; real signatures, SQLite, rendering and file CAS.
+vi.mock('../services/opencode_engine', () => ({ opencodeClient: {
+  isReady: false, reloadConfig: vi.fn(async () => true),
+} }));
+let signed: Awaited<ReturnType<typeof createW1SignedScopeFixture>>;
+let previousDb: Database.Database | null;
+
 
 function makeDb(): Database.Database {
   const db = new Database(':memory:');
@@ -20,7 +31,7 @@ async function activateProposal(input: {
 }) {
   const proposals = new AgentOrgProposalsRepository();
   const created = await proposals.createAsync({
-    kind: input.kind,
+    kind: input.kind, ownerUserId: 1,
     risk: 'high',
     title: `W1 corrective 5 ${input.kind}`,
     changeJson: input.changeJson,
@@ -37,12 +48,19 @@ async function activateProposal(input: {
 }
 
 beforeEach(async () => {
-  setDb(makeDb());
+  previousDb = setDb(makeDb());
+  getDb().prepare('INSERT INTO users(id,name,email) VALUES(1,?,?)').run('Synthetic W1 human', 'w1-human@fixture.invalid');
+  signed = await createW1SignedScopeFixture();
   vi.restoreAllMocks();
   const service = await import('../services/org_proposal_apply_service');
   service.resetProposalPluginsForTests();
   const wiring = await import('../services/org_proposal_appliers_wiring');
   wiring.registerAllProposalAppliers();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks(); signed?.restore();
+  const owned = getDb(); setDb(previousDb); owned.close();
 });
 
 describe('issue-W1-corrective-5-c1: one strict raw JSON boundary', () => {
@@ -103,7 +121,7 @@ describe('issue-W1-corrective-5-c1: one strict raw JSON boundary', () => {
     const { classifyProposalRisk } = await import('../services/org_risk_classifier');
     const service = await import('../services/org_proposal_apply_service');
     const configs = new AgentConfigsRepository();
-    const config = configs.insert({
+    const config = configs.insert({ isAgent: true, systemPrompt: 'Safely verify exact scope changes.',
       label: 'C5 duplicate human boundary',
       icon: 'shield',
       allowedSkillsJson: '["base"]',
@@ -119,11 +137,13 @@ describe('issue-W1-corrective-5-c1: one strict raw JSON boundary', () => {
       changeJson,
       dedupKey: `w1-c5:duplicate-human:${crypto.randomUUID()}`,
     });
-    const claim = vi.spyOn(proposals, 'claimAppliedWithSnapshotAsync');
+    const claim = vi.spyOn(AgentOrgProposalsRepository.prototype, 'claimAppliedWithSnapshotAsync');
+    const scopeClaim = vi.spyOn(AgentOrgProposalsRepository.prototype, 'claimScopeApprovedWithSnapshotAsync');
 
     expect(classifyProposalRisk({ kind: 'refine-recipe', changeJson })).toBe('high');
-    await expect(service.applyProposal(proposal)).rejects.toThrow(/duplicate/i);
+    await rejectW1SignedApply(proposal, signed.human, /duplicate/i);
     expect(claim).not.toHaveBeenCalled();
+    expect(scopeClaim).not.toHaveBeenCalled();
     expect(configs.getById(config.id)?.allowedSkillsJson).toBe('["base"]');
     expect(await proposals.findByIdAsync(proposal.id)).toMatchObject({
       status: 'proposed',
@@ -138,7 +158,7 @@ describe('issue-W1-corrective-5-c1: one strict raw JSON boundary', () => {
     const configs = new AgentConfigsRepository();
     const prior = '["base"]';
     const applied = '["base","grant"]';
-    const config = configs.insert({
+    const config = configs.insert({ isAgent: true, systemPrompt: 'Safely verify exact scope changes.',
       label: 'C5 duplicate snapshot boundary',
       icon: 'shield',
       allowedSkillsJson: applied,
@@ -165,9 +185,9 @@ describe('issue-W1-corrective-5-c1: one strict raw JSON boundary', () => {
       changeJson,
       beforeSnapshotJson: duplicateSnapshot,
     });
-    const projection = vi.spyOn(writer, 'writeAgentProfileFile');
+    const projection = vi.spyOn(writer, 'compareAndSetAgentProfileProjection');
 
-    expect(await apply.revertProposal(active)).not.toBe('reverted');
+    await refuseW1RollbackReview(active, signed.home, /^rollback-unverifiable-json$/);
     expect(configs.getById(config.id)?.allowedSkillsJson).toBe(applied);
     expect(await new AgentOrgProposalsRepository().findByIdAsync(active.id)).toMatchObject({
       status: 'active',
@@ -358,9 +378,9 @@ describe('issue-W1-corrective-5-c3: shared recursive scope-bearing detector', ()
         changeJson,
         beforeSnapshotJson,
       });
-      const projection = vi.spyOn(writer, 'writeAgentProfileFile');
+      const projection = vi.spyOn(writer, 'compareAndSetAgentProfileProjection');
 
-      expect(await apply.revertProposal(active)).not.toBe('reverted');
+      await refuseW1RollbackReview(active, signed.home, /^rollback-unverifiable-body-receipt$/);
       expect(await new AgentOrgProposalsRepository().findByIdAsync(active.id)).toMatchObject({
         status: 'active',
         changeJson,
@@ -382,7 +402,7 @@ async function makeScopeFixture(
   const proposals = new AgentOrgProposalsRepository();
   const prior = version === 'scope-state-v2' ? '["base"]' : '["remove","keep"]';
   const applied = version === 'scope-state-v2' ? '["base","grant"]' : '["keep"]';
-  const config = configs.insert({
+  const config = configs.insert({ isAgent: true, systemPrompt: 'Safely verify exact scope changes.',
     label: `C5 atomic ${version} ${crypto.randomUUID()}`,
     icon: 'shield',
     allowedSkillsJson: applied,
@@ -410,6 +430,7 @@ async function makeScopeFixture(
         changeJson,
       );
   const created = await proposals.createAsync({
+    ownerUserId: 1, targetRef: `agent_config:${config.id}`,
     kind: version === 'scope-state-v2' ? 'broaden-scope' : 'prune-scope',
     risk: 'high',
     title: `C5 atomic ${version}`,
@@ -429,7 +450,15 @@ async function makeScopeFixture(
   const proposal = sourceStatus === 'active'
     ? await proposals.updateStatusAsync(created.id, 'active')
     : measuring;
-  return { apply, configs, proposals, config, prior, applied, changeJson, snapshot, proposal: proposal! };
+  const file = await prepareW1RollbackFile(proposal!, signed.home);
+  if (!file) throw new Error('Canonical scope fixture file missing');
+  const originalFile = readFileSync(file, 'utf8');
+  const writer = await import('../services/opencode_agent_writer');
+  const restored = { ...configs.getById(config.id)!, allowedSkillsJson: prior };
+  const expectedFile = writer.renderAgentProfileContents(restored, originalFile, writer.agentProfileRenderInputs(restored));
+  const rollbackAuthority = await signed.human.rollbackAuthority(proposal!);
+  return { apply, configs, proposals, config, prior, applied, changeJson, snapshot,
+    proposal: proposal!, file, originalFile, expectedFile, rollbackAuthority };
 }
 
 async function durablePair(fixture: ScopeFixture) {
@@ -445,23 +474,25 @@ describe('issue-W1-corrective-5-c5: atomic scope target and proposal lifecycle',
     getDb().prepare(`CREATE TRIGGER c5_fail_reverted BEFORE UPDATE ON agent_org_proposals
       WHEN NEW.status = 'reverted' BEGIN SELECT RAISE(ABORT, 'c5 forced status failure'); END;`).run();
     const writer = await import('../services/opencode_agent_writer');
-    const projection = vi.spyOn(writer, 'writeAgentProfileFile');
-
-    expect(await fixture.apply.revertProposal(
-      fixture.proposal,
-      { proposalsRepo: fixture.proposals, configsRepo: fixture.configs },
+    const projection = vi.spyOn(writer, 'compareAndSetAgentProfileProjection');
+    // Unreviewed score/reason edits are unsupported; this refusal does not
+    // consume the separately signed exact restoration.
+    expect(await fixture.apply.revertProposal(fixture.proposal,
+      { rollbackAuthority: fixture.rollbackAuthority },
       { baselineScore: 10, postScore: 20, measureReason: 'should rollback' },
-    )).not.toBe('reverted');
+    )).toBe('unsupported-rollback-adapter');
+    expect(await fixture.apply.revertProposal(fixture.proposal,
+      { rollbackAuthority: fixture.rollbackAuthority })).toBe('conflict');
     const pair = await durablePair(fixture);
     expect(pair.target).toBe(fixture.applied);
-    // The abort happens BEFORE commit, so both rows are provably at their
-    // preimage: a plain conflict, healthy row, and every audit binding intact.
     expect(pair.proposal).toMatchObject({
       status: 'active', baselineScore: 1, postScore: 2, measureReason: 'original',
+      revision: fixture.proposal.revision,
       changeJson: fixture.changeJson, beforeSnapshotJson: JSON.stringify(fixture.snapshot),
     });
     expect(pair.proposal?.reconciliationReason ?? null).toBeNull();
     expect(projection).not.toHaveBeenCalled();
+    expect(readFileSync(fixture.file, 'utf8')).toBe(fixture.originalFile);
   });
 
   it.each([
@@ -469,175 +500,164 @@ describe('issue-W1-corrective-5-c5: atomic scope target and proposal lifecycle',
     { miss: 'status' as const, version: 'scope-delta-v2' as const },
   ])('leaves both sides unchanged on $miss CAS miss', async ({ miss, version }) => {
     const fixture = await makeScopeFixture(version, miss === 'status' ? 'measuring' : 'active');
-    if (miss === 'target') {
-      fixture.configs.update(fixture.config.id, { allowedSkillsJson: '["concurrent"]' });
-    } else {
-      await fixture.proposals.updateStatusAsync(fixture.proposal.id, 'active');
-    }
+    if (miss === 'target') fixture.configs.update(fixture.config.id, { allowedSkillsJson: '["concurrent"]' });
+    else await fixture.proposals.updateStatusAsync(fixture.proposal.id, 'active');
+    const before = await durablePair(fixture);
     const writer = await import('../services/opencode_agent_writer');
-    const projection = vi.spyOn(writer, 'writeAgentProfileFile');
-
-    expect(await fixture.apply.revertProposal(fixture.proposal, {
-      proposalsRepo: fixture.proposals,
-      configsRepo: fixture.configs,
-    })).toBe('conflict');
+    const projection = vi.spyOn(writer, 'compareAndSetAgentProfileProjection');
+    expect(await fixture.apply.revertProposal(fixture.proposal,
+      { rollbackAuthority: fixture.rollbackAuthority })).toBe('conflict');
     const pair = await durablePair(fixture);
+    expect(pair).toEqual(before);
     expect(pair.target).toBe(miss === 'target' ? '["concurrent"]' : fixture.applied);
     expect(pair.proposal?.status).toBe('active');
     expect(projection).not.toHaveBeenCalled();
+    expect(readFileSync(fixture.file, 'utf8')).toBe(fixture.originalFile);
   });
 
-  it.each([
-    { version: 'scope-state-v2' as const, projectionResult: 'written' as const },
-    { version: 'scope-delta-v2' as const, projectionResult: 'skipped' as const },
-  ])('commits $version pair and patch fields when projection is $projectionResult', async ({ version, projectionResult }) => {
-    const fixture = await makeScopeFixture(version);
-    const writer = await import('../services/opencode_agent_writer');
-    const projection = vi.spyOn(writer, 'writeAgentProfileFile').mockReturnValue(projectionResult);
-
-    expect(await fixture.apply.revertProposal(
-      fixture.proposal,
-      { proposalsRepo: fixture.proposals, configsRepo: fixture.configs },
-      { baselineScore: 10, postScore: 20, measureReason: 'atomic revert' },
-    )).toBe('reverted');
-    const pair = await durablePair(fixture);
-    expect(pair.target).toBe(fixture.prior);
-    expect(pair.proposal).toMatchObject({
-      status: 'reverted', baselineScore: 10, postScore: 20, measureReason: 'atomic revert',
-      changeJson: fixture.changeJson, beforeSnapshotJson: JSON.stringify(fixture.snapshot),
-    });
-    expect(projection).toHaveBeenCalledTimes(1);
-  });
+  it.each(['scope-state-v2', 'scope-delta-v2'] as const)(
+    'commits %s with an exact file CAS and preserves already-recorded score diagnostics', async (version) => {
+      const fixture = await makeScopeFixture(version);
+      const writer = await import('../services/opencode_agent_writer');
+      const projection = vi.spyOn(writer, 'compareAndSetAgentProfileProjection');
+      expect(await fixture.apply.revertProposal(fixture.proposal,
+        { rollbackAuthority: fixture.rollbackAuthority },
+        { baselineScore: 10, postScore: 20, measureReason: 'atomic revert' },
+      )).toBe('unsupported-rollback-adapter');
+      expect(await durablePair(fixture)).toMatchObject({ target: fixture.applied,
+        proposal: { status: 'active', baselineScore: 1, postScore: 2, measureReason: 'original' } });
+      expect(await fixture.apply.revertProposal(fixture.proposal,
+        { rollbackAuthority: fixture.rollbackAuthority })).toBe('reverted');
+      const pair = await durablePair(fixture);
+      expect(pair.target).toBe(fixture.prior);
+      expect(pair.proposal).toMatchObject({
+        status: 'reverted', baselineScore: 1, postScore: 2, measureReason: 'Exact human-approved rollback',
+        revision: fixture.proposal.revision + 1,
+        changeJson: fixture.changeJson, beforeSnapshotJson: JSON.stringify(fixture.snapshot),
+      });
+      expect(JSON.parse(pair.proposal!.provenanceJson!)).toMatchObject({ humanRollback: { actorUserId: signed.human.actorId } });
+      expect(projection).toHaveBeenCalledTimes(1);
+      expect(projection.mock.results[0]?.value).toMatchObject({ status: 'written' });
+      expect(readFileSync(fixture.file, 'utf8')).toBe(fixture.expectedFile);
+    },
+  );
 
   it.each(['blocked', 'failed'] as const)(
-    'atomically inverses both rows and reprojects applied state when projection is %s',
-    async (projectionResult) => {
+    'atomically inverses both rows and records the untouched canonical file when CAS is %s', async (projectionResult) => {
       const fixture = await makeScopeFixture('scope-state-v2');
       const writer = await import('../services/opencode_agent_writer');
-      const projection = vi.spyOn(writer, 'writeAgentProfileFile')
-        .mockReturnValueOnce(projectionResult)
-        .mockReturnValueOnce('written');
-
-      expect(await fixture.apply.revertProposal(
-        fixture.proposal,
-        { proposalsRepo: fixture.proposals, configsRepo: fixture.configs },
-        { baselineScore: 10, postScore: 20, measureReason: 'inverse me' },
-      )).toBe('conflict');
+      const projection = vi.spyOn(writer, 'compareAndSetAgentProfileProjection').mockReturnValueOnce({ status: projectionResult });
+      const record = vi.spyOn(projectionService, 'recordAgentProfileCasProjection');
+      expect(await fixture.apply.revertProposal(fixture.proposal,
+        { rollbackAuthority: fixture.rollbackAuthority })).toBe('conflict');
       const pair = await durablePair(fixture);
       expect(pair.target).toBe(fixture.applied);
       expect(pair.proposal).toMatchObject({
         status: 'active', baselineScore: 1, postScore: 2, measureReason: 'original',
+        revision: fixture.proposal.revision + 2,
+        changeJson: fixture.changeJson, beforeSnapshotJson: JSON.stringify(fixture.snapshot),
       });
-      expect(projection).toHaveBeenCalledTimes(2);
+      expect(projection).toHaveBeenCalledTimes(1);
+      expect(record).toHaveBeenCalledTimes(1);
+      expect(record.mock.results[0]?.value).toBe(true);
+      expect(readFileSync(fixture.file, 'utf8')).toBe(fixture.originalFile);
     },
   );
 
-  it('does not depend on proposal readback after the atomic commit', async () => {
+  it('does not depend on asynchronous proposal readback after the atomic commit', async () => {
     const fixture = await makeScopeFixture('scope-state-v2');
-    const writer = await import('../services/opencode_agent_writer');
-    vi.spyOn(writer, 'writeAgentProfileFile').mockReturnValue('written');
-    vi.spyOn(fixture.proposals, 'findByIdAsync').mockRejectedValue(new Error('persistent read outage'));
-
-    expect(await fixture.apply.revertProposal(fixture.proposal, {
-      proposalsRepo: fixture.proposals,
-      configsRepo: fixture.configs,
-    })).toBe('reverted');
+    const readback = vi.spyOn(AgentOrgProposalsRepository.prototype, 'findByIdAsync').mockRejectedValue(new Error('persistent read outage'));
+    expect(await fixture.apply.revertProposal(fixture.proposal,
+      { rollbackAuthority: fixture.rollbackAuthority })).toBe('reverted');
+    expect(readback).not.toHaveBeenCalled(); readback.mockRestore();
     const pair = await durablePair(fixture);
     expect(pair.target).toBe(fixture.prior);
     expect(pair.proposal?.status).toBe('reverted');
+    expect(readFileSync(fixture.file, 'utf8')).toBe(fixture.expectedFile);
   });
 
-  it('reports reconciliation without target-only compensation when a wrapper throws after durable commit', async () => {
+  it('reports reconciliation without compensation when the actual file CAS throws after durable write', async () => {
     const fixture = await makeScopeFixture('scope-state-v2');
-    const repo = fixture.proposals as any;
-    const original = repo.transitionScopeAtomicallyAsync?.bind(repo);
-    repo.transitionScopeAtomicallyAsync = async (...args: unknown[]) => {
-      const result = await original(...args);
-      throw new Error('wrapper failed after durable commit');
-    };
     const writer = await import('../services/opencode_agent_writer');
-    const projection = vi.spyOn(writer, 'writeAgentProfileFile');
-
-    expect(await fixture.apply.revertProposal(fixture.proposal, {
-      proposalsRepo: repo,
-      configsRepo: fixture.configs,
-    })).toBe('reconciliation-required');
+    const real = writer.compareAndSetAgentProfileProjection;
+    const projection = vi.spyOn(writer, 'compareAndSetAgentProfileProjection').mockImplementation((...args) => {
+      const result = real(...args);
+      expect(result.status).toBe('written');
+      throw new Error('fixture return failed after durable file commit');
+    });
+    expect(await fixture.apply.revertProposal(fixture.proposal,
+      { rollbackAuthority: fixture.rollbackAuthority })).toBe('reconciliation-required');
     const pair = await durablePair(fixture);
     expect(pair.target).toBe(fixture.prior);
     expect(pair.proposal?.status).toBe('reconciliation-required');
     expect(pair.proposal?.reconciliationReason).toBeTruthy();
-    expect(projection).not.toHaveBeenCalled();
+    expect(projection).toHaveBeenCalledTimes(1);
+    expect(readFileSync(fixture.file, 'utf8')).toBe(fixture.expectedFile);
   });
 
   it.each(['target-cas', 'status-cas', 'throw-before', 'throw-after'] as const)(
-    'preserves a consistent pair and reports reconciliation when inverse hits %s',
-    async (mode) => {
+    'preserves exact competing bytes and reports reconciliation when compensation hits %s', async (mode) => {
       const fixture = await makeScopeFixture('scope-state-v2');
-      const repo = fixture.proposals as any;
-      const original = repo.transitionScopeAtomicallyAsync?.bind(repo);
-      let calls = 0;
-      repo.transitionScopeAtomicallyAsync = async (...args: unknown[]) => {
-        calls += 1;
-        if (calls === 1) return original(...args);
-        if (mode === 'target-cas') {
-          fixture.configs.update(fixture.config.id, { allowedSkillsJson: '["concurrent"]' });
-          return original(...args);
-        }
-        if (mode === 'status-cas') {
-          getDb().prepare(
-            `UPDATE agent_org_proposals SET status = 'active' WHERE id = ? AND status = 'reverted'`,
-          ).run(fixture.proposal.id);
-          return original(...args);
-        }
-        if (mode === 'throw-before') throw new Error('inverse failed before commit');
-        const result = await original(...args);
-        throw new Error(`inverse failed after commit: ${Boolean(result)}`);
-      };
       const writer = await import('../services/opencode_agent_writer');
-      vi.spyOn(writer, 'writeAgentProfileFile').mockReturnValue('blocked');
-
-      expect(await fixture.apply.revertProposal(fixture.proposal, {
-        proposalsRepo: repo,
-        configsRepo: fixture.configs,
-      })).toBe('reconciliation-required');
-      const pair = await durablePair(fixture);
-      // Byte safety is unchanged — only the durable STATUS moved, because an
-      // unresolved revert must be visible instead of looking healthy.
-      const expectedTarget = mode === 'throw-after'
-        ? fixture.applied
-        : mode === 'target-cas'
-          ? '["concurrent"]'
-          : fixture.prior;
-      expect(pair).toMatchObject({
-        target: expectedTarget,
-        proposal: { status: 'reconciliation-required' },
+      const realTargetCas = AgentConfigsRepository.prototype.compareAndSetColumnsAtRevision;
+      let targetCalls = 0;
+      vi.spyOn(AgentConfigsRepository.prototype, 'compareAndSetColumnsAtRevision').mockImplementation(function (this: AgentConfigsRepository, ...args) {
+        targetCalls += 1;
+        if (mode === 'throw-before' && targetCalls === 2) throw new Error('inverse failed before commit');
+        return realTargetCas.apply(this, args);
       });
-      expect(pair.proposal?.reconciliationReason).toBeTruthy();
+      let competingProposal: unknown;
+      const projection = vi.spyOn(writer, 'compareAndSetAgentProfileProjection').mockImplementationOnce(() => {
+        if (mode === 'target-cas') fixture.configs.update(fixture.config.id, { allowedSkillsJson: '["concurrent"]' });
+        if (mode === 'status-cas') {
+          getDb().prepare(`UPDATE agent_org_proposals SET status='active',revision=revision+1 WHERE id=? AND status='reverted'`).run(fixture.proposal.id);
+          competingProposal = getDb().prepare('SELECT * FROM agent_org_proposals WHERE id=?').get(fixture.proposal.id);
+        }
+        return { status: 'blocked' };
+      });
+      if (mode === 'throw-after') {
+        const realRecord = projectionService.recordAgentProfileCasProjection;
+        vi.spyOn(projectionService, 'recordAgentProfileCasProjection').mockImplementation((...args) => {
+          expect(realRecord(...args)).toBe(true);
+          throw new Error('record return failed after durable inverse');
+        });
+      }
+      expect(await fixture.apply.revertProposal(fixture.proposal,
+        { rollbackAuthority: fixture.rollbackAuthority })).toBe('reconciliation-required');
+      const pair = await durablePair(fixture);
+      const expectedTarget = mode === 'throw-after' ? fixture.applied
+        : mode === 'target-cas' ? '["concurrent"]' : fixture.prior;
+      expect(pair.target).toBe(expectedTarget);
+      if (mode === 'status-cas') {
+        // Current audit CAS cannot overwrite the later operator's row. The
+        // returned outcome still reports unresolved restoration explicitly.
+        expect(pair.proposal?.status).toBe('active');
+        expect(getDb().prepare('SELECT * FROM agent_org_proposals WHERE id=?').get(fixture.proposal.id)).toEqual(competingProposal);
+      } else {
+        expect(pair.proposal?.status).toBe('reconciliation-required');
+        expect(pair.proposal?.reconciliationReason).toBeTruthy();
+      }
+      expect(projection).toHaveBeenCalledTimes(1);
+      expect(readFileSync(fixture.file, 'utf8')).toBe(fixture.originalFile);
     },
   );
 
   it.each(['blocked', 'failed'] as const)(
-    'reports reconciliation when the compensating projection is %s',
-    async (inverseProjectionResult) => {
-      // Regression caught: after atomically restoring the applied DB pair, a
-      // failed second projection still leaves the file explicitly reported as
-      // stale and must not be downgraded to an ordinary compensated conflict.
+    'reports reconciliation when recording the untouched compensating projection is %s', async (inverseProjectionResult) => {
       const fixture = await makeScopeFixture('scope-state-v2');
       const writer = await import('../services/opencode_agent_writer');
-      const projection = vi.spyOn(writer, 'writeAgentProfileFile')
-        .mockReturnValueOnce('blocked')
-        .mockReturnValueOnce(inverseProjectionResult);
-
-      expect(await fixture.apply.revertProposal(fixture.proposal, {
-        proposalsRepo: fixture.proposals,
-        configsRepo: fixture.configs,
-      })).toBe('reconciliation-required');
-      const pair = await durablePair(fixture);
-      expect(pair).toMatchObject({
-        target: fixture.applied,
-        proposal: { status: 'reconciliation-required' },
+      const projection = vi.spyOn(writer, 'compareAndSetAgentProfileProjection').mockReturnValueOnce({ status: 'blocked' });
+      const record = vi.spyOn(projectionService, 'recordAgentProfileCasProjection').mockImplementationOnce(() => {
+        if (inverseProjectionResult === 'failed') throw new Error('fixture record failed');
+        return false;
       });
-      expect(projection).toHaveBeenCalledTimes(2);
+      expect(await fixture.apply.revertProposal(fixture.proposal,
+        { rollbackAuthority: fixture.rollbackAuthority })).toBe('reconciliation-required');
+      const pair = await durablePair(fixture);
+      expect(pair).toMatchObject({ target: fixture.applied, proposal: { status: 'reconciliation-required' } });
+      expect(pair.proposal?.reconciliationReason).toBeTruthy();
+      expect(projection).toHaveBeenCalledTimes(1); expect(record).toHaveBeenCalledTimes(1);
+      expect(readFileSync(fixture.file, 'utf8')).toBe(fixture.originalFile);
     },
   );
 });

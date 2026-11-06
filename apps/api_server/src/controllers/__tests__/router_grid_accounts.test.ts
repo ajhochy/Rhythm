@@ -33,7 +33,7 @@ afterEach(() => { setDb(prev); db.close(); delete process.env.AGENT_DECISION_CAP
 async function call(method: 'create' | 'update', body: Record<string, unknown>, id?: string) {
   let result: any; const next = vi.fn();
   const res: any = { status: vi.fn().mockReturnThis(), json: (value: any) => { result = value; } };
-  await controller[method]({ body, params: { id } } as any, res, next);
+  await controller[method]({ body, params: { id }, header: () => undefined } as any, res, next);
   expect(next.mock.calls).toEqual([]); return result;
 }
 it.each([true, false])('repair-c1: store default/null is auto with capacity Shadow (defaults=%s)', async defaults => {

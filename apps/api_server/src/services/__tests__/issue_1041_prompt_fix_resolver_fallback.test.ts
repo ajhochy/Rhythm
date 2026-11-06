@@ -1,3 +1,6 @@
+vi.mock('../opencode_engine',()=>({opencodeClient:{isReady:true,hasOwnedEngine:false,listMcp:vi.fn(async()=>({})),listMcpToolIds:vi.fn(async()=>[]),listSkills:vi.fn(async()=>[]),reloadConfig:vi.fn(async()=>true)}}));
+import {createBodyHumanFixture,type BodyHumanFixture} from '../../__tests__/helpers/body_human_fixture';
+let humanFixture:BodyHumanFixture;
 /**
  * Issue #1041 — workflow-prompt-fix applier can't resolve diagnosis refs that
  * use the PROFILE name instead of the skill title.
@@ -14,7 +17,7 @@
  *  - unresolvable-by-any-fallback → actionable refusal naming the ref +
  *    closest candidate titles.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 
 import { runMigrations } from '../../database/migrations';
@@ -42,13 +45,13 @@ function makeDb() {
 // user's live skill with `concreteFix` text.
 useTempManagedSkillsRoot('rhythm-1041');
 
-beforeEach(() => {
+beforeEach(async () => {
   setDb(makeDb());
-  registerAllProposalAppliers();
+  humanFixture=await createBodyHumanFixture();
 });
 
 afterEach(() => {
-  resetProposalPluginsForTests();
+  resetProposalPluginsForTests();humanFixture.dispose();vi.restoreAllMocks();
 });
 
 describe('#1041 workflow-prompt-fix resolver fallback', () => {
@@ -81,7 +84,7 @@ describe('#1041 workflow-prompt-fix resolver fallback', () => {
 
     expect((await validateProposalChange(proposal)).valid).toBe(true);
 
-    await applyProposal(proposal);
+    await humanFixture.apply(proposal);
 
     const after = skillsRepo.getById(skill.id)!;
     expect(after.body).toContain('Step 1: pull the next Sunday plan from PCO.');
@@ -114,7 +117,7 @@ describe('#1041 workflow-prompt-fix resolver fallback', () => {
 
     expect((await validateProposalChange(proposal)).valid).toBe(true);
 
-    await applyProposal(proposal);
+    await humanFixture.apply(proposal);
     const after = skillsRepo.getById(skill.id)!;
     expect(after.body).toContain('Add a guard for the missing-plan case.');
   });

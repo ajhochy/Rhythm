@@ -17,7 +17,7 @@
  *    emitted proposals per run.
  */
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 
 import { runMigrations } from '../../../database/migrations';
@@ -28,10 +28,12 @@ import type { OrgAuditGap } from '../../org_audit_service';
 import {
   requiresSecurityNote as applyServiceRequiresSecurityNote,
   hasSecurityNote,
-  registerProposalApplier,
   registerProposalValidator,
   resetProposalPluginsForTests,
 } from '../../org_proposal_apply_service';
+
+import { createHumanApplierFixture, type HumanApplierFixture } from '../../../__tests__/helpers/org_proposal_human_applier_fixture';
+let humanFixture: HumanApplierFixture;
 
 function makeDb() {
   const db = new Database(':memory:');
@@ -40,8 +42,9 @@ function makeDb() {
   return db;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   setDb(makeDb());
+  humanFixture = await createHumanApplierFixture();
   // resetProposalPluginsForTests() clears ALL registered validators/appliers,
   // including org_proposal_apply_service.ts's own module-load-time default
   // 'external-adoption' validator (module-level side effects only run once
@@ -65,6 +68,8 @@ beforeEach(() => {
     }
   });
 });
+
+afterEach(() => humanFixture?.dispose());
 
 function makeGap(overrides: Partial<OrgAuditGap> = {}): OrgAuditGap {
   return {
@@ -246,7 +251,7 @@ describe('issue-828-c4: approval runs the curated-install/skill-create path, nev
     let installCalled: unknown = null;
     let alignmentCheckCalled = false;
 
-    registerExternalAdoptionApplier(registerProposalApplier, {
+    registerExternalAdoptionApplier(humanFixture.registerProposalApplier, {
       installCuratedMcp: async (input) => {
         installCalled = input;
         return { changed: true, registered: true };
@@ -274,7 +279,7 @@ describe('issue-828-c4: approval runs the curated-install/skill-create path, nev
       dedupKey: 'external-adoption:mcp:srv-a',
     });
 
-    const { applyProposal } = await import('../../org_proposal_apply_service');
+    const applyProposal = humanFixture.apply;
     const result = await applyProposal(proposal);
 
     expect(installCalled).toBeTruthy();
@@ -287,7 +292,7 @@ describe('issue-828-c4: approval runs the curated-install/skill-create path, nev
 
   it('does not enroll external skill adoption with incomplete side-effect rollback', async () => {
     const { registerExternalAdoptionApplier } = await import('../external_discovery_generator');
-    registerExternalAdoptionApplier(registerProposalApplier, {
+    registerExternalAdoptionApplier(humanFixture.registerProposalApplier, {
       installCuratedMcp: async () => ({ changed: false, registered: false }),
       installSkill: async () => ({
         created: true,
@@ -304,7 +309,7 @@ describe('issue-828-c4: approval runs the curated-install/skill-create path, nev
       dedupKey: 'external-adoption:skill:adopted-skill',
     });
 
-    const { applyProposal } = await import('../../org_proposal_apply_service');
+    const applyProposal = humanFixture.apply;
     const result = await applyProposal(proposal);
 
     expect(result.measurable).toBe(true);
@@ -316,7 +321,7 @@ describe('issue-828-c4: approval runs the curated-install/skill-create path, nev
   it('refuses (throws inside applyProposal is not expected — applier must report failure) when the post-install alignment guard fails', async () => {
     const { registerExternalAdoptionApplier } = await import('../external_discovery_generator');
 
-    registerExternalAdoptionApplier(registerProposalApplier, {
+    registerExternalAdoptionApplier(humanFixture.registerProposalApplier, {
       installCuratedMcp: async () => ({ changed: true, registered: true }),
       installSkill: async () => ({ created: true }),
       checkAlignment: async () => ({ aligned: false, reason: 'server id not found in live engine list' }),
@@ -336,7 +341,7 @@ describe('issue-828-c4: approval runs the curated-install/skill-create path, nev
       dedupKey: 'external-adoption:mcp:srv-b',
     });
 
-    const { applyProposal } = await import('../../org_proposal_apply_service');
+    const applyProposal = humanFixture.apply;
     await expect(applyProposal(proposal)).rejects.toThrow();
   });
 });
@@ -350,7 +355,7 @@ describe('#1114 — MCP adoption: agentConfigId threaded to installCuratedMcp; g
     const { registerExternalAdoptionApplier } = await import('../external_discovery_generator');
 
     let installInput: unknown = null;
-    registerExternalAdoptionApplier(registerProposalApplier, {
+    registerExternalAdoptionApplier(humanFixture.registerProposalApplier, {
       installCuratedMcp: async (input) => {
         installInput = input;
         return { changed: true, registered: true, beforeSnapshotJson: JSON.stringify({ priorAllowedMcpsJson: null }) };
@@ -379,7 +384,7 @@ describe('#1114 — MCP adoption: agentConfigId threaded to installCuratedMcp; g
       dedupKey: 'external-adoption:mcp:reminder-mcp',
     });
 
-    const { applyProposal } = await import('../../org_proposal_apply_service');
+    const applyProposal = humanFixture.apply;
     const result = await applyProposal(proposal);
 
     expect(installInput).toMatchObject({ serverName: 'reminder-mcp', agentConfigId: 'secretary' });
@@ -395,7 +400,7 @@ describe('#1114 — MCP adoption: agentConfigId threaded to installCuratedMcp; g
     const { gap } = await gapsRepo.insertIfAbsentAsync({ intentTitle: 'a fix that will fail to align' });
 
     const { registerExternalAdoptionApplier } = await import('../external_discovery_generator');
-    registerExternalAdoptionApplier(registerProposalApplier, {
+    registerExternalAdoptionApplier(humanFixture.registerProposalApplier, {
       installCuratedMcp: async () => ({ changed: true, registered: true }),
       installSkill: async () => {
         throw new Error('should not be called for an mcp candidate');
@@ -416,7 +421,7 @@ describe('#1114 — MCP adoption: agentConfigId threaded to installCuratedMcp; g
       dedupKey: 'external-adoption:mcp:failing-mcp',
     });
 
-    const { applyProposal } = await import('../../org_proposal_apply_service');
+    const applyProposal = humanFixture.apply;
     await expect(applyProposal(proposal)).rejects.toThrow();
 
     const afterGap = await gapsRepo.findByDedupKeyAsync(gap.dedupKey);

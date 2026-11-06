@@ -1,6 +1,11 @@
 /** D4.3 (#1441) — fail-closed trust-gated automatic promotion. */
 import Database from 'better-sqlite3';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createSkillPolicyHumanFixture, type SkillPolicyHumanFixture } from '../../__tests__/helpers/skill_policy_human_fixture';
+import { applyApprovedProposalAsync } from '../org_proposal_apply_service';
+vi.mock('../tool_sandbox_vetter', () => ({ vetToolInSandboxAsync: vi.fn(async () => { throw new Error('No real vetter in policy fixture'); }) }));
+vi.mock('node:child_process', async importOriginal => ({ ...await importOriginal<typeof import('node:child_process')>(), spawn: () => { throw new Error('No real installer process permitted'); } }));
+vi.mock('../opencode_engine', () => ({ opencodeClient: { isReady: false, hasOwnedEngine: false, reloadConfig: vi.fn(async () => true), reloadSkills: vi.fn(async () => []) } }));
 
 import { setDb } from '../../database/db';
 import { runMigrations } from '../../database/migrations';
@@ -16,16 +21,18 @@ import { buildToolInstallProposalFingerprint } from '../tool_install_safety_poli
 import { buildProfileRevisionFingerprint, toProfileTargetRef } from '../org_proposal_experiment_service';
 import { PROPOSAL_EVIDENCE_BUNDLE_VERSION } from '../../models/proposal_evidence_bundle';
 
+let fixture: SkillPolicyHumanFixture;
 let db: Database.Database;
 let proposals: AgentOrgProposalsRepository;
 let trust: PromotionTrustStateRepository;
 let configs: AgentConfigsRepository;
 
-beforeEach(() => {
+beforeEach(async () => {
   db = new Database(':memory:');
   db.pragma('foreign_keys = ON');
   runMigrations(db);
   setDb(db);
+  fixture = await createSkillPolicyHumanFixture();
   resetProposalPluginsForTests();
   registerAllProposalAppliers();
   proposals = new AgentOrgProposalsRepository(db);
@@ -33,6 +40,18 @@ beforeEach(() => {
   configs = new AgentConfigsRepository();
   configs.insert({ id: 'd4-profile', label: 'D4 profile', icon: 'x', systemPrompt: 'before' });
 });
+
+afterEach(() => { fixture.dispose(); db.close(); vi.unstubAllEnvs(); });
+async function signed(id: string, overrides: Partial<Parameters<typeof applyApprovedProposalAsync>[0]> = {}) {
+ const proposal=(await proposals.findByIdAsync(id))!;
+ return applyApprovedProposalAsync({ proposal,decidedByUserId:fixture.ownerId,authority:await fixture.human.authority(proposal),
+  measure:async()=> 'skipped', ...overrides });
+}
+async function held(id: string) {
+ const before=await proposals.findByIdAsync(id); const target=configs.getById('d4-profile');
+ expect(await attemptAutoPromotionAsync(id,{availability:available})).toEqual({status:'human-approval-required'});
+ expect(await proposals.findByIdAsync(id)).toEqual(before);expect(configs.getById('d4-profile')).toEqual(target);
+}
 
 async function verifiedConfigProposal(id = 'd4-proposal') {
   const proposal = await proposals.createAsync({
@@ -139,7 +158,9 @@ describe('D4.3 auto promotion gate', () => {
 
       const result = await attemptAutoPromotionAsync(proposal.id);
 
-      expect(result.status).toBe('applied');
+      expect(result.status).toBe('unavailable');
+      expect(configs.getById('d4-profile')?.systemPrompt).toBe('before');
+      expect((await signed(proposal.id)).kind).toBe('applied');
       expect(configs.getById('d4-profile')?.systemPrompt).toBe('after');
       expect(await new PostApplyEventsRepository(db).findByProposalIdAsync(proposal.id)).not.toBeNull();
     } finally {
@@ -165,13 +186,14 @@ describe('D4.3 auto promotion gate', () => {
     expect(configs.getById('d4-profile')?.systemPrompt).toBe('before');
   });
 
-  it('uses the human claim/apply path and enrolls D2 after successful auto-apply', async () => {
+  it('requires separate signed human claim/apply and enrolls D2 after its actual target write', async () => {
     const proposal = await verifiedConfigProposal();
     await enableTrust();
 
-    const result = await attemptAutoPromotionAsync(proposal.id, { availability: available });
+    await held(proposal.id);
+    const result = await signed(proposal.id);
 
-    expect(result.status).toBe('applied');
+    expect(result.kind).toBe('applied');
     expect(configs.getById('d4-profile')?.systemPrompt).toBe('after');
     expect((await proposals.findByIdAsync(proposal.id))?.status).toBe('measuring');
     expect(await new PostApplyEventsRepository(db).findByProposalIdAsync(proposal.id)).not.toBeNull();
@@ -180,7 +202,8 @@ describe('D4.3 auto promotion gate', () => {
   it('is idempotent on re-entry and does not reapply the proposal', async () => {
     const proposal = await verifiedConfigProposal();
     await enableTrust();
-    await attemptAutoPromotionAsync(proposal.id, { availability: available });
+    await held(proposal.id);
+    expect((await signed(proposal.id)).kind).toBe('applied');
 
     const result = await attemptAutoPromotionAsync(proposal.id, { availability: available });
 
@@ -192,15 +215,16 @@ describe('D4.3 auto promotion gate', () => {
     const proposal = await verifiedConfigProposal('d4-enrollment-failure');
     await enableTrust();
 
-    const first = await attemptAutoPromotionAsync(proposal.id, {
-      availability: available,
+    await held(proposal.id);
+    const first = await signed(proposal.id, {
+      requirePostApplyEnrollment: true,
       finalizePostApply: async () => { throw new Error('synthetic D2 enrollment failure'); },
     });
     const revisionAfterCommit = configs.getById('d4-profile')!.revision;
     const second = await attemptAutoPromotionAsync(proposal.id, { availability: available });
     const third = await attemptAutoPromotionAsync(proposal.id, { availability: available });
 
-    expect(first.status).toBe('enrollment-pending');
+    expect(first.kind).toBe('enrollment-pending');
     expect(second.status).toBe('already-applied');
     expect(third.status).toBe('already-applied');
     expect(configs.getById('d4-profile')?.systemPrompt).toBe('after');
@@ -214,12 +238,13 @@ describe('D4.3 auto promotion gate', () => {
     const proposal = await verifiedConfigProposal('d4-null-enrollment');
     await enableTrust();
 
-    const result = await attemptAutoPromotionAsync(proposal.id, {
-      availability: available,
+    await held(proposal.id);
+    const result = await signed(proposal.id, {
+      requirePostApplyEnrollment: true,
       finalizePostApply: async () => null,
     });
 
-    expect(result.status).toBe('enrollment-pending');
+    expect(result.kind).toBe('enrollment-pending');
     expect(configs.getById('d4-profile')?.systemPrompt).toBe('after');
     expect(await new PostApplyEventsRepository(db).findByProposalIdAsync(proposal.id)).toBeNull();
   });
@@ -236,7 +261,8 @@ describe('D4.3 auto promotion gate', () => {
 
     const result = await attemptAutoPromotionAsync(proposal.id, { availability: available });
 
-    expect(result.status).toBe('tool-safety-blocked');
+    expect(result.status).toBe('human-approval-required');
+    await expect(signed(proposal.id)).rejects.toThrow(/tool-install safety policy refused approval/);
     expect((await proposals.findByIdAsync(proposal.id))?.status).toBe('sandbox-vetted');
   });
 
@@ -247,7 +273,9 @@ describe('D4.3 auto promotion gate', () => {
 
     const result = await attemptAutoPromotionAsync(proposal.id, { availability: available });
 
-    expect(result.status).toBe('apply-failed');
+    expect(result.status).toBe('human-approval-required');
+    expect((await proposals.findByIdAsync(proposal.id))?.status).toBe('sandbox-vetted');
+    expect((await signed(proposal.id)).kind).toBe('failed');
     expect((await proposals.findByIdAsync(proposal.id))?.status).toBe('failed');
   });
 
@@ -255,10 +283,11 @@ describe('D4.3 auto promotion gate', () => {
     const proposal = await verifiedToolInstallProposal('tool-report-failure');
     await enableTrust();
     const reports = new ToolSafetyReportsRepository(db);
-    reports.findByProposalIdAsync = async () => { throw new Error('report repository unavailable'); };
+    reports.findByProposalIdAsync = vi.fn(async () => { throw new Error('report repository unavailable'); });
 
     await expect(attemptAutoPromotionAsync(proposal.id, { availability: available, reports }))
-      .resolves.toEqual({ status: 'tool-safety-blocked' });
+      .resolves.toEqual({ status: 'human-approval-required' });
+    expect(reports.findByProposalIdAsync).not.toHaveBeenCalled();
     expect((await proposals.findByIdAsync(proposal.id))?.status).toBe('sandbox-vetted');
   });
 
@@ -266,12 +295,15 @@ describe('D4.3 auto promotion gate', () => {
     const proposal = await verifiedConfigProposal('d4-cas');
     await enableTrust();
 
+    await held(proposal.id);
+    // Two independent exact signatures still share one durable central CAS.
+    const authorityA=await fixture.human.authority(proposal),authorityB=await fixture.human.authority(proposal);
     const results = await Promise.all([
-      attemptAutoPromotionAsync(proposal.id, { availability: available }),
-      attemptAutoPromotionAsync(proposal.id, { availability: available }),
+      applyApprovedProposalAsync({proposal,decidedByUserId:fixture.ownerId,authority:authorityA,measure:async()=> 'skipped'}),
+      applyApprovedProposalAsync({proposal,decidedByUserId:fixture.ownerId,authority:authorityB,measure:async()=> 'skipped'}),
     ]);
 
-    expect(results.map((result) => result.status).sort()).toEqual(['applied', 'conflict']);
+    expect(results.map((result) => result.kind).sort()).toEqual(['applied', 'conflict']);
     expect((db.prepare('SELECT COUNT(*) AS count FROM agent_org_post_apply_events').get() as { count: number }).count).toBe(1);
   });
 });

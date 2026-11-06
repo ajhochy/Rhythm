@@ -62,6 +62,10 @@ describe('C2 fresh setup provenance and finite execution scope', () => {
     db.pragma('foreign_keys = ON');
     runMigrations(db);
     previous = setDb(db);
+    // Actual ordinary users satisfy private-project owner FKs; no elevated role.
+    db.prepare('INSERT INTO users (id, name, email) VALUES (?, ?, ?), (?, ?, ?)')
+      .run(7, 'Coordinator fixture owner', 'coordinator-owner@fixture.invalid',
+        8, 'Coordinator fixture other', 'coordinator-other@fixture.invalid');
     const projects = new ProjectsRepository();
     const generic = projects.insert({
       name: 'Generic catalog project', cwd: '/unproved/catalog', icon: null,
@@ -118,6 +122,10 @@ describe('C2 fresh setup provenance and finite execution scope', () => {
     db.pragma('foreign_keys = ON');
     runMigrations(db);
     previous = setDb(db);
+    // Actual ordinary users satisfy private-project owner FKs; no elevated role.
+    db.prepare('INSERT INTO users (id, name, email) VALUES (?, ?, ?), (?, ?, ?)')
+      .run(7, 'Coordinator fixture owner', 'coordinator-owner@fixture.invalid',
+        8, 'Coordinator fixture other', 'coordinator-other@fixture.invalid');
     const project = new ProjectsRepository().createCoordinatorOwned(projectInput()).project;
     const resolved = resolveFiniteExecutionScope({
       ownerUserId: 7,

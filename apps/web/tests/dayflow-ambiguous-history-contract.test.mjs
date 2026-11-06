@@ -19,7 +19,8 @@ const unexpected = () => { throw new Error('Sealed boundary reached an unapprove
 
 function loadSealedDayflowModule(relative, imports) {
   assert.ok(['apps/api_server/src/services/ws_gateway.ts',
-    'apps/api_server/src/services/dayflow_receiving_history_guard.ts'].includes(relative));
+    'apps/api_server/src/services/dayflow_receiving_history_guard.ts',
+    'apps/api_server/src/security/workspace_project_access.ts'].includes(relative));
   const filename = path.join(root, relative);
   const output = ts.transpileModule(readFileSync(filename, 'utf8'), {
     fileName: filename,
@@ -60,7 +61,23 @@ function makeDayflowHistoryHold({ readable = false, lookupFails = false } = {}) 
       markSdkUnsafe(sdk, code) { assert.equal(sdk, row.sdkSessionId); calls.push('sticky-marker'); state.marker = code; return true; },
     }, reader: {}, authority: {},
   });
+  // The new independent workspace predicate is real. Its repository boundary
+  // describes a legacy public project with no private/worktree roots; this
+  // suite owns Dayflow history behavior, not the separately tested private ACL.
+  const workspaceAccess = loadSealedDayflowModule('apps/api_server/src/security/workspace_project_access.ts', {
+    '../database/db': { getDb: () => ({ prepare(sql) {
+      assert.match(sql, /SELECT project_id,worktree_path FROM agent_sessions/); return { all: () => [] };
+    } }) },
+    '../config/env': { env: { dbClient: 'sqlite' } },
+    '../repositories/projects_repository': { ProjectsRepository: class {
+      findById(id) { assert.equal(id, row.projectId); return { id, cwd: row.cwd, ownerUserId: null, archivedAt: null }; }
+      list() { return []; }
+    } },
+    '../errors/app_error': {},
+    './workspace_project_paths': { canonicalWorkspaceDirectory: directory => directory, workspaceRootsOverlap: unexpected },
+  });
   const gatewayImports = {
+    '../security/workspace_project_access': workspaceAccess,
     http: {},
     ws: { WebSocketServer: class { constructor() { unexpected(); } }, WebSocket: { OPEN: 1 } },
     '../utils/app_events': { appEvents: { on: unexpected, emit: unexpected } },

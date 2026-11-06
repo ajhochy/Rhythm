@@ -35,6 +35,12 @@ interface AuthUserState {
 const AuthUserContext = createContext<AuthUserState | null>(null);
 
 export function AuthUserProvider({ user, auth, children }: { user: AuthUser; auth?: DesktopAuthBridge; children: React.ReactNode }) {
+  // Replacing an account retires all identity-bound descendant state synchronously.
+  // Same-account parent renders keep locally updated artifact preferences.
+  return <IdentityAuthUserProvider key={user.id} user={user} auth={auth}>{children}</IdentityAuthUserProvider>;
+}
+
+function IdentityAuthUserProvider({ user, auth, children }: { user: AuthUser; auth?: DesktopAuthBridge; children: React.ReactNode }) {
   const [current, setCurrent] = useState(user);
   return (
     <AuthUserContext.Provider value={{ user: current, auth, setArtifactTabIds: (artifactTabIds) => setCurrent((existing) => ({ ...existing, artifactTabIds })) }}>

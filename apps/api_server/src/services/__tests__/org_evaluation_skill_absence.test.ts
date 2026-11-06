@@ -1,3 +1,5 @@
+import {withBodyCopiedWorker} from '../../__tests__/helpers/body_copied_worker_fixture';
+import {authorizeIsolatedOrgProposalApplication} from '../../security/org_proposal_human_authority';
 import assert from 'node:assert/strict';
 import { it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -13,21 +15,19 @@ import { readManagedSkillBytes, writeManagedSkill } from '../rhythm_managed_skil
 import { captureOrgPublicationStateAsync } from '../org_evaluation_publication_state';
 import { startOrgEvaluationPublishReceiverAsync } from '../org_evaluation_publish_receiver';
 import { createHash } from 'node:crypto';
+import {join} from 'node:path';
 
 it('proves copied skill retirement and private unpublication only with exact engine denial', async () => {
-  const root = mkdtempSync('/private/tmp/rhythm-skill-absence-test-');
-  const priorManagedRoot = process.env.RHYTHM_MANAGED_SKILLS_DIR;
-  process.env.RHYTHM_MANAGED_SKILLS_DIR = root;
-  const db = new Database(':memory:');
-  runMigrations(db);
-  const previous = setDb(db);
-  try {
+  await withBodyCopiedWorker((_source,config)=>{
+    const previousManaged=process.env.RHYTHM_MANAGED_SKILLS_DIR;process.env.RHYTHM_MANAGED_SKILLS_DIR=join(config,'skills');
+    try{
+      const skills=new AgentSkillsRepository();
+      const survivor=skills.create({title:'scratch-survivor',body:'Before',status:'active'}),retired=skills.create({title:'scratch-retired',body:'Retire me',status:'active'});
+      writeManagedSkill({name:survivor.title,body:survivor.body!});writeManagedSkill({name:retired.title,body:retired.body!});return {survivor,retired};
+    }finally{if(previousManaged===undefined)delete process.env.RHYTHM_MANAGED_SKILLS_DIR;else process.env.RHYTHM_MANAGED_SKILLS_DIR=previousManaged;}
+  },async({db,seed:{survivor,retired}})=>{
     registerAllProposalAppliers();
     const skills = new AgentSkillsRepository();
-    const survivor = skills.create({ title: 'scratch-survivor', body: 'Before', status: 'active' });
-    const retired = skills.create({ title: 'scratch-retired', body: 'Retire me', status: 'active' });
-    writeManagedSkill({ name: survivor.title, body: survivor.body! });
-    writeManagedSkill({ name: retired.title, body: retired.body! });
     const changeJson = JSON.stringify({ survivorSkillId: survivor.id, retiredSkillId: retired.id,
       priorSurvivorBody: survivor.body, priorRetiredBody: retired.body, revisedBody: 'Merged body' });
     const receiptOnly = { type: 'tool', tool: 'skill', callID: 'receipt-only-call',
@@ -44,7 +44,7 @@ it('proves copied skill retirement and private unpublication only with exact eng
     const repo = new AgentOrgProposalsRepository();
     const proposal = await repo.createAsync({ kind: 'consolidate-skill', targetRef: `skill:${survivor.id}`,
       title: 'Scratch consolidation', risk: 'high', changeJson });
-    const result = await applyApprovedProposalAsync({ proposal, decidedByUserId: 0, proposalsRepo: repo,
+    const result = await applyApprovedProposalAsync({ proposal, authority:authorizeIsolatedOrgProposalApplication(db,proposal),decidedByUserId: 0, proposalsRepo: repo,
       finalizePostApply: async () => null, measure: async () => 'skipped' });
     assert.equal(result.kind, 'applied');
     assert.equal(skills.getById(retired.id)?.status, 'retired');
@@ -133,9 +133,5 @@ it('proves copied skill retirement and private unpublication only with exact eng
       assert.equal(skillNotFoundEvent([{ ...unavailablePart, state: { ...unavailablePart.state,
         error: `Skill "${name}" is not permitted for this agent.` } }], name), null);
     } finally { await receiver.close(); }
-  } finally {
-    setDb(previous); db.close(); rmSync(root, { recursive: true, force: true });
-    if (priorManagedRoot === undefined) delete process.env.RHYTHM_MANAGED_SKILLS_DIR;
-    else process.env.RHYTHM_MANAGED_SKILLS_DIR = priorManagedRoot;
-  }
+  });
 }, 30_000);

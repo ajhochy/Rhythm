@@ -1,3 +1,4 @@
+import { assertActiveOrgProposalApplicationContext } from '../org_proposal_apply_service';
 /**
  * external_discovery_generator.ts — #828 (org-optimizer-12).
  *
@@ -389,6 +390,7 @@ async function resolveOriginatingGap(proposal: AgentOrgProposal): Promise<void> 
     const { AgentCapabilityGapsRepository } = await import(
       '../../repositories/agent_capability_gaps_repository'
     );
+    assertActiveOrgProposalApplicationContext(proposal);
     await new AgentCapabilityGapsRepository().resolveByDedupKeyAsync(dedupKey);
   } catch (err) {
     logger.warn(
@@ -470,6 +472,7 @@ export function registerExternalAdoptionApplier(
   const applier: ProposalApplier = async (
     proposal: AgentOrgProposal,
   ): Promise<ProposalApplyResult> => {
+    assertActiveOrgProposalApplicationContext(proposal);
     let change: unknown;
     try {
       change = proposal.changeJson ? JSON.parse(proposal.changeJson) : null;
@@ -498,6 +501,7 @@ export function registerExternalAdoptionApplier(
         installCommand: change.installCommand,
         agentConfigId: change.agentConfigId,
       });
+      assertActiveOrgProposalApplicationContext(proposal);
       if (!installResult.changed && !installResult.registered) {
         throw new Error(
           `external-adoption apply for '${proposal.id}': curated-MCP install reported no change and no registration`,
@@ -505,6 +509,7 @@ export function registerExternalAdoptionApplier(
       }
 
       const alignment = await deps.checkAlignment({ candidateKind: 'mcp', name: serverName });
+      assertActiveOrgProposalApplicationContext(proposal);
       if (!alignment.aligned) {
         throw new Error(
           `external-adoption apply for '${proposal.id}': post-install alignment guard failed for '${serverName}'${
@@ -541,6 +546,7 @@ export function registerExternalAdoptionApplier(
       categories: change.categories,
       contentSha256: change.contentSha256,
     });
+    assertActiveOrgProposalApplicationContext(proposal);
     if (!installResult.created) {
       throw new Error(
         `external-adoption apply for '${proposal.id}': skill adopt path reported no creation for '${skillName}'`,
@@ -548,6 +554,7 @@ export function registerExternalAdoptionApplier(
     }
 
     const alignment = await deps.checkAlignment({ candidateKind: 'skill', name: skillName });
+    assertActiveOrgProposalApplicationContext(proposal);
     if (!alignment.aligned) {
       throw new Error(
         `external-adoption apply for '${proposal.id}': post-install alignment guard failed for '${skillName}'${

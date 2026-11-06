@@ -3,9 +3,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import type { NextFunction, Request, Response } from 'express';
+import express from 'express';
+import { startTestServer } from './helpers/real_server';
+import { errorHandler } from '../middleware/error_handler';
+import { UsersRepository } from '../repositories/users_repository';
+import { SessionsRepository } from '../repositories/sessions_repository';
 import Database from 'better-sqlite3';
-import { AgentDesignsController } from '../controllers/agentDesignsController';
 import { setDb } from '../database/db';
 import { runMigrations } from '../database/migrations';
 import { AgentDesignsRepository } from '../repositories/agent_designs_repository';
@@ -18,36 +21,47 @@ function makeDb() {
   return db;
 }
 
-function responseRecorder() {
-  const state: { contentType?: string; sentFile?: string } = {};
-  const response = {
-    type(value: string) {
-      state.contentType = value;
-      return response;
-    },
-    sendFile(value: string) {
-      state.sentFile = value;
-      return response;
-    },
-  } as unknown as Response;
-  return { response, state };
-}
-
 describe('issue #1208 Gallery MP4 poster endpoint', () => {
   let home: string;
   let studio: string;
+  let fixtureDb: Database.Database;
+  let previousDb: ReturnType<typeof setDb>;
+  let closeServer: (() => Promise<void>) | undefined;
+  let homeIdentity: { dev: number; ino: number; uid: number };
+
+  // Real Request/Response, auth and protected byte streaming. No permission or
+  // poster implementation stub replaces the controller's actual boundaries.
+  async function galleryRequest() {
+    const user = new UsersRepository().create({ name: 'Poster fixture owner', email: 'poster-owner@fixture.invalid' });
+    const session = await new SessionsRepository().createAsync(user.id);
+    const app = express();
+    app.use('/agent-designs', agentDesignsRouter);
+    app.use(errorHandler);
+    const server = await startTestServer(app); closeServer = server.close;
+    return (id: string, action: 'thumbnail' | 'artifact') => fetch(`${server.baseUrl}/agent-designs/${encodeURIComponent(id)}/${action}`, {
+      headers: { Authorization: `Bearer ${session.token}` },
+    });
+  }
 
   beforeEach(() => {
-    setDb(makeDb());
-    home = fs.mkdtempSync(path.join(os.tmpdir(), 'rhythm-1208-home-'));
+    fixtureDb = makeDb(); previousDb = setDb(fixtureDb);
+    home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rhythm-1208-home-')));
+    homeIdentity = fs.lstatSync(home);
     studio = path.join(home, 'Downloads', 'Rhythm Studio');
     fs.mkdirSync(studio, { recursive: true });
     vi.stubEnv('HOME', home);
   });
 
-  afterEach(() => {
-    vi.unstubAllEnvs();
-    fs.rmSync(home, { recursive: true, force: true });
+  afterEach(async () => {
+    try { await closeServer?.(); }
+    finally {
+      closeServer = undefined; setDb(previousDb); fixtureDb.close();
+      vi.unstubAllEnvs();
+      const current = fs.lstatSync(home);
+      if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== homeIdentity.dev || current.ino !== homeIdentity.ino || current.uid !== homeIdentity.uid
+        || !path.basename(home).startsWith('rhythm-1208-home-')) throw new Error('Owned poster fixture changed; retained');
+      fs.rmSync(home, { recursive: true });
+    }
   });
 
   it('issue-1208-c2: poster endpoint requires authentication and serves local PNG content', async () => {
@@ -110,33 +124,20 @@ describe('issue #1208 Gallery MP4 poster endpoint', () => {
       artifactType: 'mp4',
       filePath: video,
     });
-    const controller = new AgentDesignsController();
-    const thumbnailErrors: unknown[] = [];
-    const thumbnailResponse = responseRecorder();
+    const request = await galleryRequest();
+    const before = await new AgentDesignsRepository().findByIdAsync(design.id);
+    const thumbnail = await request(design.id, 'thumbnail');
+    expect(thumbnail.status).toBe(404);
+    expect(await thumbnail.json()).toMatchObject({ error: { code: 'NOT_FOUND' } });
 
-    await (controller as unknown as {
-      thumbnail(req: Request, res: Response, next: NextFunction): Promise<void>;
-    }).thumbnail(
-      { params: { id: design.id } } as unknown as Request,
-      thumbnailResponse.response,
-      (error?: unknown) => {
-        if (error) thumbnailErrors.push(error);
-      },
-    );
-    expect(thumbnailErrors).toHaveLength(1);
-    expect((thumbnailErrors[0] as { statusCode: number }).statusCode).toBe(404);
-
-    const artifactErrors: unknown[] = [];
-    const artifactResponse = responseRecorder();
-    await controller.artifact(
-      { params: { id: design.id } } as unknown as Request,
-      artifactResponse.response,
-      (error?: unknown) => {
-        if (error) artifactErrors.push(error);
-      },
-    );
-    expect(artifactErrors).toEqual([]);
-    expect(artifactResponse.state.sentFile).toBe(fs.realpathSync(video));
+    const artifact = await request(design.id, 'artifact');
+    expect(artifact.status).toBe(200);
+    expect(artifact.headers.get('Content-Type')).toMatch(/^video\/mp4(?:;|$)/);
+    expect(artifact.headers.get('Content-Length')).toBe(String(fs.statSync(video).size));
+    expect(Buffer.from(await artifact.arrayBuffer())).toEqual(fs.readFileSync(fs.realpathSync(video)));
+    const after = await new AgentDesignsRepository().findByIdAsync(design.id);
+    expect(after).toEqual(before);
+    expect(fs.realpathSync(after!.filePath!)).toBe(fs.realpathSync(video));
   }, 10_000);
 
   it('issue-1208-c7: poster endpoint rejects non-local and non-MP4 design records', async () => {
@@ -156,20 +157,13 @@ describe('issue #1208 Gallery MP4 poster endpoint', () => {
       artifactType: 'png',
       filePath: imagePath,
     });
-    const controller = new AgentDesignsController();
-
+    const request = await galleryRequest();
     for (const id of [remote.id, image.id]) {
-      const errors: unknown[] = [];
-      await (controller as unknown as {
-        thumbnail(req: Request, res: Response, next: NextFunction): Promise<void>;
-      }).thumbnail(
-        { params: { id } } as unknown as Request,
-        responseRecorder().response,
-        (error?: unknown) => {
-          if (error) errors.push(error);
-        },
-      );
-      expect((errors[0] as { statusCode: number }).statusCode).toBe(404);
+      const before = await new AgentDesignsRepository().findByIdAsync(id);
+      const thumbnail = await request(id, 'thumbnail');
+      expect(thumbnail.status).toBe(404);
+      expect(await thumbnail.json()).toMatchObject({ error: { code: 'NOT_FOUND' } });
+      expect(await new AgentDesignsRepository().findByIdAsync(id)).toEqual(before);
     }
   });
 });

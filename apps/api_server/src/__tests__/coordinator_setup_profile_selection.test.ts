@@ -19,6 +19,10 @@ function stockStores() {
   db.pragma('foreign_keys = ON');
   runMigrations(db);
   previous = setDb(db);
+  // Actual ordinary users satisfy private-project owner FKs; no elevated role.
+  db.prepare('INSERT INTO users (id, name, email) VALUES (?, ?, ?), (?, ?, ?)')
+    .run(7, 'Coordinator fixture owner', 'coordinator-owner@fixture.invalid',
+      8, 'Coordinator fixture other', 'coordinator-other@fixture.invalid');
   return {
     configs: new AgentConfigsRepository(),
     projects: new ProjectsRepository(),

@@ -40,8 +40,12 @@ import { UsersRepository } from '../repositories/users_repository';
 import { revertProposal } from '../services/org_proposal_apply';
 import { computeNextRun } from '../services/schedule_next_run';
 import { env } from '../config/env';
+import { createTaskPolicyHumanFixture, type TaskPolicyHumanFixture } from './helpers/task_policy_human_fixture';
+import { resetProposalPluginsForTests } from '../services/org_proposal_apply_service';
 
 let db: Database.Database;
+let previousDb: ReturnType<typeof setDb>;
+let h: TaskPolicyHumanFixture;
 
 function nextRunFor(task: Awaited<ReturnType<AgentScheduledTasksRepository['findByIdAsync']>> & {}) {
   if (!task) throw new Error('Expected scheduled task');
@@ -55,11 +59,12 @@ function nextRunFor(task: Awaited<ReturnType<AgentScheduledTasksRepository['find
   });
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   db = new Database(':memory:');
   db.pragma('foreign_keys = ON');
   runMigrations(db);
-  setDb(db);
+  previousDb = setDb(db);
+  resetProposalPluginsForTests(); h = await createTaskPolicyHumanFixture();
   resetRunStarted();
   runScheduledAgent.mockReset();
   process.env.AGENT_SCHEDULER_IGNORE_POWER_STATE = '1';
@@ -68,7 +73,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   delete process.env.AGENT_SCHEDULER_IGNORE_POWER_STATE;
-  db.close();
+  h.dispose(); resetProposalPluginsForTests(); setDb(previousDb); db.close();
 });
 
 describe('refine-task timing revision fences', () => {
@@ -76,26 +81,16 @@ describe('refine-task timing revision fences', () => {
     // Bug this catches: timing revert overwrote a newer operator schedule and derived next_run_at from stale state.
     const tasks = new AgentScheduledTasksRepository();
     const task = await tasks.createAsync({
-      name: 'Daily timing race', scheduleType: 'daily', scheduledTime: '08:00',
+      createdByUserId: h.actorId, name: 'Daily timing race', scheduleType: 'daily', scheduledTime: '08:00',
       timezone: 'UTC', prompt: 'Run the timing race.',
     });
-    const originallyScheduled = await tasks.findByIdAsync(task.id);
-    await tasks.updateAsync(task.id, {
-      scheduledTime: '09:00',
-      nextRunAt: nextRunFor({ ...originallyScheduled!, scheduledTime: '09:00' }),
-    });
-
     const proposals = new AgentOrgProposalsRepository();
     const proposed = await proposals.createAsync({
-      kind: 'refine-task', risk: 'high', title: 'Move daily timing',
+      ownerUserId: h.actorId, kind: 'refine-task', risk: 'high', title: 'Move daily timing',
       changeJson: JSON.stringify({ taskPatch: { scheduledTaskId: task.id, field: 'scheduledTime', value: '09:00' } }),
     });
-    const applied = await proposals.updateStatusAsync(proposed.id, 'applied', {
-      beforeSnapshotJson: JSON.stringify({
-        scheduledTaskId: task.id, field: 'scheduledTime', priorValue: '08:00', expectedAppliedValue: '09:00',
-      }),
-    });
-    const measuring = await proposals.updateStatusAsync(applied!.id, 'measuring');
+    const { measuring } = await h.stage(proposed);
+    const authority = await h.human.rollbackAuthority(measuring);
 
     const afterApproval = await tasks.findByIdAsync(task.id);
     await tasks.updateAsync(task.id, {
@@ -103,7 +98,7 @@ describe('refine-task timing revision fences', () => {
       nextRunAt: nextRunFor({ ...afterApproval!, scheduledTime: '10:00' }),
     });
 
-    expect(await revertProposal(measuring!)).toBe('conflict');
+    expect(await revertProposal(measuring, { rollbackAuthority: authority })).toBe('conflict');
     const settled = await tasks.findByIdAsync(task.id);
     expect(settled?.scheduledTime).toBe('10:00');
     expect(new Date(settled!.nextRunAt!).getUTCHours()).toBe(10);

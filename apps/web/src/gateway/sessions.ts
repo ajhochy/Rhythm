@@ -1,3 +1,4 @@
+import { invalidateWorkspaceAccess } from './workspace-access';
 import type { Profile, Session, TranscriptBlock, TranscriptMessage } from '../types';
 import type { GatewayMode } from '.';
 
@@ -212,13 +213,15 @@ export interface SessionFileDiffEntry { file: string; before?: string; after?: s
 export interface SessionVcsDiffEntry { file: string; patch?: string; additions: number; deletions: number; status?: string }
 // GET /projects/:id/branches — apps/api_server/src/controllers/projects_controller.ts:161-175.
 export interface ProjectBranches { current: string | null; local: string[]; recent: string[] }
-export interface AgentProject { id: string; name: string; cwd?: string; vcsBranch?: string | null; archivedAt?: string | null }
+export interface AgentProject { id: string; name: string; cwd?: string; vcsBranch?: string | null; archivedAt?: string | null; ownerUserId?: number | null }
+export interface WorkspaceProjectMember { userId: number; name: string; email: string }
 
 function mapAgentProject(value: unknown): AgentProject {
   const row = record(value);
   return { id: string(row.id), name: string(row.name), cwd: string(row.cwd),
     vcsBranch: typeof row.vcsBranch === 'string' ? row.vcsBranch : null,
-    archivedAt: typeof row.archivedAt === 'string' ? row.archivedAt : null };
+    archivedAt: typeof row.archivedAt === 'string' ? row.archivedAt : null,
+    ownerUserId: Number.isSafeInteger(row.ownerUserId) && Number(row.ownerUserId) > 0 ? Number(row.ownerUserId) : null };
 }
 
 export interface SessionGateway {
@@ -272,6 +275,10 @@ export interface SessionGateway {
   list(): Promise<Session[]>;
   listPage?(query: SessionListQuery): Promise<SessionListPage>;
   projectLabels?(): Promise<AgentProject[]>;
+  projectMembers?(id: string): Promise<WorkspaceProjectMember[]>;
+  projectShareOptions?(id: string): Promise<WorkspaceProjectMember[]>;
+  shareProject?(id: string, userId: number): Promise<WorkspaceProjectMember[]>;
+  revokeProjectMember?(id: string, userId: number): Promise<void>;
   createProject?(input: { name: string; cwd: string }): Promise<AgentProject>;
   detail(localId: string): Promise<Session>;
   create(input: { profileId: string; cwd: string; name: string; projectId?: string; isolateWorktree: boolean; worktreeName?: string; branch?: string; createBranch?: boolean; stash?: 'stash' | 'discard'; taskId?: string; taskTitle?: string; anthropicAccountId?: string }): Promise<Session>;
@@ -667,9 +674,113 @@ export function createFixtureSessionsGateway(_fetcher?: typeof fetch): SessionGa
   };
 }
 
-export function createLiveSessionsGateway(apiBase: string, token: string | undefined, fetcher: typeof fetch = fetch, WebSocketImpl: typeof WebSocket = WebSocket): SessionGateway {
+export function createLiveSessionsGateway(apiBase: string, token: string | undefined, fetcher: typeof fetch = fetch, WebSocketImpl: typeof WebSocket = WebSocket, privateFetcher: typeof fetch = fetcher): SessionGateway {
   if (!token?.trim()) throw new Error('Live configuration error: an explicit live token is required');
-  const request = (path: string, init: RequestInit = {}) => fetcher(`${apiBase}${path}`, { ...init, headers: { Authorization: `Bearer ${token}`, ...(init.body ? { 'Content-Type': 'application/json' } : {}) } });
+  let authenticationRetired = false;
+  const request = (path: string, init: RequestInit = {}) => (/^\/(projects|agent-sessions)(?:[/?]|$)/.test(path) ? privateFetcher : fetcher)(`${apiBase}${path}`, { ...init, headers: { Authorization: `Bearer ${token}`, ...(init.body ? { 'Content-Type': 'application/json' } : {}) } });
+  // One physical authenticated transport belongs to this gateway identity.
+  // Consumers lease it; a synchronous private-view remount must not create
+  // another handshake and another remount. Last-lease closure is finite.
+  type Consumer = { active: boolean; onEvent: (event: SessionWireEvent) => void; onError: () => void; onReconnect?: () => void };
+  const consumers = new Set<Consumer>();
+  const queued: Array<{ owner: Consumer; frame: unknown }> = [];
+  let socket: WebSocket | undefined, authenticated = false, previouslyAcknowledged = false;
+  let socketAttempts = 0, retryAttempt = 0;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let authTimer: ReturnType<typeof setTimeout> | undefined;
+  let closeTimer: ReturnType<typeof setTimeout> | undefined;
+  const live = (consumer: Consumer) => consumer.active && consumers.has(consumer);
+  const errors = () => { for (const consumer of [...consumers]) if (live(consumer)) consumer.onError(); };
+  const flush = () => {
+    while (authenticated && queued.length && socket?.readyState === WebSocketImpl.OPEN) {
+      const next = queued.shift()!;
+      if (live(next.owner)) socket.send(JSON.stringify(next.frame));
+    }
+  };
+  const openSocket = () => {
+    if (!consumers.size || authenticationRetired) return;
+    clearTimeout(retryTimer); clearTimeout(authTimer);
+    authenticated = false;
+    const owned = new WebSocketImpl(`${apiBase.replace(/^http:/, 'ws:')}/ws/agents`);
+    const retried = socketAttempts++ > 0;
+    socket = owned;
+    const current = () => socket === owned && !authenticationRetired;
+    owned.addEventListener('open', () => {
+      if (current()) owned.send(JSON.stringify({ v: 1, type: 'session.authenticate', bearer: token }));
+    });
+    authTimer = setTimeout(() => {
+      if (current() && !authenticated) { errors(); owned.close(4000, 'Authentication acknowledgement timed out'); }
+    }, 5000);
+    owned.addEventListener('message', event => {
+      if (!current() || owned.readyState !== WebSocketImpl.OPEN) return;
+      let frame: SessionWireEvent & { projectId?: unknown };
+      try { frame = JSON.parse(String(event.data)); } catch { errors(); return; }
+      if (!frame || typeof frame.type !== 'string') { errors(); return; }
+      if (frame.type === 'session.authenticated') {
+        if (authenticated) return;
+        clearTimeout(authTimer); authenticated = true; retryAttempt = 0;
+        const reconnect = previouslyAcknowledged || retried; previouslyAcknowledged = true;
+        const priorConsumers = [...consumers];
+        const pendingCancelled = queued.length; queued.length = 0;
+        if (pendingCancelled) errors();
+        // Even the first ACK can follow private REST data and a missed revoke.
+        // A gateway with no consumers has no view to invalidate or disclose to.
+        if (priorConsumers.length) invalidateWorkspaceAccess({ reason: reconnect ? 'reconnected' : 'connected', pendingCancelled });
+        if (reconnect) for (const consumer of priorConsumers) if (live(consumer)) consumer.onReconnect?.();
+        return;
+      }
+      if (!authenticated || !consumers.size) { if (frame.type === 'error') errors(); return; }
+      if (frame.type === 'project.access.revoked' && typeof frame.projectId === 'string') {
+        authenticated = false; queued.length = 0;
+        owned.close(4003, 'Project access changed');
+        invalidateWorkspaceAccess({ reason: 'revoked' });
+        return;
+      }
+      for (const consumer of [...consumers]) if (live(consumer)) {
+        try { consumer.onEvent(frame); } catch { consumer.onError(); }
+      }
+    });
+    owned.addEventListener('error', () => { if (current()) errors(); });
+    owned.addEventListener('close', event => {
+      if (socket !== owned) return;
+      clearTimeout(authTimer); authenticated = false;
+      if (event.code === 1008) {
+        if (!authenticationRetired) {
+          authenticationRetired = true; queued.length = 0; errors();
+          if (consumers.size) invalidateWorkspaceAccess({ reason: 'authentication-denied' });
+        }
+        return;
+      }
+      if (consumers.size && !authenticationRetired)
+        retryTimer = setTimeout(openSocket, Math.min(250 * 2 ** Math.min(retryAttempt++, 8), 30000));
+    });
+  };
+  const leaseSocket = (onEvent: Consumer['onEvent'], onError: Consumer['onError'], onReconnect?: Consumer['onReconnect']): SessionSocket => {
+    clearTimeout(closeTimer);
+    const consumer: Consumer = { active: true, onEvent, onError, onReconnect };
+    consumers.add(consumer);
+    if (authenticationRetired) queueMicrotask(() => { if (live(consumer)) onError(); });
+    else if (!socket || socket.readyState === WebSocketImpl.CLOSED) openSocket();
+    return {
+      send(frame) {
+        if (!live(consumer) || authenticationRetired) return;
+        queued.push({ owner: consumer, frame }); if (queued.length > 50) queued.shift(); flush();
+      },
+      close() {
+        if (!consumer.active) return;
+        consumer.active = false; consumers.delete(consumer);
+        for (let index = queued.length - 1; index >= 0; index--) if (queued[index].owner === consumer) queued.splice(index, 1);
+        if (!consumers.size) {
+          clearTimeout(retryTimer);
+          closeTimer = setTimeout(() => {
+            if (consumers.size) return;
+            clearTimeout(retryTimer); clearTimeout(authTimer);
+            const owned = socket; socket = undefined; authenticated = false; owned?.close();
+          }, 250);
+        }
+      },
+    };
+  };
   return {
     mode: 'live',
     archive: async (id, archived) => { await response('Archive session', request(`/agent-sessions/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ archived }) })); },
@@ -799,6 +910,10 @@ export function createLiveSessionsGateway(apiBase: string, token: string | undef
     getRouterGrid: async () => routerConfigResponse<RouterGridView>(request('/agent-decisions/grid')),
     saveRouterGrid: async (input) => routerConfigResponse<RouterGridView>(request('/agent-decisions/grid', { method: 'PUT', body: JSON.stringify(input) })),
     lastGridDecision: async () => (await routerConfigResponse<{ decision: RouterGridDecision | null }>(request('/agent-decisions/grid/last-decision'))).decision,
+    projectMembers: (id) => response<WorkspaceProjectMember[]>('Load project sharing', request(`/projects/${encodeURIComponent(id)}/members`)),
+    projectShareOptions: (id) => response<WorkspaceProjectMember[]>('Load people', request(`/projects/${encodeURIComponent(id)}/share-options`)),
+    shareProject: (id, userId) => response<WorkspaceProjectMember[]>('Share project', request(`/projects/${encodeURIComponent(id)}/members`, { method: 'POST', body: JSON.stringify({ userId }) })),
+    revokeProjectMember: async (id, userId) => { await response('Remove project access', request(`/projects/${encodeURIComponent(id)}/members/${encodeURIComponent(userId)}`, { method: 'DELETE' })); },
     projectLabels: async () => (await response<unknown[]>('Load projects', request('/projects?includeArchived=true')))
       .map(mapAgentProject),
     createProject: async (input) => {
@@ -935,52 +1050,10 @@ export function createLiveSessionsGateway(apiBase: string, token: string | undef
       );
       return (body.messages ?? []).map((item) => mapMessage(item));
     },
-    // Reconnect: the socket auto-reconnects with bounded exponential backoff (250ms-30s,
-    // mirroring the Flutter client) whenever it closes for a reason other than an explicit
-    // caller close(). Frames sent while disconnected queue (bounded to 50, oldest dropped)
-    // and flush in order on the next OPEN. `onReconnect` fires on every OPEN after the
-    // first so the caller can resubscribe by local session id and rehydrate the transcript.
-    connect: (onEvent, onError, onReconnect) => {
-      const MAX_QUEUE = 50;
-      const queue: unknown[] = [];
-      let socket: WebSocket | undefined;
-      let closedByCaller = false;
-      let firstOpen = true;
-      let attempt = 0;
-
-      const flush = () => { while (queue.length > 0 && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(queue.shift())); };
-
-      const open = () => {
-        if (closedByCaller) return;
-        socket = new WebSocketImpl(`${apiBase.replace(/^http:/, 'ws:')}/ws/agents`);
-        socket.addEventListener('open', () => {
-          attempt = 0;
-          const reconnected = !firstOpen;
-          firstOpen = false;
-          flush();
-          if (reconnected) onReconnect?.();
-        });
-        socket.addEventListener('message', (event) => { try { onEvent(JSON.parse(String(event.data)) as SessionWireEvent); } catch { onError(); } });
-        socket.addEventListener('error', onError);
-        socket.addEventListener('close', () => {
-          if (closedByCaller) return;
-          const delay = Math.min(250 * 2 ** attempt, 30_000);
-          attempt += 1;
-          setTimeout(open, delay);
-        });
-      };
-      open();
-
-      return {
-        // Always enqueue-then-flush (rather than send-if-open) so a frame sent the instant
-        // a reconnect lands never jumps ahead of frames still waiting from the outage.
-        send: (frame) => {
-          queue.push(frame);
-          if (queue.length > MAX_QUEUE) queue.shift();
-          flush();
-        },
-        close: () => { closedByCaller = true; queue.length = 0; socket?.close(); },
-      };
-    },
+    // Consumers share one authenticated transport for this gateway identity.
+    // Every ACK retires old private views and cancels their bounded queued work;
+    // refreshed consumers send fresh subscriptions after the ACK. A brief final-
+    // lease grace lets a synchronous privacy remount reuse the acknowledged socket.
+    connect: leaseSocket,
   };
 }

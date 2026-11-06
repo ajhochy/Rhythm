@@ -17,25 +17,20 @@
  * `services/__tests__/org_exercised_tools_resolver.test.ts`.
  */
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 
 import { runMigrations } from '../database/migrations';
 import { setDb } from '../database/db';
 import { AgentOrgProposalsRepository } from '../repositories/agent_org_proposals_repository';
 import { AgentConfigsRepository } from '../repositories/agent_configs_repository';
-import { createScopeDeltaV2Snapshot } from '../services/org_proposal_apply';
+import { createG3HumanFixture, type G3HumanFixture } from './helpers/post_apply_human_fixture';
+vi.mock('../services/opencode_engine', () => ({ opencodeClient: { isReady: true, reloadConfig: async () => true,
+  listMcp: async () => ({ gitnexus: { status: 'connected' }, 'nfl-mcp': { status: 'connected' }, nfl_mcp: { status: 'connected' }, 'totally-unrelated-server': { status: 'connected' } }), listSkills: async () => [] } }));
+let fixture: G3HumanFixture;
 
-function makeDb() {
-  const db = new Database(':memory:');
-  db.pragma('foreign_keys = ON');
-  runMigrations(db);
-  return db;
-}
-
-beforeEach(() => {
-  setDb(makeDb());
-});
+beforeEach(async () => { fixture = await createG3HumanFixture(); });
+afterEach(() => { vi.restoreAllMocks(); fixture.restore(); });
 
 /**
  * W1 requires measurement to act only on a canonical scope-delta-v2 snapshot
@@ -44,25 +39,12 @@ beforeEach(() => {
  * target already holding the post-removal value, snapshot describing the exact
  * entry that was taken out. The telemetry behaviour under test is unchanged.
  */
-function stageRemoval(configId: string, removed: string): { changeJson: string; beforeSnapshotJson: string } {
-  const configsRepo = new AgentConfigsRepository();
-  const priorMcps = JSON.stringify([removed]);
-  configsRepo.update(configId, { allowedMcpsJson: priorMcps });
-  const exactChangeJson = JSON.stringify({
-    agentConfigId: configId,
-    field: 'allowedMcpsJson',
-    remove: [removed],
-  });
-  const snapshot = createScopeDeltaV2Snapshot(
-    configId,
-    'allowedMcpsJson',
-    priorMcps,
-    [removed],
-    'prune-scope',
-    exactChangeJson,
-  );
-  configsRepo.update(configId, { allowedMcpsJson: snapshot.expectedAppliedValue });
-  return { changeJson: exactChangeJson, beforeSnapshotJson: JSON.stringify(snapshot) };
+function stageRemoval(configId: string, removed: string): { changeJson: string } {
+  const configs = fixture.configs;
+  const config = configs.update(configId, { isAgent: true, systemPrompt: 'Public test instructions',
+    allowedMcpsJson: JSON.stringify([removed]) })!;
+  fixture.project(config);
+  return { changeJson: JSON.stringify({ agentConfigId: configId, field: 'allowedMcpsJson', remove: [removed] }) };
 }
 
 describe('canonical scope-measurement telemetry', () => {
@@ -75,16 +57,19 @@ describe('canonical scope-measurement telemetry', () => {
       allowedMcpsJson: JSON.stringify([]),
     });
     const proposalsRepo = new AgentOrgProposalsRepository();
-    const proposal = await proposalsRepo.createAsync({
+    let proposal = await proposalsRepo.createAsync({
       kind: 'prune-scope',
       risk: 'low',
-      status: 'measuring',
+      status: 'proposed', ownerUserId: fixture.actor.id,
       title: 'Prune gitnexus scope (actually in use)',
       targetRef: `agent_config:${config.id}`,
       ...stageRemoval(config.id, 'gitnexus'),
       dedupKey: `prune-scope:${config.id}:gitnexus:canonical-revert`,
     });
 
+    proposal = await fixture.approve(proposal, 'direct-scope-measurement');
+    const heldTarget = fixture.configs.getById(proposal.targetRef!.slice(13))!;
+    const heldBytes = fixture.bytes(heldTarget.id);
     const outcome = await measureProposal(proposal, {
       exercisedTools: async () => ({
         availability: 'available' as const,
@@ -95,7 +80,12 @@ describe('canonical scope-measurement telemetry', () => {
       }),
     });
 
-    expect(outcome).toBe('reverted');
+    expect(outcome).toBe('awaiting-human');
+    expect((await proposalsRepo.findByIdAsync(proposal.id))?.status).toBe('measuring');
+    expect(fixture.configs.getById(heldTarget.id)).toEqual(heldTarget);
+    expect(fixture.bytes(heldTarget.id)).toBe(heldBytes);
+    expect((await proposalsRepo.findByIdAsync(proposal.id))?.outcomeStatus).toBe('regressed');
+    await fixture.rollback(proposal.id);
     expect((await proposalsRepo.findByIdAsync(proposal.id))?.status).toBe('reverted');
     expect(JSON.parse(configsRepo.getById(config.id)!.allowedMcpsJson!)).toEqual(['gitnexus']);
   });
@@ -108,16 +98,19 @@ describe('canonical scope-measurement telemetry', () => {
       allowedMcpsJson: JSON.stringify([]),
     });
     const proposalsRepo = new AgentOrgProposalsRepository();
-    const proposal = await proposalsRepo.createAsync({
+    let proposal = await proposalsRepo.createAsync({
       kind: 'prune-scope',
       risk: 'low',
-      status: 'measuring',
+      status: 'proposed', ownerUserId: fixture.actor.id,
       title: 'Prune gitnexus without telemetry',
       targetRef: `agent_config:${config.id}`,
       ...stageRemoval(config.id, 'gitnexus'),
       dedupKey: `prune-scope:${config.id}:gitnexus:unavailable`,
     });
 
+    proposal = await fixture.approve(proposal, 'direct-scope-measurement');
+    const heldTarget = fixture.configs.getById(proposal.targetRef!.slice(13))!;
+    const heldBytes = fixture.bytes(heldTarget.id);
     const outcome = await measureProposal(proposal, {
       exercisedTools: async () => ({
         availability: 'unavailable' as const,
@@ -130,6 +123,9 @@ describe('canonical scope-measurement telemetry', () => {
     });
 
     expect(outcome).toBe('skipped');
+    expect(fixture.configs.getById(heldTarget.id)).toEqual(heldTarget);
+    expect(fixture.bytes(heldTarget.id)).toBe(heldBytes);
+    expect((await proposalsRepo.findByIdAsync(proposal.id))?.outcomeStatus).not.toBe('regressed');
     expect((await proposalsRepo.findByIdAsync(proposal.id))?.status).toBe('measuring');
   });
 });
@@ -149,16 +145,19 @@ describe('W2 P1-1: alias-form removal names canonicalize against the live catalo
       allowedMcpsJson: JSON.stringify(['nfl-mcp']),
     });
     const proposalsRepo = new AgentOrgProposalsRepository();
-    const proposal = await proposalsRepo.createAsync({
+    let proposal = await proposalsRepo.createAsync({
       kind: 'prune-scope',
       risk: 'low',
-      status: 'measuring',
+      status: 'proposed', ownerUserId: fixture.actor.id,
       title: 'Prune nfl-mcp (alias for the actually-used nfl_mcp)',
       targetRef: `agent_config:${config.id}`,
       ...stageRemoval(config.id, 'nfl-mcp'),
       dedupKey: `prune-scope:${config.id}:nfl-mcp:alias-revert`,
     });
 
+    proposal = await fixture.approve(proposal, 'direct-scope-measurement');
+    const heldTarget = fixture.configs.getById(proposal.targetRef!.slice(13))!;
+    const heldBytes = fixture.bytes(heldTarget.id);
     const outcome = await measureProposal(proposal, {
       exercisedTools: async () => ({
         availability: 'available' as const,
@@ -169,7 +168,12 @@ describe('W2 P1-1: alias-form removal names canonicalize against the live catalo
       }),
     });
 
-    expect(outcome).toBe('reverted');
+    expect(outcome).toBe('awaiting-human');
+    expect((await proposalsRepo.findByIdAsync(proposal.id))?.status).toBe('measuring');
+    expect(fixture.configs.getById(heldTarget.id)).toEqual(heldTarget);
+    expect(fixture.bytes(heldTarget.id)).toBe(heldBytes);
+    expect((await proposalsRepo.findByIdAsync(proposal.id))?.outcomeStatus).toBe('regressed');
+    await fixture.rollback(proposal.id);
     expect((await proposalsRepo.findByIdAsync(proposal.id))?.status).toBe('reverted');
   });
 
@@ -184,16 +188,19 @@ describe('W2 P1-1: alias-form removal names canonicalize against the live catalo
       allowedMcpsJson: JSON.stringify(['totally-unrelated-server']),
     });
     const proposalsRepo = new AgentOrgProposalsRepository();
-    const proposal = await proposalsRepo.createAsync({
+    let proposal = await proposalsRepo.createAsync({
       kind: 'prune-scope',
       risk: 'low',
-      status: 'measuring',
+      status: 'proposed', ownerUserId: fixture.actor.id,
       title: 'Prune an unrelated dead server',
       targetRef: `agent_config:${config.id}`,
       ...stageRemoval(config.id, 'totally-unrelated-server'),
       dedupKey: `prune-scope:${config.id}:totally-unrelated-server`,
     });
 
+    proposal = await fixture.approve(proposal, 'direct-scope-measurement');
+    const heldTarget = fixture.configs.getById(proposal.targetRef!.slice(13))!;
+    const heldBytes = fixture.bytes(heldTarget.id);
     const outcome = await measureProposal(proposal, {
       exercisedTools: async () => ({
         availability: 'available' as const,
@@ -223,16 +230,19 @@ describe('W2 P1-3: a proven positive vetoes a revert even while telemetry is oth
       allowedMcpsJson: JSON.stringify(['gitnexus']),
     });
     const proposalsRepo = new AgentOrgProposalsRepository();
-    const proposal = await proposalsRepo.createAsync({
+    let proposal = await proposalsRepo.createAsync({
       kind: 'prune-scope',
       risk: 'low',
-      status: 'measuring',
+      status: 'proposed', ownerUserId: fixture.actor.id,
       title: 'Prune gitnexus under partial telemetry',
       targetRef: `agent_config:${config.id}`,
       ...stageRemoval(config.id, 'gitnexus'),
       dedupKey: `prune-scope:${config.id}:gitnexus:partial-positive-veto`,
     });
 
+    proposal = await fixture.approve(proposal, 'direct-scope-measurement');
+    const heldTarget = fixture.configs.getById(proposal.targetRef!.slice(13))!;
+    const heldBytes = fixture.bytes(heldTarget.id);
     const outcome = await measureProposal(proposal, {
       exercisedTools: async () => ({
         availability: 'unavailable' as const,
@@ -244,7 +254,12 @@ describe('W2 P1-3: a proven positive vetoes a revert even while telemetry is oth
       }),
     });
 
-    expect(outcome).toBe('reverted');
+    expect(outcome).toBe('awaiting-human');
+    expect((await proposalsRepo.findByIdAsync(proposal.id))?.status).toBe('measuring');
+    expect(fixture.configs.getById(heldTarget.id)).toEqual(heldTarget);
+    expect(fixture.bytes(heldTarget.id)).toBe(heldBytes);
+    expect((await proposalsRepo.findByIdAsync(proposal.id))?.outcomeStatus).toBe('regressed');
+    await fixture.rollback(proposal.id);
     expect((await proposalsRepo.findByIdAsync(proposal.id))?.status).toBe('reverted');
   });
 });

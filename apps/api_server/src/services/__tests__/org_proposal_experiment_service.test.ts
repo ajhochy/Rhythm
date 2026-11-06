@@ -2799,7 +2799,7 @@ describe('D4 trust refresh precedes auto-promotion', () => {
     });
   });
 
-  it('re-judges an already-decided promote to retry a failed trust refresh before auto-promotion', async () => {
+  it('re-judges an already-decided promote to retry trust evidence while human application remains required', async () => {
     await seedVerifiedHistory(1);
     const trust = new PromotionTrustStateRepository();
     await trust.updateAsync({ trustThreshold: 1 });
@@ -2814,6 +2814,7 @@ describe('D4 trust refresh precedes auto-promotion', () => {
       return recordTrustCountersAsync();
     };
 
+    const targetBefore = new AgentConfigsRepository().list();
     const first = await judgeExperimentAsync(experiment.id, {
       autoPromotion: { availability: { isAvailable: () => true } },
       recordTrustCountersAsync: refresh,
@@ -2831,6 +2832,7 @@ describe('D4 trust refresh precedes auto-promotion', () => {
       recordTrustCountersAsync: refresh,
     });
 
+    expect(new AgentConfigsRepository().list()).toEqual(targetBefore);
     expect(rejudged).toMatchObject({ status: 'decided', decision: 'promote' });
     expect(refreshAttempts).toBe(2);
     expect(await trust.getSingletonAsync()).toMatchObject({
@@ -2839,9 +2841,10 @@ describe('D4 trust refresh precedes auto-promotion', () => {
       autoPromotionEnabled: true,
     });
     expect(await new AgentOrgProposalsRepository().findByIdAsync(proposalId)).toMatchObject({
-      status: 'applied',
+      status: 'proposed',
       outcomeStatus: 'verified',
     });
+    // Verified experiment/trust evidence is passive; it grants no unattended application.
     expect(await new AgentOrgExperimentsRepository().findByIdAsync(experiment.id)).toMatchObject({
       decision: 'promote',
       decisionReason: expect.any(String),

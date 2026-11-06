@@ -2,7 +2,7 @@ import { mkdtempSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { COORDINATOR_CHANGED_EVENT, opencodeEventHub } from '../services/opencode_event_hub';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 
 import type { AuthContext } from '../middleware/auth_middleware';
@@ -29,6 +29,18 @@ import type { AgentSessionsRepository } from '../repositories/agent_sessions_rep
 import type { AgentConfig, AgentConfigsRepository } from '../repositories/agent_configs_repository';
 import type { ManagedWorkstreamContextRepository } from '../repositories/managed_workstream_context_repository';
 import type { ProfileScope } from '../services/agent_profile_scope';
+
+// Actual finite-workstream dispatch attaches the ordinary app stream through a
+// dynamic singleton import, independently of its injected engine. This vertical
+// tests finite authority/terminal accounting; SSE parsing has its own real-bridge
+// suites. Keep only that unrelated attachment inert and preserve the real hub.
+const { streamAttachments } = vi.hoisted(() => ({
+  streamAttachments: vi.fn(async (_localId: string, _sdkId: string, _cwd: string): Promise<void> => undefined),
+}));
+vi.mock('../services/opencode_stream_bridge', () => ({
+  streamBridge: { streamSession: streamAttachments },
+}));
+const ownedCoordinators = new Set<PersistentWorkstreamCoordinator>();
 
 const now = new Date('2026-10-05T12:00:00.000Z');
 const scope = { ownerUserId: 7, projectId: 'project-a', sessionId: 'chat-a' };
@@ -169,6 +181,7 @@ function actualCoordinator(
     hostEpoch: 'c2-epoch',
   });
   coordinator.initialize();
+  ownedCoordinators.add(coordinator);
   return { coordinator, engine, jobs, sessions, configs };
 }
 
@@ -236,11 +249,22 @@ describe('C2 conversation to existing workstream vertical', () => {
   let db: Database.Database | null = null;
   let previous: Database.Database | null = null;
 
-  afterEach(() => {
+  beforeEach(() => {
+    streamAttachments.mockClear();
+  });
+
+  afterEach(async () => {
+    for (const coordinator of ownedCoordinators) coordinator.dispose();
+    ownedCoordinators.clear();
+    // Resolve the fixture-owned dynamic import before restoring the DB. It
+    // cannot import the real bridge, schedule a retry, or open a transport.
+    await import('../services/opencode_stream_bridge');
+    await new Promise<void>((resolve) => setImmediate(resolve));
     setDb(previous);
     db?.close();
     db = null;
     previous = null;
+    vi.restoreAllMocks();
   });
 
   it('accepts only a bounded exact structured proposal and never interprets prose as a plan', () => {

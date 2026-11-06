@@ -92,14 +92,16 @@ export class NotificationService {
   async notifyAutoPromotionDisabledDueToRegressionAsync(
     proposalId: string,
     recipientUserId: number,
+    assertCurrent?: () => void,
   ): Promise<void> {
+    assertCurrent?.();
     await this.repo.insertOnceAsync({
       recipientUserId,
       type: 'auto_promotion_disabled_regression',
       entityType: 'agent_org_proposal',
       entityId: proposalId,
       message:
-        'Auto-promotion was disabled because a post-apply regression was reverted. Review the change before explicitly opting in again.',
-    });
+        'Auto-promotion was disabled because a post-apply regression was observed. Review the change before explicitly opting in again.',
+    }, assertCurrent);
   }
 }

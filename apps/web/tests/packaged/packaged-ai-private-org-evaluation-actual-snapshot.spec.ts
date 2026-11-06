@@ -1,3 +1,4 @@
+import { observeOrgReviewOwner } from './helpers/org-human-review';
 import { createHash, randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
@@ -436,8 +437,8 @@ if (sourceTestMode) {
   const capturedFailures = selectedSnapshotFailures(snapshot, requested);
   expect(seedPlan, 'The actual profile seed must run before packaged backend bootstrap').not.toBeNull();
   const selectedProvenance = snapshot.provenance.filter(row => requested.includes(row.profileId));
-  const token = readFileSync(manifest.syntheticActor.tokenPath, 'utf8');
-  const api = new ObservedApi(API, { authorization: `Bearer ${token}` });
+  const observedOwner = await observeOrgReviewOwner(page, manifest);
+  const api = observedOwner.api;
   expect(await api.json<{ user: { id: number } }>('/auth/me')).toMatchObject({ user: { id: manifest.ownerUserId } });
   const existing = new Set((await api.json<{ jobs: Job[] }>('/agent-org-proposals/evaluations')).jobs.map(job => job.id));
   const imported = importSnapshot(snapshot, manifest.dbPath, manifest.fixtureRoot, requested, seedPlan!.projectedIds);

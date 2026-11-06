@@ -87,6 +87,17 @@ export async function recordExperimentDecisionObservationAsync(
   }
 }
 
+/** Pure family projection for an already captured actual experiment. The
+ * caller owns the exact-row/context transaction; this function performs no I/O. */
+export function postDeployRegressionObservationInput(
+  proposal: RevisionedAgentOrgProposal, experiment: AgentOrgExperiment,
+): CalibrationObservationInput | null {
+  if (proposal.outcomeStatus !== 'verified' || experiment.proposalId !== proposal.id || !experiment.decision) return null;
+  const base = observationBase(proposal, experiment);
+  return base ? { ...base, sourceEventId: `post-deploy-regression:${experiment.id}`,
+    observationType: 'post-deploy-regression', experimentDecision: null, experimentEffect: null, postDeployRegression: 1 } : null;
+}
+
 export async function recordPostDeployRegressionObservationAsync(
   proposalId: string,
 ): Promise<void> {

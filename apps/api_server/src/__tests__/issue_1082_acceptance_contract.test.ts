@@ -1,3 +1,7 @@
+import {createBodyHumanFixture,type BodyHumanFixture} from './helpers/body_human_fixture';
+import {revertProposal} from '../services/org_proposal_apply';
+let humanFixture:BodyHumanFixture;
+vi.mock('../services/opencode_engine',()=>({opencodeClient:{isReady:false,hasOwnedEngine:false,reloadConfig:vi.fn(async()=>true),reloadSkills:vi.fn(async()=>[])}}));
 /**
  * Executable acceptance contract for #1082.
  *
@@ -7,7 +11,7 @@
  * Every byte assertion below fails if rollback snapshots only a parsed body.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -20,7 +24,6 @@ import { AgentSkillsRepository } from '../repositories/agent_skills_repository';
 import { measureProposal } from '../services/org_proposal_measure';
 import { readManagedSkillBody } from '../services/rhythm_managed_skills';
 import {
-  applyProposal,
   registerProposalApplier,
   registerProposalValidator,
   resetProposalPluginsForTests,
@@ -77,12 +80,9 @@ async function applyMeasureAndRevert(proposalId: string, revisedBody: string): P
   const proposed = await proposals.findByIdAsync(proposalId);
   expect(proposed).not.toBeNull();
 
-  const applied = await applyProposal(proposed!);
-  await proposals.updateStatusAsync(proposalId, 'applied', {
-    beforeSnapshotJson: applied.beforeSnapshotJson,
-    changeJson: applied.changeJson,
-  });
-  const measuring = await proposals.updateStatusAsync(proposalId, 'measuring');
+  const applied = await humanFixture.apply(proposed!);
+  expect(applied.measurable).toBe(true);
+  const measuring = await proposals.findByIdAsync(proposalId);
   expect(measuring).not.toBeNull();
 
   const outcome = await measureProposal(measuring!, {
@@ -93,31 +93,16 @@ async function applyMeasureAndRevert(proposalId: string, revisedBody: string): P
       reason: body === revisedBody ? 'contract candidate loses' : 'contract baseline wins',
     }),
   });
-  expect(outcome).toBe('reverted');
+  expect(outcome).toBe('awaiting-human');
+  const held=(await proposals.findByIdAsync(proposalId))!;expect(held.status).toBe('measuring');
+  expect(await revertProposal(held,{rollbackAuthority:await humanFixture.human.rollbackAuthority(held)})).toBe('reverted');
 }
 
-beforeEach(async () => {
-  managedDir = mkdtempSync(join(tmpdir(), 'rhythm-1082-contract-'));
-  savedManagedDir = process.env.RHYTHM_MANAGED_SKILLS_DIR;
-  process.env.RHYTHM_MANAGED_SKILLS_DIR = managedDir;
-
-  db = new Database(':memory:');
-  db.pragma('foreign_keys = ON');
-  runMigrations(db);
-  setDb(db);
-
-  resetProposalPluginsForTests();
-  const { registerAllProposalAppliers } = await import('../services/org_proposal_appliers_wiring');
-  registerAllProposalAppliers({ registerProposalApplier, registerProposalValidator });
+beforeEach(async()=>{
+ db=new Database(':memory:');db.pragma('foreign_keys=ON');runMigrations(db);setDb(db);
+ resetProposalPluginsForTests();humanFixture=await createBodyHumanFixture();managedDir=humanFixture.managed;
 });
-
-afterEach(() => {
-  resetProposalPluginsForTests();
-  db.close();
-  rmSync(managedDir, { recursive: true, force: true });
-  if (savedManagedDir === undefined) delete process.env.RHYTHM_MANAGED_SKILLS_DIR;
-  else process.env.RHYTHM_MANAGED_SKILLS_DIR = savedManagedDir;
-});
+afterEach(()=>{resetProposalPluginsForTests();humanFixture.dispose();setDb(null);db.close();vi.restoreAllMocks();});
 
 describe('issue #1082 acceptance contract', () => {
   it('issue-1082-c1: DB/file divergence restores the original on-disk bytes through apply, measure, and revert', async () => {
@@ -213,7 +198,7 @@ describe('issue #1082 acceptance contract', () => {
     const proposal = await proposals.findByIdAsync(proposalId);
     let rejection: unknown = null;
     try {
-      await applyProposal(proposal!);
+      await humanFixture.apply(proposal!);
     } catch (err) {
       rejection = err;
     }
@@ -233,7 +218,7 @@ describe('issue #1082 acceptance contract', () => {
     const proposals = new AgentOrgProposalsRepository();
     const proposal = await proposals.findByIdAsync(proposalId);
 
-    await expect(applyProposal(proposal!)).rejects.toThrow(/target content changed after proposal submission/);
+    await expect(humanFixture.apply(proposal!)).rejects.toThrow(/target content changed after proposal submission/);
     expect(readRawSkill(name)).toEqual(original);
     expect(new AgentSkillsRepository().getById(skillId)?.body).toBe(dbBody);
     expect((await proposals.findByIdAsync(proposalId))?.status).toBe('proposed');

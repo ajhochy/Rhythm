@@ -13,20 +13,16 @@ export interface AutoPromotionSettingsState {
   state: PromotionTrustState;
 }
 
-/**
- * D4.4 durable settings boundary. #1441 must import the one availability
- * source, `isAutoPromotionFeatureAvailable`, from config/env.ts for its
- * production execution gate; this service is only an API/UI consumer.
- */
+/** Historical trust/consent remains readable; global opt-in cannot apply changes. */
 export class AutoPromotionSettingsService {
   constructor(
     private readonly repository = new PromotionTrustStateRepository(),
-    private readonly availability = isAutoPromotionFeatureAvailable,
+    _legacyAvailability = isAutoPromotionFeatureAvailable,
   ) {}
 
   async getStateAsync(): Promise<AutoPromotionSettingsState> {
     return {
-      availability: this.availability(),
+      availability: false,
       state: await this.repository.getSingletonAsync(),
     };
   }
@@ -43,23 +39,13 @@ export class AutoPromotionSettingsService {
 
     if (!enabled) {
       return {
-        availability: this.availability(),
+        availability: false,
         state: await this.repository.disableAutoPromotionAsync(),
       };
     }
 
-    if (!this.availability()) {
-      throw AppError.conflict("Auto-promotion is unavailable on this server");
-    }
-
-    const enabledState = await this.repository.enableAutoPromotionAsync(
-      new Date().toISOString(),
+    throw AppError.conflict(
+      "Every proposed improvement requires explicit human approval",
     );
-    if (!enabledState) {
-      throw AppError.conflict(
-        "Auto-promotion requires current eligibility and zero regressions",
-      );
-    }
-    return { availability: true, state: enabledState };
   }
 }

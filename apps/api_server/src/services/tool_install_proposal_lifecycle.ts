@@ -9,8 +9,10 @@ import {
   type ToolInstallSafetyDeps,
 } from './tool_install_safety_policy';
 import { validateToolInstallChange } from './tool_install_proposal_validator';
-import { applyVettedToolInstallAsync, type ToolInstallApplier } from './tool_install_apply';
+import { applyVettedToolInstallAsync, type ToolInstallApplier, type ToolInstallApplyDeps } from './tool_install_apply';
 import { sanitizeD1Json, sanitizeD1PlainText } from './d1_secret_sanitizer';
+import { assertOrgProposalApplicationAuthority, consumeOrgProposalApplicationAuthority, assertConsumedOrgProposalApplicationContext,
+  type OrgProposalApplicationAuthority } from '../security/org_proposal_human_authority';
 
 const creationVettingInFlight = new Map<string, Promise<RevisionedAgentOrgProposal>>();
 
@@ -28,6 +30,9 @@ export interface ToolInstallProposalLifecycleDeps extends ToolInstallSafetyDeps 
   proposals?: AgentOrgProposalsRepository;
   reports?: ToolSafetyReportsRepository;
   installer?: ToolInstallApplier;
+  /** Code-owned copied-worker roots; no nested second installer invocation. */
+  installerDeps?: Pick<ToolInstallApplyDeps, 'artifactRoot' | 'managedRoot'>;
+  authority?: OrgProposalApplicationAuthority;
 }
 
 function lifecycleRepos(deps: ToolInstallProposalLifecycleDeps) {
@@ -208,6 +213,7 @@ export async function approveVettedToolInstallProposalAsync(
   const proposal = await proposals.findByIdAsync(proposalId);
   if (!proposal || proposal.kind !== 'tool-install') throw new Error('tool-install proposal not found');
   if (proposal.status !== 'sandbox-vetted') throw new Error('tool-install proposal is not sandbox-vetted');
+  assertOrgProposalApplicationAuthority(deps.authority, proposal, decidedByUserId, explicitHumanConfirmation);
 
   const safety = await evaluateToolInstallSafetyAsync(proposal, {
     explicitHumanConfirmation,
@@ -215,13 +221,24 @@ export async function approveVettedToolInstallProposalAsync(
   });
   if (!safety.allowed) throw new Error(`tool-install safety policy refused approval: ${safety.reason}`);
 
-  const approved = await requireTransition(proposals, proposal, 'approved', { decidedByUserId });
+  // Both report and row may have advanced during asynchronous safety validation.
+  // Rebind the exact signed evidence and row immediately before the existing CAS.
+  const currentReport = await reports.findByProposalIdAsync(proposal.id);
+  const currentProposal = await proposals.findByIdAsync(proposal.id);
+  if (!currentProposal) throw new Error('tool-install proposal disappeared before approval');
+  consumeOrgProposalApplicationAuthority(deps.authority, currentProposal, decidedByUserId,
+    explicitHumanConfirmation, currentReport);
+  const approved = await requireTransition(proposals, currentProposal, 'approved', { decidedByUserId });
+  assertConsumedOrgProposalApplicationContext(deps.authority);
+  const claimedReport = await reports.findByProposalIdAsync(proposal.id);
+  assertConsumedOrgProposalApplicationContext(deps.authority, claimedReport);
   let result;
   try {
-    result = await applyVettedToolInstallAsync(approved, deps.installer);
+    result = await applyVettedToolInstallAsync(approved, deps.installer, { ...deps.installerDeps, authority: deps.authority });
   } catch {
     result = { applied: false, reason: 'tool_install_apply_unavailable' as const };
   }
+  assertConsumedOrgProposalApplicationContext(deps.authority);
   if (result.applied) return requireTransition(proposals, approved, 'applied');
   return requireTransition(proposals, approved, 'failed', {
     measureReason: result.reason ?? 'tool_install_apply_unavailable',

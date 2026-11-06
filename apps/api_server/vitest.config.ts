@@ -1,4 +1,4 @@
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 
 export default defineConfig({
   envFile: false,
@@ -17,11 +17,30 @@ export default defineConfig({
     // were green alone. Explicit test-local timeouts still override this.
     testTimeout: 15_000,
     hookTimeout: 15_000,
-    // #854 — tools/dev/agent_eval_driver.ts lives outside src/ (it's a
-    // standalone dev harness that imports apps/api_server source) but its
-    // unit tests are still run via this package's vitest so `npx vitest run`
-    // covers them without a second config.
-    include: ['src/**/*.test.ts', '../../tools/dev/**/*.test.ts'],
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'api-forks',
+          pool: 'forks',
+          // #854 — keep tools/dev unit tests in the ordinary API run.
+          include: ['src/**/*.test.ts', '../../tools/dev/**/*.test.ts'],
+          exclude: [
+            ...configDefaults.exclude,
+            'src/__tests__/org_proposal_worker_native_home.test.ts',
+          ],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'api-native-home',
+          // This control requires the real thread-local/native HOME mismatch.
+          pool: 'threads',
+          include: ['src/__tests__/org_proposal_worker_native_home.test.ts'],
+        },
+      },
+    ],
     // Integration files own Express servers, SQLite handles, and background
     // services. Give their normal cleanup a wider budget on slower runners.
     // server_ci.yml pins Node 22 because Node 24.19 can abort inside

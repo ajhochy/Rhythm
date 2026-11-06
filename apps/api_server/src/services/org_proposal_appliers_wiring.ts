@@ -1,3 +1,9 @@
+import { applyMissingSkillCreation, createdSkillGrantFence } from './org_proposal_missing_skill_writer';
+import { AgentSessionsRepository } from '../repositories/agent_sessions_repository';
+import { agentOrgProposalFromJson, agentOrgProposalToJson } from '../models/agent_org_proposal';
+import { isConfigFieldSnapshot } from './org_proposal_apply';
+import { applyGeneratedSkillReview, validateGeneratedSkillReview } from './generated_skill_review';
+import { assertActiveOrgProposalApplicationContext } from './org_proposal_apply_service';
 /**
  * org_proposal_appliers_wiring.ts — Issue #830 (org-optimizer-14, the
  * KEYSTONE wiring round).
@@ -101,9 +107,10 @@ import {
   RHYTHM_SKILLS_DOWNLOAD_BASE,
 } from './generators/external_discovery_search';
 import { scanContextContent } from '../security/context_scanner';
-import { stripFrontmatterBlock } from './skill_frontmatter';
+import { captureOrgProposalBodyTarget } from './org_proposal_body_targets';
+import { applyExactOrgProposalBody } from './org_proposal_body_writer';
 import { AgentScheduledTasksRepository, type AgentScheduledTask } from '../repositories/agent_scheduled_tasks_repository';
-import { projectAgentProfileAfterWrite } from './agent_profile_projection_service';
+import { projectAgentProfileAfterWrite, isProjectionSettled } from './agent_profile_projection_service';
 import {
   readAgentConfigField,
   agentConfigFieldPatch,
@@ -160,6 +167,7 @@ export interface AppliersRegistry {
 export function buildRealExternalAdoptionDeps(): ExternalAdoptionApplyDeps {
   return {
     async installCuratedMcp({ serverName, installCommand, agentConfigId }) {
+      assertActiveOrgProposalApplicationContext();
       // #1114 — a genuinely NEW discovered server is not in the static
       // curated catalog (CURATED_MCP_SERVERS in curated_mcp_servers.ts), so
       // the OLD `ensureCuratedMcps({register:true})` call (no `servers`
@@ -182,7 +190,9 @@ export function buildRealExternalAdoptionDeps(): ExternalAdoptionApplyDeps {
         command: argv,
         requiredEnv: [],
       };
-      const result = await opencodeClient.ensureCuratedMcps({ servers: [server], register: true });
+      const result = await opencodeClient.ensureCuratedMcps({ servers: [server], register: true,
+        assertCurrent: assertActiveOrgProposalApplicationContext });
+      assertActiveOrgProposalApplicationContext();
       const installed = result.servers.some((s) => s.id === serverName);
 
       // #1114 (secretary-MCP-scope lesson) — a curated install must never
@@ -217,6 +227,7 @@ export function buildRealExternalAdoptionDeps(): ExternalAdoptionApplyDeps {
     },
 
     async installSkill({ skillName, downloadUrl, agentConfigId, sampleSessionId, categories, contentSha256 }) {
+      assertActiveOrgProposalApplicationContext();
       // 1. Validate provenance at the install boundary every install traverses.
       if (!downloadUrl) {
         throw new Error(`external-adoption installSkill: no downloadUrl for '${skillName}'`);
@@ -251,6 +262,7 @@ export function buildRealExternalAdoptionDeps(): ExternalAdoptionApplyDeps {
 
       // 2. DOWNLOAD the real body from the validated candidate source (no stub).
       const body = await downloadSkillBody(downloadUrl);
+      assertActiveOrgProposalApplicationContext();
       if (!body) {
         throw new Error(`external-adoption installSkill: body download failed for '${skillName}' (${downloadUrl})`);
       }
@@ -616,6 +628,80 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 type HumanScopeSnapshot = ScopeDeltaV2Snapshot | ScopeStateV2Snapshot;
 
+/** Queue provenance narrows the reviewed state; it never grants application. */
+function queuedAutomaticTargetFence(proposal: AgentOrgProposal, targetId: string,
+  field: string, priorValue: string | null): { revision: number; assertSourceContext: () => void } | null {
+  let provenance: Record<string, unknown>;
+  try { provenance = JSON.parse(proposal.provenanceJson ?? '{}'); }
+  catch { throw AppError.conflict('Queued source provenance is malformed'); }
+  const source = provenance?.source;
+  if (source === 'ordinary-created-skill-grant') return createdSkillGrantFence(proposal, targetId, field, priorValue);
+  if (source !== 'post-apply-repair' && source !== 'automatic-skill-reuse') return null;
+  if (env.dbClient !== 'sqlite') throw AppError.conflict('Queued source target requires the local SQLite adapter');
+  const db = getDb();
+  const config = new AgentConfigsRepository().getById(targetId);
+  if (!config || proposal.targetRef !== `agent_config:${targetId}` || provenance.humanReviewRequired !== true ||
+      !Number.isSafeInteger(provenance.expectedTargetRevision) || Number(provenance.expectedTargetRevision) < 0 ||
+      config.revision !== provenance.expectedTargetRevision) throw AppError.conflict('Queued target revision changed; a new candidate is required');
+  if (readAgentConfigField(config, field as ConfigPatch['field']) !== priorValue)
+    throw AppError.conflict('Queued target bytes changed; a new candidate is required');
+  const revision = config.revision;
+  const sourceOwnerId = proposal.ownerUserId;
+  const assertQueuedDecision = () => {
+    if (env.dbClient !== 'sqlite' || getDb() !== db) throw AppError.conflict('Queued decision database context changed');
+    const row = db.prepare('SELECT owner_user_id,kind,target_ref,change_json,provenance_json FROM agent_org_proposals WHERE id=?')
+      .get(proposal.id) as Record<string, unknown> | undefined;
+    if (!row || row.owner_user_id !== proposal.ownerUserId || row.kind !== proposal.kind || row.target_ref !== proposal.targetRef ||
+        row.change_json !== proposal.changeJson || row.provenance_json !== proposal.provenanceJson)
+      throw AppError.conflict('Queued decision owner or exact material changed');
+  };
+  let assertSourceContext: () => void;
+  if (source === 'post-apply-repair') {
+    const patch = extractConfigPatch(parseChange(proposal.changeJson));
+    let snapshot: unknown;
+    try { snapshot = JSON.parse(proposal.beforeSnapshotJson ?? 'null'); } catch { snapshot = null; }
+    if (proposal.kind !== 'refine-config' || !patch || patch.agentConfigId !== targetId || patch.field !== field ||
+        !isConfigFieldSnapshot(snapshot) || snapshot.agentConfigId !== targetId || snapshot.field !== field ||
+        snapshot.priorValue !== priorValue || snapshot.expectedAppliedValue !== patch.value ||
+        typeof provenance.originalProposalId !== 'string' || !provenance.originalProposalId ||
+        !Number.isSafeInteger(provenance.originalProposalRevision) || Number(provenance.originalProposalRevision) < 0 ||
+        provenance.originalProposalOwnerUserId !== sourceOwnerId ||
+        ![`agent_config:${targetId}`, `profile:${targetId}`].includes(String(provenance.originalProposalTargetRef)) ||
+        typeof provenance.originalProposalDigest !== 'string' || !/^[a-f0-9]{64}$/.test(provenance.originalProposalDigest))
+      throw AppError.conflict('Queued repair has no exact original/target preimage adapter');
+    assertSourceContext = () => {
+      assertQueuedDecision();
+      if (env.dbClient !== 'sqlite' || getDb() !== db) throw AppError.conflict('Queued repair database context changed');
+      const row = db.prepare('SELECT * FROM agent_org_proposals WHERE id=?').get(provenance.originalProposalId) as Record<string, unknown> | undefined;
+      const original = row && agentOrgProposalFromJson(Object.fromEntries(Object.entries(row).map(([key,value]) =>
+        [key.replace(/_([a-z])/g, (_all,letter: string) => letter.toUpperCase()),value])));
+      if (!original || original.id === proposal.id || original.ownerUserId !== sourceOwnerId ||
+          original.revision !== provenance.originalProposalRevision || original.targetRef !== provenance.originalProposalTargetRef ||
+          createHash('sha256').update(JSON.stringify(agentOrgProposalToJson(original))).digest('hex') !== provenance.originalProposalDigest)
+        throw AppError.conflict('Queued repair original changed; a new candidate is required');
+    };
+  } else {
+    const change = parseScopeMutation('broaden-scope', proposal.changeJson ?? '');
+    if (proposal.kind !== 'broaden-scope' || field !== 'allowedSkillsJson' || change.agentConfigId !== targetId || change.field !== field ||
+        provenance.expectedPriorValue !== priorValue || provenance.expectedSourceOwnerUserId !== sourceOwnerId ||
+        provenance.expectedSourceConfigId !== targetId || typeof provenance.sourceSessionId !== 'string' || !provenance.sourceSessionId ||
+        !Number.isSafeInteger(sourceOwnerId) || Number(sourceOwnerId) <= 0)
+      throw AppError.conflict('Queued skill reuse has no exact source/target preimage adapter');
+    assertSourceContext = () => {
+      assertQueuedDecision();
+      if (env.dbClient !== 'sqlite' || getDb() !== db) throw AppError.conflict('Queued reuse database context changed');
+      const session = new AgentSessionsRepository().findById(provenance.sourceSessionId as string);
+      const configs = new AgentConfigsRepository();
+      const actualTarget = session && [session.profileId, session.mcpRole, session.agentKind]
+        .find(id => typeof id === 'string' && Boolean(configs.getById(id.trim())));
+      if (!session || session.ownerUserId !== sourceOwnerId || actualTarget?.trim() !== targetId)
+        throw AppError.conflict('Queued reuse source changed; a new candidate is required');
+    };
+  }
+  assertSourceContext();
+  return { revision, assertSourceContext };
+}
+
 /** Prepare one human-gated scope mutation without touching DB or disk. */
 function prepareDeferredHumanScopeMutation(input: {
   proposal: AgentOrgProposal;
@@ -642,6 +728,9 @@ function prepareDeferredHumanScopeMutation(input: {
   }
   const evaluationSnapshot = assertOrgEvaluationApplyFenceSync(input.proposal);
   const frozenProfile = evaluationSnapshot?.profiles.find(profile => profile.id === input.agentConfigId);
+  const queuedFence = queuedAutomaticTargetFence(input.proposal, input.agentConfigId, input.field, input.priorValue);
+  if (queuedFence && frozenProfile && queuedFence.revision !== frozenProfile.revision)
+    throw AppError.conflict('Queued and evaluated scope revisions differ');
   if (evaluationSnapshot && !frozenProfile) {
     throw AppError.conflict('Evaluated scope target is missing from the frozen profile snapshot');
   }
@@ -654,7 +743,8 @@ function prepareDeferredHumanScopeMutation(input: {
       field: input.field,
       priorValue: input.priorValue,
       nextValue: input.nextValue,
-      ...(frozenProfile ? { frozenTargetRevision: frozenProfile.revision } : {}),
+      ...(queuedFence ? { frozenTargetRevision: queuedFence.revision, assertSourceContext: queuedFence.assertSourceContext } :
+        frozenProfile ? { frozenTargetRevision: frozenProfile.revision } : {}),
     },
     postApplyTarget: { profileId: input.agentConfigId, changeType: 'scope' },
   };
@@ -837,54 +927,16 @@ function draftPromptFixBody(priorBody: string, concreteFix: string): string {
   return base ? `${base}\n\n${fix}\n` : `${fix}\n`;
 }
 
-/**
- * Shared body-write for workflow-prompt-fix + refine-skill: snapshot
- * {skillId, priorBody, priorStatus}, write the revised body to the DB row, and
- * re-project the managed SKILL.md (non-fatal — the DB is the source of truth
- * the measure step scores from). Returns {measurable:true, beforeSnapshotJson}.
- */
-function applySkillBodyRevision(skill: AgentSkill, revisedBody: string): ProposalApplyResult {
-  const skillsRepo = new AgentSkillsRepository();
-  // Reject unsafe content before mutating the DB, managed file, or proposal.
-  // writeManagedSkill scans again at its own boundary; this preflight is what
-  // makes the DB + file update atomic with respect to an injection rejection.
-  const scan = scanContextContent(revisedBody, `skill "${skill.title}"`);
-  if (scan.blocked) {
-    throw AppError.badRequest(scan.warning ?? `Unsafe revision blocked for skill '${skill.title}'`);
+/** Delegate only the resolved, signed exact target to the coherent body writer. */
+function applySkillBodyRevision(proposal: AgentOrgProposal, skill: AgentSkill, revisedBody: string): ProposalApplyResult {
+  assertActiveOrgProposalApplicationContext(proposal);
+  const capture = captureOrgProposalBodyTarget(proposal);
+  if (!capture || capture.manifest.targets.length !== 1 ||
+      capture.manifest.targets[0].before.id !== skill.id ||
+      capture.manifest.targets[0].after.row.body !== revisedBody) {
+    throw AppError.conflict('The exact reviewed skill target changed');
   }
-
-  // #1082 — the managed SKILL.md FILE is the source of truth, not the DB row.
-  // A direct on-disk edit (PUT /opencode/skills/:name → writeManagedSkill) does
-  // NOT update agent_skills.body, so snapshotting skill.body here can capture a
-  // stale value. Capture both representations separately: exact file bytes for
-  // byte-for-byte rollback, and the semantic DB body for DB rollback. Only use
-  // the DB as the source-body fallback when SKILL.md is genuinely absent.
-  const priorManagedFileBytes = readManagedSkillBytes(skill.title);
-  const managedFileWasPresent = priorManagedFileBytes !== null;
-  const priorBody = managedFileWasPresent
-    ? stripFrontmatterBlock(priorManagedFileBytes.toString('utf8')).trim()
-    : (skill.body ?? null);
-  const beforeSnapshotJson = JSON.stringify({
-    skillId: skill.id,
-    priorBody,
-    priorDbBody: skill.body ?? null,
-    priorStatus: skill.status,
-    managedFileWasPresent,
-    managedFileBytesBase64: priorManagedFileBytes?.toString('base64') ?? null,
-  });
-  skillsRepo.update(skill.id, { body: revisedBody });
-  try {
-    writeManagedSkill({
-      name: skill.title,
-      description: skill.description ?? undefined,
-      body: revisedBody,
-    });
-  } catch (err) {
-    logger.warn(
-      `[org-proposal-appliers-wiring] managed-skill write failed for '${skill.title}' (non-fatal): ${String(err)}`,
-    );
-  }
-  return { measurable: true, beforeSnapshotJson };
+  return applyExactOrgProposalBody(proposal);
 }
 
 // ── refine-config ──
@@ -1004,6 +1056,7 @@ async function validateRefineConfig(proposal: AgentOrgProposal): Promise<Proposa
     readAgentConfigField(config, patch.field),
   );
   if (!testedTargetCheck.ok) return { valid: false, reason: testedTargetCheck.reason };
+  queuedAutomaticTargetFence(proposal, patch.agentConfigId, patch.field, readAgentConfigField(config, patch.field));
   return { valid: true };
 }
 
@@ -1020,6 +1073,7 @@ async function validateRefineConfig(proposal: AgentOrgProposal): Promise<Proposa
  * validator that already ran, not re-checking business rules themselves.
  */
 const refineConfigApplier: ProposalApplier = (proposal): ProposalApplyResult => {
+  assertActiveOrgProposalApplicationContext(proposal);
   const evaluationSnapshot = assertOrgEvaluationApplyFenceSync(proposal);
   const change = parseChange(proposal.changeJson);
   const protectedField = protectedGenericConfigField(change);
@@ -1044,14 +1098,32 @@ const refineConfigApplier: ProposalApplier = (proposal): ProposalApplyResult => 
     expectedAppliedValue: patch.value,
   });
 
+  const queuedFence = queuedAutomaticTargetFence(proposal, patch.agentConfigId, patch.field, priorValue);
   const originalRevision = evaluationSnapshot?.profiles.find((profile) => profile.id === patch.agentConfigId)?.revision;
   if (evaluationSnapshot && originalRevision === undefined) throw AppError.conflict('Evaluated target profile is missing');
-  if (!configsRepo.update(patch.agentConfigId, agentConfigFieldPatch(patch.field, patch.value),
-    originalRevision ?? config.revision)) {
-    throw AppError.conflict('refine-config target changed immediately before the fenced write');
-  }
+  if (queuedFence && originalRevision !== undefined && originalRevision !== queuedFence.revision)
+    throw AppError.conflict('Queued and evaluated target revisions differ');
+  const update = () => {
+    queuedFence?.assertSourceContext();
+    const expectedRevision = queuedFence?.revision ?? originalRevision ?? config.revision;
+    if (!configsRepo.update(patch.agentConfigId, agentConfigFieldPatch(patch.field, patch.value), expectedRevision))
+      throw AppError.conflict('refine-config target changed immediately before the fenced write');
+    queuedFence?.assertSourceContext();
+    if (queuedFence) {
+      const settled = configsRepo.getById(patch.agentConfigId);
+      if (!settled || settled.revision !== expectedRevision + 1 || readAgentConfigField(settled, patch.field) !== patch.value)
+        throw AppError.conflict('Queued repair target postimage changed during the transaction');
+    }
+  };
+  if (queuedFence) getDb().transaction(update).immediate(); else update();
   const updated = configsRepo.getById(patch.agentConfigId);
-  if (updated) projectAgentProfileAfterWrite(updated, 'config-update');
+  const projection = updated ? projectAgentProfileAfterWrite(updated, 'config-update') : { kind: 'missing' as const };
+  if (!isProjectionSettled(projection)) {
+    // The authorized DB write already committed. Retain its exact preimage and
+    // fence this proposal; a retry must not repeat the target write.
+    return { measurable: false, beforeSnapshotJson,
+      targetProjectionHold: `Profile projection ${projection.kind}; operator reconciliation is required` };
+  }
 
   return {
     measurable: true,
@@ -1156,6 +1228,7 @@ async function validateBroadenScope(proposal: AgentOrgProposal): Promise<Proposa
     const patch = parseScopeMutation('broaden-scope', exactChangeJson);
     const config = new AgentConfigsRepository().getById(patch.agentConfigId);
     if (!config) return { valid: false, reason: `broaden-scope target agent_config '${patch.agentConfigId}' no longer exists` };
+    queuedAutomaticTargetFence(proposal, patch.agentConfigId, patch.field, readAgentConfigField(config, patch.field));
     const prepared = prepareScopeMutation('broaden-scope', exactChangeJson, readAgentConfigField(config, patch.field));
     if (patch.field === 'allowedMcpsJson') {
       await assertMcpToolGrantsKnown(prepared.expectedAppliedValue, patch.agentConfigId);
@@ -1331,74 +1404,10 @@ function isSkillCreateProposal(proposal: AgentOrgProposal): boolean {
   return true;
 }
 
-/**
- * Scaffold the missing skill named by an {@link isSkillCreateProposal} and
- * grant it to the profile the diagnosis targeted. Reuses the EXACT
- * write-if-absent + allowedSkillsJson-grant mechanics
- * `buildRealExternalAdoptionDeps().installSkill` already uses for adopted
- * skills above, rather than a second implementation. `title` doubles as the
- * agent_config id to grant (the same conflation `proposalProfileId` exists
- * to paper over — see its doc comment).
- *
- * ponytail: revert only restores the snapshot fields (nothing deletes the
- * created skill/grant on revert) — the issue's acceptance criteria don't ask
- * for delete-on-revert; add an `isSkillCreateRevertSnapshot` branch in
- * org_proposal_apply.ts's revertProposal if that's ever needed.
- */
-function applySkillCreate(proposal: AgentOrgProposal, title: string, concreteFix: string): ProposalApplyResult {
-  const revisedBody = draftPromptFixBody('', concreteFix);
-
-  const scan = scanContextContent(revisedBody, `skill "${title}"`);
-  if (scan.blocked) {
-    throw AppError.badRequest(scan.warning ?? `Unsafe skill body blocked for '${title}'`);
-  }
-
-  const skillWasAbsent = !managedSkillExists(title);
-  if (skillWasAbsent) {
-    writeManagedSkill({
-      name: title,
-      description: 'Created by workflow-prompt-fix (missing-skill diagnosis)',
-      body: revisedBody,
-    });
-  }
-
-  const skillsRepo = new AgentSkillsRepository();
-  const skill = skillsRepo.findByTitle(title) ?? skillsRepo.create({ title, body: revisedBody, status: 'active' });
-
-  const configsRepo = new AgentConfigsRepository();
-  const config = configsRepo.getById(title);
-  let priorAllowedSkillsJson: string | null = null;
-  if (config) {
-    priorAllowedSkillsJson = config.allowedSkillsJson ?? null;
-    const list = parseAllowlist(priorAllowedSkillsJson);
-    if (!list.includes(title)) {
-      configsRepo.update(title, { allowedSkillsJson: JSON.stringify([...list, title]) });
-      const updated = configsRepo.getById(title);
-      if (updated) projectAgentProfileAfterWrite(updated, 'config-update'); // resync through the boundary
-    }
-  }
-
-  const beforeSnapshotJson = JSON.stringify({
-    skillCreated: true,
-    createdSkillId: skill.id,
-    skillWasAbsent,
-    agentConfigId: config ? title : null,
-    priorAllowedSkillsJson,
-  });
-  const changeJson = JSON.stringify({
-    skillName: title,
-    priorBody: '',
-    revisedBody,
-    description: skill.description ?? null,
-    whenToUse: skill.whenToUse ?? null,
-  });
-
-  return { measurable: true, beforeSnapshotJson, changeJson };
-}
-
 // ── workflow-prompt-fix ──
 function validateWorkflowPromptFix(proposal: AgentOrgProposal): ProposalValidationResult {
   const change = parseChange(proposal.changeJson);
+  if (Object.prototype.hasOwnProperty.call(change ?? {}, 'generatedSkillReview')) return validateGeneratedSkillReview(proposal);
   const concreteFix = change?.concreteFix;
   if (typeof concreteFix !== 'string' || !concreteFix.trim()) {
     return {
@@ -1417,8 +1426,10 @@ function validateWorkflowPromptFix(proposal: AgentOrgProposal): ProposalValidati
 }
 
 const workflowPromptFixApplier: ProposalApplier = (proposal): ProposalApplyResult => {
+  assertActiveOrgProposalApplicationContext(proposal);
   assertOrgEvaluationApplyFenceSync(proposal);
   const change = parseChange(proposal.changeJson);
+  if (Object.prototype.hasOwnProperty.call(change ?? {}, 'generatedSkillReview')) return applyGeneratedSkillReview(proposal);
   const concreteFix = typeof change?.concreteFix === 'string' ? change.concreteFix : '';
   if (!concreteFix.trim()) {
     throw AppError.badRequest('workflow-prompt-fix change_json is missing its concreteFix at apply time');
@@ -1426,25 +1437,14 @@ const workflowPromptFixApplier: ProposalApplier = (proposal): ProposalApplyResul
   const skill = resolveSkillForProposal(proposal);
   if (!skill) {
     if (isSkillCreateProposal(proposal)) {
-      return applySkillCreate(proposal, proposalProfileId(proposal)!, concreteFix);
+      return applyMissingSkillCreation(proposal);
     }
     throw AppError.badRequest(`workflow-prompt-fix ${describeSkillResolutionFailure(proposal)}`);
   }
 
   const priorBody = skill.body ?? '';
   const revisedBody = draftPromptFixBody(priorBody, concreteFix);
-  const result = applySkillBodyRevision(skill, revisedBody);
-
-  // Reshape change_json into the BodyRefinementChange the measure step reads
-  // (persisted by the approve controller alongside the `applied` transition).
-  result.changeJson = JSON.stringify({
-    skillName: skill.title,
-    priorBody,
-    revisedBody,
-    description: skill.description ?? null,
-    whenToUse: skill.whenToUse ?? null,
-  });
-  return result;
+  return applySkillBodyRevision(proposal, skill, revisedBody);
 };
 
 // ── refine-skill (#976 approve half — change_json is already a BodyRefinementChange) ──
@@ -1456,6 +1456,7 @@ function refineSkillPreimageMatches(skill: AgentSkill, priorBody: string): boole
 
 function validateRefineSkill(proposal: AgentOrgProposal): ProposalValidationResult {
   const change = parseChange(proposal.changeJson);
+  if (Object.prototype.hasOwnProperty.call(change ?? {}, 'generatedSkillReview')) return validateGeneratedSkillReview(proposal);
   if (typeof change?.priorBody !== 'string' || typeof change?.revisedBody !== 'string') {
     return {
       valid: false,
@@ -1476,8 +1477,10 @@ function validateRefineSkill(proposal: AgentOrgProposal): ProposalValidationResu
 }
 
 const refineSkillApplier: ProposalApplier = (proposal): ProposalApplyResult => {
+  assertActiveOrgProposalApplicationContext(proposal);
   assertOrgEvaluationApplyFenceSync(proposal);
   const change = parseChange(proposal.changeJson);
+  if (Object.prototype.hasOwnProperty.call(change ?? {}, 'generatedSkillReview')) return applyGeneratedSkillReview(proposal);
   const revisedBody = typeof change?.revisedBody === 'string' ? change.revisedBody : null;
   if (revisedBody == null) {
     throw AppError.badRequest('refine-skill change_json is missing its revisedBody at apply time');
@@ -1490,7 +1493,7 @@ const refineSkillApplier: ProposalApplier = (proposal): ProposalApplyResult => {
   if (!refineSkillPreimageMatches(skill, change.priorBody)) {
     throw AppError.conflict('refine-skill target content changed after proposal submission');
   }
-  return applySkillBodyRevision(skill, revisedBody);
+  return applySkillBodyRevision(proposal, skill, revisedBody);
 };
 
 // ── refine-task (#981) ──
@@ -1546,10 +1549,12 @@ function timingUpdate(task: AgentScheduledTask, patch: TaskPatch): {
 }
 
 const refineTaskApplier: ProposalApplier = async (proposal): Promise<ProposalApplyResult> => {
+  assertActiveOrgProposalApplicationContext(proposal);
   const patch = extractTaskPatch(parseChange(proposal.changeJson));
   if (!patch) throw AppError.badRequest('refine-task change_json is missing its taskPatch at apply time');
   const tasksRepo = new AgentScheduledTasksRepository();
   const task = await tasksRepo.findByIdAsync(patch.scheduledTaskId);
+  assertActiveOrgProposalApplicationContext(proposal);
   if (!task) throw AppError.badRequest(`refine-task target '${patch.scheduledTaskId}' no longer exists`);
   const evaluationSnapshot = assertOrgEvaluationApplyFenceSync(proposal);
 
@@ -1716,6 +1721,7 @@ async function callOrgSkillsEndpoint(
 }
 
 const publishToOrgApplier: ProposalApplier = async (proposal): Promise<ProposalApplyResult> => {
+  assertActiveOrgProposalApplicationContext(proposal);
   const change = parsePublishToOrgChange(proposal);
   if (!change) {
     throw AppError.badRequest(
@@ -1753,6 +1759,7 @@ const publishToOrgApplier: ProposalApplier = async (proposal): Promise<ProposalA
       });
     }
   } catch (err) {
+    assertActiveOrgProposalApplicationContext(proposal);
     // Never silently "succeed" — mark failed (retryable via a re-approve;
     // see org_proposals_controller.ts's approve() guard) and re-throw so the
     // approve request itself still surfaces an error to the caller.
@@ -1760,6 +1767,7 @@ const publishToOrgApplier: ProposalApplier = async (proposal): Promise<ProposalA
     throw err;
   }
 
+  assertActiveOrgProposalApplicationContext(proposal);
   return {
     measurable: false,
     beforeSnapshotJson: JSON.stringify({

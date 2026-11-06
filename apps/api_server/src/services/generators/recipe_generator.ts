@@ -1,3 +1,4 @@
+import { assertActiveOrgProposalApplicationContext } from '../org_proposal_apply_service';
 /**
  * recipe_generator.ts — #823 (org-optimizer-07)
  *
@@ -393,6 +394,7 @@ export function buildCreateRecipeApplier(deps: CreateRecipeApplierDeps = {}): Pr
   const cookbookRepo = deps.cookbookRepo ?? new AgentCookbookRepository();
 
   return async (proposal: AgentOrgProposal): Promise<ProposalApplyResult> => {
+    assertActiveOrgProposalApplicationContext(proposal);
     const change = parseCreateRecipeChange(proposal);
     if (!change || typeof change.title !== 'string' || !change.title.trim()) {
       throw new Error(`create-recipe proposal ${proposal.id} has no valid change_json.title`);
@@ -406,6 +408,7 @@ export function buildCreateRecipeApplier(deps: CreateRecipeApplierDeps = {}): Pr
     // Either way, do not insert a duplicate; report the existing row so
     // revert still has a valid target.
     const existingAll = await cookbookRepo.listAllAsync();
+    assertActiveOrgProposalApplicationContext(proposal);
     const existing = existingAll.find((r) => titleMatches(r.title, title));
     if (existing) {
       logger.info(

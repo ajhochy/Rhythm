@@ -1,4 +1,6 @@
+import { appEvents } from '../utils/app_events';
 import os from 'os';
+import { canUseWorkspaceProject, canonicalWorkspaceDirectory, requireWorkspacePathUse, requireWorkspaceProject, workspaceProjectActorId } from '../security/workspace_project_access';
 import path from 'path';
 import type { NextFunction, Request, Response } from 'express';
 import { AppError } from '../errors/app_error';
@@ -19,7 +21,7 @@ function normalizeCwd(input: unknown): string {
     throw AppError.badRequest('cwd must be an absolute path');
   }
   // Strip trailing slashes (except root).
-  return expanded.length > 1 ? expanded.replace(/\/+$/, '') : expanded;
+  return canonicalWorkspaceDirectory(expanded);
 }
 
 function probeFields(cwd: string): ProjectVcsFields {
@@ -42,7 +44,8 @@ export class ProjectsController {
   list(req: Request, res: Response, next: NextFunction): void {
     try {
       const includeArchived = String(req.query.includeArchived ?? '').toLowerCase() === 'true';
-      res.json(repo.list({ includeArchived }));
+      const userId = workspaceProjectActorId(req);
+      res.json(repo.list({ includeArchived }).filter(project => canUseWorkspaceProject(project, userId, repo)));
     } catch (err) {
       next(err);
     }
@@ -50,8 +53,7 @@ export class ProjectsController {
 
   getOne(req: Request, res: Response, next: NextFunction): void {
     try {
-      const project = repo.findById(req.params.id);
-      if (!project) throw AppError.notFound('Project');
+      const project = requireWorkspaceProject(req.params.id, workspaceProjectActorId(req), false, repo);
       res.json(project);
     } catch (err) {
       next(err);
@@ -68,31 +70,40 @@ export class ProjectsController {
       if (icon !== undefined && icon !== null && typeof icon !== 'string') {
         throw AppError.badRequest('icon must be a string');
       }
+      const ownerUserId = workspaceProjectActorId(req);
+      if (ownerUserId === undefined) throw AppError.unauthorized();
       const cwd = normalizeCwd(body.cwd);
+      requireWorkspacePathUse(cwd, ownerUserId, repo, true);
       // Reject duplicates so the rail never shows two icons for the same
       // folder and sessions auto-assign deterministically.
       const existing = repo.findByExactCwd(cwd);
       if (existing) {
         throw AppError.badRequest(
-          `A project already exists at this folder ("${existing.name}").`,
+          canUseWorkspaceProject(existing, ownerUserId, repo)
+            ? `A project already exists at this folder ("${existing.name}").`
+            : 'A project already exists at this folder.',
         );
       }
       const project = repo.insert({
         name: name.trim(),
         cwd,
+        ownerUserId,
         icon: typeof icon === 'string' ? icon : null,
         vcs: probeFields(cwd),
       });
       res.status(201).json(project);
     } catch (err) {
-      next(err);
+      if ((err as { code?: string })?.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+        next(AppError.badRequest('A project already exists at this folder.'));
+      } else {
+        next(err);
+      }
     }
   }
 
   update(req: Request, res: Response, next: NextFunction): void {
     try {
-      const existing = repo.findById(req.params.id);
-      if (!existing) throw AppError.notFound('Project');
+      const existing = requireWorkspaceProject(req.params.id, workspaceProjectActorId(req), true, repo);
 
       const body = (req.body ?? {}) as Record<string, unknown>;
       const fields: {
@@ -123,6 +134,9 @@ export class ProjectsController {
       let cwdChanged = false;
       if (body.cwd !== undefined) {
         fields.cwd = normalizeCwd(body.cwd);
+        requireWorkspacePathUse(fields.cwd, workspaceProjectActorId(req), repo, true);
+        const duplicate = repo.findByExactCwd(fields.cwd);
+        if (duplicate && duplicate.id !== existing.id) throw AppError.badRequest('A project already exists at this folder.');
         cwdChanged = fields.cwd !== existing.cwd;
       }
 
@@ -132,14 +146,17 @@ export class ProjectsController {
       }
       res.json(repo.findById(existing.id)!);
     } catch (err) {
-      next(err);
+      if ((err as { code?: string })?.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+        next(AppError.badRequest('A project already exists at this folder.'));
+      } else {
+        next(err);
+      }
     }
   }
 
   remove(req: Request, res: Response, next: NextFunction): void {
     try {
-      const project = repo.findById(req.params.id);
-      if (!project) throw AppError.notFound('Project');
+      const project = requireWorkspaceProject(req.params.id, workspaceProjectActorId(req), true, repo);
       repo.delete(project.id);
       res.status(204).end();
     } catch (err) {
@@ -149,8 +166,8 @@ export class ProjectsController {
 
   refreshVcs(req: Request, res: Response, next: NextFunction): void {
     try {
-      const project = repo.findById(req.params.id);
-      if (!project) throw AppError.notFound('Project');
+      const project = requireWorkspaceProject(req.params.id, workspaceProjectActorId(req), true, repo);
+      requireWorkspacePathUse(project.cwd, workspaceProjectActorId(req), repo, false);
       repo.updateVcs(project.id, probeFields(project.cwd));
       res.json(repo.findById(project.id)!);
     } catch (err) {
@@ -160,8 +177,8 @@ export class ProjectsController {
 
   getBranches(req: Request, res: Response, next: NextFunction): void {
     try {
-      const project = repo.findById(req.params.id);
-      if (!project) throw AppError.notFound('Project');
+      const project = requireWorkspaceProject(req.params.id, workspaceProjectActorId(req), false, repo);
+      requireWorkspacePathUse(project.cwd, workspaceProjectActorId(req), repo, false);
       const branches = listBranches(project.cwd);
       if (!branches) {
         // Not a git repo — return empty lists instead of 404.
@@ -174,10 +191,50 @@ export class ProjectsController {
     }
   }
 
+  shareOptions(req: Request, res: Response, next: NextFunction): void {
+    try {
+      const owner = workspaceProjectActorId(req);
+      const project = requireWorkspaceProject(req.params.id, owner, true, repo);
+      if (project.ownerUserId == null) throw AppError.conflict('Legacy project ownership requires a separate migration');
+      res.json(repo.listShareOptions(owner!));
+    } catch (error) { next(error); }
+  }
+
+  members(req: Request, res: Response, next: NextFunction): void {
+    try {
+      const project = requireWorkspaceProject(req.params.id, workspaceProjectActorId(req), true, repo);
+      if (project.ownerUserId == null) throw AppError.conflict('Legacy project ownership requires a separate migration');
+      res.json(repo.listMembers(project.id));
+    } catch (error) { next(error); }
+  }
+
+  grantMember(req: Request, res: Response, next: NextFunction): void {
+    try {
+      const userId = req.body?.userId;
+      if (!Number.isSafeInteger(userId) || userId < 1) throw AppError.badRequest('userId must be a positive integer');
+      const owner = workspaceProjectActorId(req);
+      if (owner === undefined) throw AppError.unauthorized();
+      repo.setMember(req.params.id, owner, userId, true);
+      res.status(201).json(repo.listMembers(req.params.id));
+    } catch (error) { next(error); }
+  }
+
+  revokeMember(req: Request, res: Response, next: NextFunction): void {
+    try {
+      const userId = Number(req.params.userId);
+      if (!Number.isSafeInteger(userId) || userId < 1) throw AppError.badRequest('userId must be a positive integer');
+      const owner = workspaceProjectActorId(req);
+      if (owner === undefined) throw AppError.unauthorized();
+      const removed = repo.setMember(req.params.id, owner, userId, false);
+      if (removed) appEvents.emit('workspace.project_access_revoked', { projectId: req.params.id, userId });
+      res.status(204).end();
+    } catch (error) { next(error); }
+  }
+
   checkout(req: Request, res: Response, next: NextFunction): void {
     try {
-      const project = repo.findById(req.params.id);
-      if (!project) throw AppError.notFound('Project');
+      const project = requireWorkspaceProject(req.params.id, workspaceProjectActorId(req), true, repo);
+      requireWorkspacePathUse(project.cwd, workspaceProjectActorId(req), repo, true);
 
       const body = (req.body ?? {}) as Record<string, unknown>;
       const { branch, stash, createBranch } = body;

@@ -16,13 +16,16 @@
  * shape built + passed, allowedMcpsJson wired) without touching a real
  * opencode.json or engine.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 
 import { runMigrations } from '../../database/migrations';
 import { setDb } from '../../database/db';
 import { AgentConfigsRepository } from '../../repositories/agent_configs_repository';
 
+import { createHumanApplierFixture, type HumanApplierFixture } from '../../__tests__/helpers/org_proposal_human_applier_fixture';
+import type { ExternalAdoptionApplyDeps, InstallCuratedMcpResult } from '../generators/external_discovery_generator';
+let humanFixture: HumanApplierFixture;
 const mockEnsureCuratedMcps = vi.fn();
 vi.mock('../opencode_engine', () => ({
   opencodeClient: {
@@ -37,10 +40,33 @@ function makeDb() {
   return db;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   setDb(makeDb());
+  humanFixture = await createHumanApplierFixture();
   mockEnsureCuratedMcps.mockReset();
 });
+
+afterEach(() => humanFixture?.dispose());
+
+async function installCuratedMcpForHuman(deps: ExternalAdoptionApplyDeps, input: Parameters<ExternalAdoptionApplyDeps['installCuratedMcp']>[0]): Promise<InstallCuratedMcpResult> {
+  await humanFixture.registerAll();
+  const proposal = await humanFixture.persist({
+    kind: 'external-adoption', risk: 'high', external: 1, title: 'Review exact controlled MCP dependency input',
+    changeJson: JSON.stringify({ candidateKind: 'mcp', ...input }),
+    provenanceJson: JSON.stringify({ source: 'controlled-test-fixture', stars: 0, downloads: 0,
+      lastUpdated: '2026-11-05', maintainer: 'fixture', license: 'MIT',
+      installCommand: input.installCommand ?? 'missing-command-negative-control' }),
+  });
+  let actual: InstallCuratedMcpResult | undefined;
+  humanFixture.registerProposalApplier('external-adoption', async (claimed) => {
+    const { candidateKind: _kind, ...reviewed } = JSON.parse(claimed.changeJson!) as Parameters<ExternalAdoptionApplyDeps['installCuratedMcp']>[0] & { candidateKind: string };
+    actual = await deps.installCuratedMcp(reviewed);
+    return { measurable: false, beforeSnapshotJson: actual.beforeSnapshotJson };
+  });
+  await humanFixture.apply(proposal);
+  if (!actual) throw new Error('Actual dependency did not return');
+  return actual;
+}
 
 describe('#1114 — buildRealExternalAdoptionDeps().installCuratedMcp', () => {
   it('builds a CuratedMcpServer from serverName + installCommand and ensures ONLY that one server (not the static catalog)', async () => {
@@ -52,7 +78,7 @@ describe('#1114 — buildRealExternalAdoptionDeps().installCuratedMcp', () => {
 
     const { buildRealExternalAdoptionDeps } = await import('../org_proposal_appliers_wiring');
     const deps = buildRealExternalAdoptionDeps();
-    const result = await deps.installCuratedMcp({
+    const result = await installCuratedMcpForHuman(deps, {
       serverName: 'weather-mcp',
       installCommand: 'npx -y @x/weather-mcp',
     });
@@ -75,7 +101,7 @@ describe('#1114 — buildRealExternalAdoptionDeps().installCuratedMcp', () => {
   it('throws when installCommand is missing — no ambiguous silent no-op install', async () => {
     const { buildRealExternalAdoptionDeps } = await import('../org_proposal_appliers_wiring');
     const deps = buildRealExternalAdoptionDeps();
-    await expect(deps.installCuratedMcp({ serverName: 'no-install-cmd' })).rejects.toThrow(
+    await expect(installCuratedMcpForHuman(deps, { serverName: 'no-install-cmd' })).rejects.toThrow(
       /installCommand/,
     );
     expect(mockEnsureCuratedMcps).not.toHaveBeenCalled();
@@ -97,7 +123,7 @@ describe('#1114 — buildRealExternalAdoptionDeps().installCuratedMcp', () => {
 
     const { buildRealExternalAdoptionDeps } = await import('../org_proposal_appliers_wiring');
     const deps = buildRealExternalAdoptionDeps();
-    const result = await deps.installCuratedMcp({
+    const result = await installCuratedMcpForHuman(deps, {
       serverName: 'weather-mcp',
       installCommand: 'npx -y @x/weather-mcp',
       agentConfigId: config.id,
@@ -134,7 +160,7 @@ describe('#1114 — buildRealExternalAdoptionDeps().installCuratedMcp', () => {
 
     const { buildRealExternalAdoptionDeps } = await import('../org_proposal_appliers_wiring');
     const deps = buildRealExternalAdoptionDeps();
-    await deps.installCuratedMcp({
+    await installCuratedMcpForHuman(deps, {
       serverName: 'weather-mcp',
       installCommand: 'npx -y @x/weather-mcp',
       agentConfigId: config.id,
@@ -154,7 +180,7 @@ describe('#1114 — buildRealExternalAdoptionDeps().installCuratedMcp', () => {
 
     const { buildRealExternalAdoptionDeps } = await import('../org_proposal_appliers_wiring');
     const deps = buildRealExternalAdoptionDeps();
-    const result = await deps.installCuratedMcp({
+    const result = await installCuratedMcpForHuman(deps, {
       serverName: 'weather-mcp',
       installCommand: 'npx -y @x/weather-mcp',
     });
@@ -172,7 +198,7 @@ describe('#1114 — buildRealExternalAdoptionDeps().installCuratedMcp', () => {
 
     const { buildRealExternalAdoptionDeps } = await import('../org_proposal_appliers_wiring');
     const deps = buildRealExternalAdoptionDeps();
-    const result = await deps.installCuratedMcp({
+    const result = await installCuratedMcpForHuman(deps, {
       serverName: 'weather-mcp',
       installCommand: 'npx -y @x/weather-mcp',
       agentConfigId: 'does-not-exist',
@@ -227,9 +253,8 @@ describe('C4-5 — refine-config durable apply revalidates against its tested ex
   }
 
   it('applies cleanly when the current target still matches the exact tested baseline and candidate bytes', async () => {
-    const { registerAllProposalAppliers } = await import('../org_proposal_appliers_wiring');
-    registerAllProposalAppliers();
-    const { applyProposal } = await import('../org_proposal_apply_service');
+    await humanFixture.registerAll();
+    const applyProposal = humanFixture.apply;
     const { AgentOrgProposalsRepository } = await import('../../repositories/agent_org_proposals_repository');
 
     const configsRepo = new AgentConfigsRepository();
@@ -258,9 +283,8 @@ describe('C4-5 — refine-config durable apply revalidates against its tested ex
   });
 
   it('refuses (never applies a stale winner) when the target has drifted since the experiment was tested', async () => {
-    const { registerAllProposalAppliers } = await import('../org_proposal_appliers_wiring');
-    registerAllProposalAppliers();
-    const { applyProposal } = await import('../org_proposal_apply_service');
+    await humanFixture.registerAll();
+    const applyProposal = humanFixture.apply;
     const { AgentOrgProposalsRepository } = await import('../../repositories/agent_org_proposals_repository');
 
     const configsRepo = new AgentConfigsRepository();
@@ -293,9 +317,8 @@ describe('C4-5 — refine-config durable apply revalidates against its tested ex
   });
 
   it("refuses when the proposal's own change_json no longer matches the exact tested candidate value", async () => {
-    const { registerAllProposalAppliers } = await import('../org_proposal_appliers_wiring');
-    registerAllProposalAppliers();
-    const { applyProposal } = await import('../org_proposal_apply_service');
+    await humanFixture.registerAll();
+    const applyProposal = humanFixture.apply;
     const { AgentOrgProposalsRepository } = await import('../../repositories/agent_org_proposals_repository');
 
     const configsRepo = new AgentConfigsRepository();
@@ -324,9 +347,8 @@ describe('C4-5 — refine-config durable apply revalidates against its tested ex
   });
 
   it('is unaffected when the refine-config proposal has NO experiment at all (an untested human edit)', async () => {
-    const { registerAllProposalAppliers } = await import('../org_proposal_appliers_wiring');
-    registerAllProposalAppliers();
-    const { applyProposal } = await import('../org_proposal_apply_service');
+    await humanFixture.registerAll();
+    const applyProposal = humanFixture.apply;
     const { AgentOrgProposalsRepository } = await import('../../repositories/agent_org_proposals_repository');
 
     const configsRepo = new AgentConfigsRepository();
@@ -357,10 +379,9 @@ describe('D2.5 — direct post-apply eligibility metadata', () => {
   ] as const)('refine-config $field emits $changeType metadata', async ({ field, value, changeType }) => {
     // Regression caught: an eligible existing-row mutation is applied but is
     // not enrolled under the approved prompt/tool lifecycle classification.
-    const { registerAllProposalAppliers } = await import('../org_proposal_appliers_wiring');
-    const { applyProposal } = await import('../org_proposal_apply_service');
+    const applyProposal = humanFixture.apply;
     const { AgentOrgProposalsRepository } = await import('../../repositories/agent_org_proposals_repository');
-    registerAllProposalAppliers();
+    await humanFixture.registerAll();
     const configsRepo = new AgentConfigsRepository();
     const profile = configsRepo.insert({ label: `metadata-${field}`, icon: 'x' });
     const proposal = await new AgentOrgProposalsRepository().createAsync({
@@ -379,10 +400,9 @@ describe('D2.5 — direct post-apply eligibility metadata', () => {
   it.each(['allowedSkillsJson', 'allowedMcpsJson'] as const)(
     'refine-config never enrolls protected %s mutations',
     async (field) => {
-      const { registerAllProposalAppliers } = await import('../org_proposal_appliers_wiring');
-      const { applyProposal } = await import('../org_proposal_apply_service');
+      const applyProposal = humanFixture.apply;
       const { AgentOrgProposalsRepository } = await import('../../repositories/agent_org_proposals_repository');
-      registerAllProposalAppliers();
+      await humanFixture.registerAll();
       const profile = new AgentConfigsRepository().insert({ label: `protected-${field}`, icon: 'x' });
       const proposal = await new AgentOrgProposalsRepository().createAsync({
         kind: 'refine-config', risk: 'high', status: 'proposed', title: `protected ${field}`,

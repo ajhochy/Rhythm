@@ -117,3 +117,26 @@ export function parseRepairProposalIds(json: string): string[] {
     return [];
   }
 }
+
+/** Known observed failure remains evidence while the exact restore is held for
+ * human review. No numeric score or successful revert is inferred. */
+export function isHeldPostApplyRegression(event: PostApplyEvent): boolean {
+  if (event.guardrailStatus !== 'tripped' || event.revertStatus !== 'revert_failed' || !event.alertPayloadJson) return false;
+  try {
+    const marker = JSON.parse(event.alertPayloadJson)?.observedRegression;
+    return marker?.version === 1 && marker.source === 'post-apply-guardrail' && marker.eventId === event.id &&
+      marker.proposalId === event.proposalId && marker.profileId === event.profileId;
+  } catch { return false; }
+}
+/** Fixed internal aliases only; SQLite D2 is local-only. Legacy reverted
+ * events retain their existing historical accounting. */
+export function postApplyObservedRegressionSql(alias: 'event' | 'reverted'): string {
+  const json = `CASE WHEN json_valid(${alias}.alert_payload_json) THEN ${alias}.alert_payload_json ELSE '{}' END`;
+  return `(${alias}.revert_status = 'reverted' OR (${alias}.guardrail_status = 'tripped'
+    AND ${alias}.revert_status = 'revert_failed'
+    AND json_extract(${json}, '$.observedRegression.version') = 1
+    AND json_extract(${json}, '$.observedRegression.source') = 'post-apply-guardrail'
+    AND json_extract(${json}, '$.observedRegression.eventId') = ${alias}.id
+    AND json_extract(${json}, '$.observedRegression.proposalId') = ${alias}.proposal_id
+    AND json_extract(${json}, '$.observedRegression.profileId') = ${alias}.profile_id))`;
+}

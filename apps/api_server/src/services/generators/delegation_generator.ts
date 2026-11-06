@@ -1,3 +1,4 @@
+import { assertActiveOrgProposalApplicationContext } from '../org_proposal_apply_service';
 /**
  * delegation_generator.ts — #825 (org-optimizer-09)
  *
@@ -41,6 +42,8 @@
  */
 
 import { AppError } from '../../errors/app_error';
+import { getDb } from '../../database/db';
+import { projectAgentProfileAfterWrite, isProjectionSettled } from '../agent_profile_projection_service';
 import {
   AgentConfigsRepository,
   agentConfigExecutionBlockReason,
@@ -291,6 +294,7 @@ export function registerDelegationApplier(
   const configsRepo = deps.configsRepo ?? new AgentConfigsRepository();
 
   const applier: ProposalApplier = (proposal: AgentOrgProposal): ProposalApplyResult => {
+    assertActiveOrgProposalApplicationContext(proposal);
     const payload = parseChangePayload(proposal.changeJson);
     if (!payload) {
       throw AppError.badRequest('delegation proposal change_json is malformed or missing');
@@ -326,9 +330,27 @@ export function registerDelegationApplier(
       nextDelegates.add(targetId);
     }
 
-    configsRepo.update(manager.id, {
-      allowedDelegatesJson: JSON.stringify([...nextDelegates]),
-    });
+    // Local agent profiles have one synchronous SQLite target writer. Win its
+    // exact revision and verify the complete SQL successor before projection.
+    const db = getDb(); const nextValue = JSON.stringify([...nextDelegates]);
+    const stable = (value: unknown) => JSON.stringify(value && typeof value === 'object'
+      ? Object.entries(value).sort(([a], [b]) => a.localeCompare(b)) : value);
+    db.transaction(() => {
+      assertActiveOrgProposalApplicationContext(proposal);
+      if (getDb() !== db) throw AppError.conflict('delegation database context retired');
+      const before = db.prepare('SELECT * FROM agent_configs WHERE id=?').get(manager.id) as Record<string, unknown> | undefined;
+      if (!before || before.revision !== manager.revision || before.allowed_delegates_json !== manager.allowedDelegatesJson ||
+          !configsRepo.update(manager.id, { allowedDelegatesJson: nextValue }, manager.revision))
+        throw AppError.conflict('delegation target revision changed before apply');
+      assertActiveOrgProposalApplicationContext(proposal);
+      const after = db.prepare('SELECT * FROM agent_configs WHERE id=?').get(manager.id) as Record<string, unknown> | undefined;
+      if (getDb() !== db || !after || stable(after) !== stable({ ...before, allowed_delegates_json: nextValue,
+          revision: manager.revision + 1, updated_at: after.updated_at })) throw AppError.conflict('delegation target postimage changed during apply');
+    }).immediate();
+    const updated = configsRepo.getById(manager.id);
+    const projection = updated ? projectAgentProfileAfterWrite(updated, 'config-update') : { kind: 'missing' as const };
+    if (!isProjectionSettled(projection)) return { measurable: false, beforeSnapshotJson,
+      targetProjectionHold: `Profile projection ${projection.kind}; operator reconciliation is required` };
 
     return {
       measurable: false,

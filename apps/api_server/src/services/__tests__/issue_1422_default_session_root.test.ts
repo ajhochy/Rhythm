@@ -9,6 +9,11 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import Database from 'better-sqlite3';
+import { setDb } from '../../database/db';
+import { runMigrations } from '../../database/migrations';
+import { ProjectsRepository } from '../../repositories/projects_repository';
+
 import type { NextFunction, Request, Response } from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -51,6 +56,8 @@ function fakeRequest(init: FakeRequestInit = {}): Request {
     headers['x-rhythm-project-id'] = init.projectHeader;
   }
   return {
+    // This middleware runs after verified mobile-device authentication.
+    mobileDevice: { userId: 7 },
     body: init.body ?? {},
     method: 'GET',
     path: '/mobile-gateway/chat-catalog',
@@ -69,11 +76,26 @@ function runScope(req: Request, projects: { findById: (id: string) => Project | 
   return { failure, scope: req.mobileProject };
 }
 
+function installDefaultRootDatabase(projectRoot: string) {
+  const db = new Database(':memory:');
+  const previousDb = setDb(db);
+  try {
+    runMigrations(db);
+    db.prepare('INSERT INTO users (id,name,email) VALUES (?,?,?)').run(7, 'Mobile fixture owner', 'mobile-default@fixture.invalid');
+    db.prepare('INSERT INTO projects (id,name,cwd,created_at,owner_user_id) VALUES (?,?,?,?,?)')
+      .run('registered-project', 'Registered', projectRoot, '2026-11-05T00:00:00Z', 7);
+  } catch (error) {
+    setDb(previousDb); db.close(); throw error;
+  }
+  return () => { setDb(previousDb); db.close(); };
+}
+
 describe('issue-1422: default session root for project-less mobile sessions', () => {
   let boundary: string;
   let defaultRoot: string;
   let projectRoot: string;
   let outside: string;
+  let restoreDatabase: (() => void) | undefined;
   const noProjects = { findById: () => null };
 
   beforeEach(() => {
@@ -91,9 +113,11 @@ describe('issue-1422: default session root for project-less mobile sessions', ()
     // A symlink that escapes the default root — canonicalization must catch it.
     symlinkSync(outside, join(defaultRoot, 'escape'));
     mockDefaultRoot = defaultRoot;
+    restoreDatabase = installDefaultRootDatabase(projectRoot);
   });
 
   afterEach(() => {
+    restoreDatabase?.(); restoreDatabase = undefined;
     rmSync(boundary, { recursive: true, force: true });
   });
 
@@ -111,17 +135,9 @@ describe('issue-1422: default session root for project-less mobile sessions', ()
   });
 
   it('issue-1422-c2: an explicit project id still resolves to that project real root', () => {
-    const project: Project = {
-      id: 'registered-project',
-      name: 'Registered',
-      cwd: projectRoot,
-      icon: null,
-      archivedAt: null,
-    } as unknown as Project;
-
     const { failure, scope } = runScope(
       fakeRequest({ projectHeader: 'registered-project' }),
-      { findById: (id) => (id === 'registered-project' ? project : null) },
+      new ProjectsRepository(),
     );
 
     expect(failure).toBeUndefined();

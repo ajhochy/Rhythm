@@ -317,7 +317,7 @@ function baseItems(status: Partial<Record<keyof typeof sectionIds, string>> = {}
     { id: sectionIds.modelRouting, title: 'Model routing', subtitle: status.modelRouting ?? 'Grid policy, last decision, live models' },
     { id: sectionIds.mcp, title: 'MCP servers', subtitle: status.mcp ?? 'Workspace tool connections and status' },
     // ponytail: Auto-promotion stays here for now; it may belong with the Skills tool.
-    { id: sectionIds.autoPromotion, title: 'Auto-promotion', subtitle: status.autoPromotion ?? 'Workspace eligibility and confirmation gates', badge: badges.autoPromotion },
+    { id: sectionIds.autoPromotion, title: 'Auto-promotion', subtitle: status.autoPromotion ?? 'Human approval for every improvement', badge: badges.autoPromotion },
     { id: sectionIds.behavior, title: 'Behavior', subtitle: status.behavior ?? 'Destructive-tool confirmation policy' },
     { id: sectionIds.keybindings, title: 'Keybindings', subtitle: status.keybindings ?? 'Desktop keyboard shortcuts' },
     { id: sectionIds.runtime, title: 'Runtime / OpenCode server', subtitle: status.runtime ?? 'Desktop-local API and engine endpoints' },
@@ -380,45 +380,13 @@ type AutoPromotionSettingsProps = {
   reportError: (message: string) => void;
 };
 
-export function AutoPromotionSettings({ state, loading, error, reload, reportError }: AutoPromotionSettingsProps) {
-  const gateway = useGateway();
-  const [confirm, setConfirm] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const enabled = state?.state.autoPromotionEnabled ?? false;
-  const canEnable = Boolean(state?.availability && state.state.autoPromotionEligible && state.state.totalRegressions === 0);
-  const unavailable = Boolean(error && !state);
-  const badge = unavailable ? 'Unavailable' : !state ? 'Checking' : enabled ? 'Enabled' : 'Disabled';
-  const blockedTitle = unavailable
-    ? 'Auto-promotion service is unreachable. Retry the service check.'
-    : !state
-      ? 'Checking the auto-promotion service.'
-      : !state.availability
-        ? 'Auto-promotion is unavailable for this workspace.'
-        : !state.state.autoPromotionEligible
-          ? 'This workspace is not eligible for auto-promotion.'
-          : state.state.totalRegressions > 0
-            ? 'Resolve recorded regressions before enabling auto-promotion.'
-            : undefined;
-  const submit = async () => {
-    setConfirm(false);
-    setSubmitting(true);
-    let failed = false;
-    try {
-      await gateway.domains.autoPromotion!.setEnabled(!enabled);
-    } catch (err) {
-      failed = true;
-      reportError(err instanceof Error ? err.message : 'Auto-promotion update failed');
-    }
-    await reload(!failed);
-    setSubmitting(false);
-  };
+export function AutoPromotionSettings({ state, loading, error, reload }: AutoPromotionSettingsProps) {
   return <div className="auto-promotion-card" data-testid="auto-promotion-settings">
-    <header><div><p>Verified changes may be promoted automatically only when the organization is eligible.</p></div><span className={`kind-badge${enabled ? ' active' : ''}${unavailable ? ' unavailable' : ''}`}>{badge}</span></header>
-    {loading && !state && <p role="status">Checking auto-promotion state…</p>}
+    <header><div><p>Every proposed improvement needs your approval. Generation and evaluation can continue automatically.</p></div><span className="kind-badge">Human approval required</span></header>
+    <p>Review each proposed change in the Review Queue before it takes effect.</p>
+    {loading && !state && <p role="status">Loading review history…</p>}
     {error && <div className="auto-promotion-error" role="alert"><span aria-hidden="true">!</span><p>{error}</p><button className="secondary-button" type="button" onClick={() => void reload()}>Retry</button></div>}
-    {state && <dl className="agent-settings-property-list"><div><dt>Availability</dt><dd>{state.availability ? 'Available' : 'Unavailable'}</dd></div><div><dt>Eligibility</dt><dd>{state.state.autoPromotionEligible ? 'Eligible' : 'Not eligible'}</dd></div><div><dt>Verified changes</dt><dd>{state.state.totalVerified} / {state.state.trustThreshold}</dd></div><div><dt>Regressions</dt><dd>{state.state.totalRegressions}</dd></div>{state.state.enabledAt && <div><dt>Enabled</dt><dd>{state.state.enabledAt}</dd></div>}</dl>}
-    <footer><button className={enabled ? 'danger-button' : 'primary-button'} type="button" disabled={submitting || loading || !enabled && !canEnable} title={!enabled && !canEnable ? blockedTitle : undefined} onClick={() => setConfirm(true)} data-testid="auto-promotion-toggle">{enabled ? 'Disable' : 'Enable'}</button></footer>
-    <FocusDialog open={confirm} onClose={() => setConfirm(false)} title={enabled ? 'Disable auto-promotion?' : 'Enable auto-promotion?'} description={enabled ? 'Disable is an emergency stop. The server requires your explicit acknowledgement.' : 'Verified changes may be promoted automatically when eligibility is maintained.'} testId="auto-promotion-dialog"><div className="dialog-actions"><button className="secondary-button" type="button" onClick={() => setConfirm(false)} data-testid="auto-promotion-cancel">Cancel</button><button className={enabled ? 'danger-button' : 'primary-button'} type="button" onClick={() => void submit()} data-testid="auto-promotion-confirm">Confirm</button></div></FocusDialog>
+    {state && <dl className="agent-settings-property-list"><div><dt>Application policy</dt><dd>Human approval</dd></div><div><dt>Verified changes</dt><dd>{state.state.totalVerified}</dd></div><div><dt>Regressions</dt><dd>{state.state.totalRegressions}</dd></div></dl>}
   </div>;
 }
 
@@ -440,7 +408,7 @@ export function FixtureAgentSettingsTool({ Frame }: AgentSettingsToolProps) {
   const content = (id: string) => {
     switch (id) {
       case sectionIds.autoPromotion:
-        return <><SectionIntro scope="Workspace">Auto-promotion is controlled by workspace eligibility and always requires an explicit confirmation.</SectionIntro><GapNotice place="a signed-in live workspace">This fixture cannot read or change auto-promotion.</GapNotice></>;
+        return <><SectionIntro scope="Workspace">Every proposed improvement requires human approval. This section shows historical review metrics.</SectionIntro><GapNotice place="a signed-in live workspace">This fixture cannot read the review history.</GapNotice></>;
       case sectionIds.accounts:
         return <><SectionIntro scope="Desktop local">Provider authorization is stored by the local OpenCode runtime.</SectionIntro><GapNotice place="a signed-in live workspace">The fixture cannot call the existing account authorization endpoints.</GapNotice><HermesAccountsSettings /></>;
       case sectionIds.modelRouting:
@@ -1102,9 +1070,7 @@ export function LiveSettingsTool({ Frame }: AgentSettingsToolProps) {
     ? 'Administrator access required'
     : autoPromotionError
     ? 'Unavailable'
-    : autoPromotionState
-      ? `${autoPromotionState.state.autoPromotionEnabled ? 'Enabled' : 'Disabled'} · ${autoPromotionState.state.autoPromotionEligible ? 'Eligible' : 'Not eligible'}`
-      : 'Checking status…';
+    : 'Human approval required';
   const items = baseItems({
     autoPromotion: autoPromotionSummary,
     accounts: accountsError || `${connectedAccounts} connected · ${allAccounts.length} available${staleAccounts ? ` · ${staleAccounts} need re-authorization` : ''}`,
@@ -1343,8 +1309,8 @@ export function LiveSettingsTool({ Frame }: AgentSettingsToolProps) {
   const view = (id: string): SettingsView | null => {
     switch (id) {
       case sectionIds.autoPromotion: return { kind: 'form', content: canManageAutoPromotion
-        ? <><SectionIntro scope="Workspace">The server enforces administrator access, eligibility, regression checks, and explicit confirmation.</SectionIntro><AutoPromotionSettings state={autoPromotionState} loading={autoPromotionLoading} error={autoPromotionError} reload={loadAutoPromotion} reportError={setAutoPromotionError} /></>
-        : <><SectionIntro scope="Workspace">Auto-promotion is an organization-wide autonomy setting.</SectionIntro><p role="status">Administrator access required to view or change auto-promotion.</p></> };
+        ? <><SectionIntro scope="Workspace">Administrators can view historical review metrics. Every proposed improvement requires separate human approval.</SectionIntro><AutoPromotionSettings state={autoPromotionState} loading={autoPromotionLoading} error={autoPromotionError} reload={loadAutoPromotion} reportError={setAutoPromotionError} /></>
+        : <><SectionIntro scope="Workspace">Every proposed improvement requires separate human approval.</SectionIntro><p role="status">Administrator access required to view historical review metrics.</p></> };
       case sectionIds.accounts: return accountsView();
       case sectionIds.models: return { kind: 'form', content: modelsInspector() };
       case sectionIds.modelRouting: return { kind: 'columns', columns: modelRouting.columns() };

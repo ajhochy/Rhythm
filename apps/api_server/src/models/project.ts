@@ -1,5 +1,7 @@
 export interface Project {
   id: string;
+  /** NULL preserves historical local catalog behavior. Set only for new private rows. */
+  ownerUserId?: number | null;
   name: string;
   cwd: string;
   icon: string | null;

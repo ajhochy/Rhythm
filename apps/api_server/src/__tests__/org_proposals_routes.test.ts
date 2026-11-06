@@ -28,9 +28,8 @@
  *    required security note fields.
  *  - issue-826-c6: approve re-validates change_json at apply time and
  *    rejects (4xx, no status change) when the validator reports invalid.
- *  - issue-826-c7: endpoints respect the AGENT_LOCAL bypass (no bearer token
- *    required when AGENT_LOCAL=true), matching the existing agent-webhooks
- *    posture.
+ *  - issue-826-c7: AGENT_LOCAL review still requires explicit authenticated
+ *    identity; approval additionally requires signed human authority.
  *  - issue-857-c7: POST /agent-org-proposals/:id/revert undoes an `active`
  *    proposal (restores the live agent_configs scope + sets status=reverted);
  *    refused (4xx, no status change) for a proposal not currently `active`.
@@ -38,10 +37,14 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
+import { chmodSync, mkdtempSync, realpathSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import type { AgentOrgProposalsRepository as AgentOrgProposalsRepositoryType } from '../repositories/agent_org_proposals_repository';
 import type { AgentConfigsRepository as AgentConfigsRepositoryType } from '../repositories/agent_configs_repository';
 import { startTestServer } from './helpers/real_server';
+import { createOrgProposalRouteHuman, type OrgProposalRouteHuman } from './helpers/org_proposal_route_human';
 
 function makeDb() {
   const db = new Database(':memory:');
@@ -54,6 +57,9 @@ describe('issue-826: human-gate review queue API', () => {
   let repo: AgentOrgProposalsRepositoryType;
   let baseUrl: string;
   let closeServer: () => Promise<void>;
+  let humanHeaders: Record<string, string>;
+  let humanUserId: number;
+  let humanProof: OrgProposalRouteHuman;
 
   /**
    * Fixture only: place a proposal directly in the durable post-apply state.
@@ -80,24 +86,62 @@ describe('issue-826: human-gate review queue API', () => {
     const { AgentOrgProposalsRepository } = await import(
       '../repositories/agent_org_proposals_repository'
     );
-    const { createApp } = await import('../app');
 
     db = makeDb();
     runMigrations(db);
     setDb(db);
     repo = new AgentOrgProposalsRepository(db);
+    const { UsersRepository } = await import('../repositories/users_repository');
+    const { SessionsRepository } = await import('../repositories/sessions_repository');
+    humanProof = await createOrgProposalRouteHuman();
+    const human = new UsersRepository().create({
+      name: 'Queue human reviewer', email: 'queue-human@example.invalid', role: 'admin',
+    });
+    humanUserId = human.id;
+    const session = await new SessionsRepository().createAsync(human.id);
+    humanHeaders = { Authorization: `Bearer ${session.token}`, ...humanProof.capabilityHeader };
+    const { createApp } = await import('../app');
 
     ({ baseUrl, close: closeServer } = await startTestServer(createApp()));
   });
 
   afterEach(async () => {
     await closeServer();
+    humanProof?.restore();
     vi.restoreAllMocks();
     vi.doUnmock('../services/post_apply_lifecycle');
     vi.doUnmock('../services/org_proposal_measure');
     vi.unstubAllEnvs();
     vi.resetModules();
   });
+
+  async function signedApproval(
+    proposalId: string,
+    body: Record<string, unknown> = {},
+    headers = humanHeaders,
+  ): Promise<RequestInit> {
+    const proposal = await repo.findByIdAsync(proposalId);
+    if (!proposal) throw new Error('Signed approval fixture proposal is missing');
+    const decision = await humanProof.displayedDecision(baseUrl, headers, proposalId, {
+      status: proposal.status,
+    });
+    return {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, ...decision }),
+    };
+  }
+
+  async function prepareRollbackProfile(configId: string) {
+    expect(realpathSync(tmpdir()).startsWith('/private/tmp/')).toBe(true);
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'route-rollback-'))); chmodSync(home, 0o700);
+    vi.stubEnv('HOME', home); expect(homedir(), 'Rollback routes require --pool=forks').toBe(home);
+    vi.stubEnv('RHYTHM_QUALIFICATION_FIXTURE_MANIFEST', ''); vi.stubEnv('VITEST', ''); vi.stubEnv('NODE_ENV', 'development');
+    const config = new (await import('../repositories/agent_configs_repository')).AgentConfigsRepository().getById(configId);
+    expect(config).toBeTruthy();
+    expect((await import('../services/opencode_agent_writer')).writeAgentProfileFile(config!)).toBe('written');
+    // Exact synthetic root retained for parent custody; no deletion.
+  }
 
   it('issue-826-c1: GET ?status=proposed lists only proposed rows (low-risk applied row excluded)', async () => {
     // Bug this catches: a naive `SELECT *` with no status filter, or a filter
@@ -117,7 +161,7 @@ describe('issue-826: human-gate review queue API', () => {
     });
     forceApplied(lowRisk.id);
 
-    const res = await fetch(`${baseUrl}/agent-org-proposals?status=proposed`);
+    const res = await fetch(`${baseUrl}/agent-org-proposals?status=proposed`, { headers: humanHeaders });
     expect(res.status).toBe(200);
     const body = (await res.json()) as Array<{ kind: string; status: string }>;
     expect(body).toHaveLength(1);
@@ -172,7 +216,7 @@ describe('issue-826: human-gate review queue API', () => {
       }
     }
 
-    const res = await fetch(`${baseUrl}/agent-org-proposals?status=proposed`);
+    const res = await fetch(`${baseUrl}/agent-org-proposals?status=proposed`, { headers: humanHeaders });
     expect(res.status).toBe(200);
     const body = (await res.json()) as Array<{ id: string; experimentSummary: { calibrationStatus: string; calibratedConfidence: number | null } }>;
     expect(body.map((p) => p.id)).toEqual([high.id, low.id, uncalibrated.id, uncalibratedOlder.id]);
@@ -183,7 +227,7 @@ describe('issue-826: human-gate review queue API', () => {
 
   it('issue-826-c2/#1175-c19: approve records the authenticated actor and ignores hostile reviewer input', async () => {
     // Exercise the real session middleware even though the suite otherwise
-    // keeps AGENT_LOCAL enabled to preserve its dedicated bypass coverage.
+    // keeps AGENT_LOCAL enabled for local queue and human-authority coverage.
     await closeServer();
     const [
       { default: express },
@@ -225,14 +269,10 @@ describe('issue-826: human-gate review queue API', () => {
       changeJson: JSON.stringify({ agentSlug: 'facilities-specialist' }),
     });
 
-    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${session.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ decidedByUserId: actor.id + 1000 }),
-    });
+    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`,
+      await signedApproval(proposal.id, { decidedByUserId: actor.id + 1000 }, {
+        ...humanHeaders, Authorization: `Bearer ${session.token}`,
+      }));
 
     expect(res.status).toBe(200);
     const body = (await res.json()) as { status: string; decidedByUserId: number };
@@ -253,7 +293,7 @@ describe('issue-826: human-gate review queue API', () => {
     });
 
     const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/reject`, {
-      method: 'POST',
+      method: 'POST', headers: humanHeaders,
     });
 
     expect(res.status).toBe(200);
@@ -289,6 +329,7 @@ describe('issue-826: human-gate review queue API', () => {
       // Regression caught: post-commit enrollment failure reaches next(err),
       // returning 500 even though the proposal and target mutation committed.
       await closeServer();
+      humanProof.restore();
       vi.resetModules();
       const secret = `injected-lifecycle-secret-${lane}`;
       const finalize = vi.fn().mockRejectedValue(new Error(secret));
@@ -304,7 +345,6 @@ describe('issue-826: human-gate review queue API', () => {
 
       const { setDb } = await import('../database/db');
       const { runMigrations } = await import('../database/migrations');
-      const { createApp } = await import('../app');
       const { AgentConfigsRepository } = await import('../repositories/agent_configs_repository');
       const { AgentOrgProposalsRepository } = await import('../repositories/agent_org_proposals_repository');
       const { registerAllProposalAppliers } = await import('../services/org_proposal_appliers_wiring');
@@ -315,6 +355,16 @@ describe('issue-826: human-gate review queue API', () => {
       runMigrations(db);
       setDb(db);
       repo = new AgentOrgProposalsRepository(db);
+      const { UsersRepository } = await import('../repositories/users_repository');
+      const { SessionsRepository } = await import('../repositories/sessions_repository');
+      humanProof = await createOrgProposalRouteHuman();
+      const human = new UsersRepository().create({
+        name: 'Queue human reviewer', email: 'queue-human@example.invalid', role: 'admin',
+      });
+      humanUserId = human.id;
+      const session = await new SessionsRepository().createAsync(human.id);
+      humanHeaders = { Authorization: `Bearer ${session.token}`, ...humanProof.capabilityHeader };
+      const { createApp } = await import('../app');
       registerAllProposalAppliers();
       ({ baseUrl, close: closeServer } = await startTestServer(createApp()));
 
@@ -335,9 +385,7 @@ describe('issue-826: human-gate review queue API', () => {
         changeJson: JSON.stringify(change(config.id)),
       });
 
-      const response = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, {
-        method: 'POST',
-      });
+      const response = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, await signedApproval(proposal.id));
 
       expect(response.status).toBe(200);
       expect((await response.json()) as { status: string }).toMatchObject({ status: expectedStatus });
@@ -367,9 +415,7 @@ describe('issue-826: human-gate review queue API', () => {
       // provenanceJson intentionally omitted
     });
 
-    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, {
-      method: 'POST',
-    });
+    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, await signedApproval(proposal.id));
 
     expect(res.status).toBeGreaterThanOrEqual(400);
     expect(res.status).toBeLessThan(500);
@@ -388,9 +434,7 @@ describe('issue-826: human-gate review queue API', () => {
       // provenanceJson (security note) intentionally omitted
     });
 
-    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, {
-      method: 'POST',
-    });
+    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, await signedApproval(proposal.id));
 
     expect(res.status).toBeGreaterThanOrEqual(400);
     expect(res.status).toBeLessThan(500);
@@ -413,9 +457,7 @@ describe('issue-826: human-gate review queue API', () => {
       changeJson: JSON.stringify({ notAValidField: true }),
     });
 
-    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, {
-      method: 'POST',
-    });
+    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, await signedApproval(proposal.id));
 
     expect(res.status).toBeGreaterThanOrEqual(400);
     expect(res.status).toBeLessThan(500);
@@ -424,7 +466,7 @@ describe('issue-826: human-gate review queue API', () => {
     expect(stored?.status).toBe('proposed');
   });
 
-  it('issue-826-c7: AGENT_LOCAL bypass — no bearer token required for queue endpoints', async () => {
+  it('issue-826-c7: authenticated local queue reads/rejection work while approval requires human authority', async () => {
     const proposal = await repo.createAsync({
       kind: 'create-agent',
       risk: 'high',
@@ -432,11 +474,30 @@ describe('issue-826: human-gate review queue API', () => {
       dedupKey: 'create-agent:local-bypass',
     });
 
-    const listRes = await fetch(`${baseUrl}/agent-org-proposals?status=proposed`);
+    const listRes = await fetch(`${baseUrl}/agent-org-proposals?status=proposed`, { headers: humanHeaders });
     expect(listRes.status).toBe(200);
+    const listWithoutIdentity = await fetch(`${baseUrl}/agent-org-proposals?status=proposed`);
+    expect(listWithoutIdentity.status).toBe(401);
+    for (const action of ['reject', 'revert']) {
+      const withoutIdentity = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/${action}`, {
+        method: 'POST',
+      });
+      expect(withoutIdentity.status).toBe(401);
+    }
+    expect((await repo.findByIdAsync(proposal.id))?.status).toBe('proposed');
+
+    const approveWithoutIdentity = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, {
+      method: 'POST',
+    });
+    expect(approveWithoutIdentity.status).toBe(401);
+    const approveWithoutCapability = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, {
+      method: 'POST', headers: { Authorization: humanHeaders.Authorization },
+    });
+    expect(approveWithoutCapability.status).toBe(403);
+    expect((await repo.findByIdAsync(proposal.id))?.status).toBe('proposed');
 
     const rejectRes = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/reject`, {
-      method: 'POST',
+      method: 'POST', headers: humanHeaders,
     });
     expect(rejectRes.status).toBe(200);
   });
@@ -466,14 +527,21 @@ describe('issue-826: human-gate review queue API', () => {
     await repo.updateStatusAsync(proposal.id, 'measuring');
     await repo.updateStatusAsync(proposal.id, 'active');
 
+    const before=(await repo.findByIdAsync(proposal.id))!;
+    const displayed=await fetch(`${baseUrl}/agent-org-proposals?status=active`,{headers:humanHeaders}).then(response=>response.json()) as Array<Record<string,unknown>>;
+    const row=displayed.find(item=>item.id===proposal.id)!;
+    expect(row.humanRollbackChallenge).toBeNull();
+    expect(row.rollbackUnavailableReason).toBe('rollback-unverifiable-scope-snapshot');
+    expect(row.rollbackUnavailableMessage).toBe('The previous state was not recorded completely, so it cannot be restored safely.');
     const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/revert`, {
-      method: 'POST',
+      method: 'POST', headers: humanHeaders,
     });
 
     expect(res.status).toBe(409);
-    expect(await res.text()).toMatch(/operator reconciliation is required/i);
+    expect(await res.json()).toMatchObject({error:{code:'CONFLICT',message:'rollback-unverifiable-scope-snapshot'}});
 
     const stored = await repo.findByIdAsync(proposal.id);
+    expect(stored).toEqual(before);
     expect(stored?.status).toBe('active');
 
     const unchangedConfig = configsRepo.getById(config.id);
@@ -507,7 +575,7 @@ describe('issue-826: human-gate review queue API', () => {
     expect(configsRepo.getById(config.id)?.allowedMcpsJson).toBe(JSON.stringify(['gitnexus', 'rhythm']));
     expect((await repo.findByIdAsync(proposal.id))?.status).toBe('proposed');
 
-    const listRes = await fetch(`${baseUrl}/agent-org-proposals?status=proposed`);
+    const listRes = await fetch(`${baseUrl}/agent-org-proposals?status=proposed`, { headers: humanHeaders });
     expect(listRes.status).toBe(200);
 
     expect(configsRepo.getById(config.id)?.allowedMcpsJson).toBe(JSON.stringify(['gitnexus', 'rhythm']));
@@ -543,9 +611,7 @@ describe('issue-826: human-gate review queue API', () => {
       dedupKey: 'w1-routes:prune-scope:approve-applies',
     });
 
-    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, {
-      method: 'POST',
-    });
+    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, await signedApproval(proposal.id));
 
     expect(res.status).toBe(200);
     const body = (await res.json()) as { status: string; beforeSnapshotJson: string | null };
@@ -610,7 +676,7 @@ describe('issue-826: human-gate review queue API', () => {
         return originalPair.apply(this, args);
       });
 
-    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, { method: 'POST' });
+    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, await signedApproval(proposal.id));
 
     expect(res.status).toBe(200);
     expect(events.slice(0, 2)).toEqual(['claim', 'atomic-pair']);
@@ -638,7 +704,7 @@ describe('issue-826: human-gate review queue API', () => {
       dedupKey: 'w1:claim-failure',
     });
 
-    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, { method: 'POST' });
+    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, await signedApproval(proposal.id));
 
     expect(res.status).toBe(500);
     expect(configsRepo.getById(config.id)?.allowedMcpsJson).toBe(before);
@@ -710,7 +776,7 @@ describe('issue-826: human-gate review queue API', () => {
       END
     `).run();
 
-    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, { method: 'POST' });
+    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, await signedApproval(proposal.id));
 
     expect(res.status).toBe(500);
     expect((configsRepo.getById(config.id) as unknown as Record<string, unknown> | null)?.[field]).toBe(prior);
@@ -721,7 +787,7 @@ describe('issue-826: human-gate review queue API', () => {
     expect(measureSpy).not.toHaveBeenCalled();
   });
 
-  it('W1: local approval atomically binds sentinel actor, exact change, and snapshot', async () => {
+  it('W1: human approval atomically binds authenticated actor, exact change, and snapshot', async () => {
     const { registerAllProposalAppliers } = await import('../services/org_proposal_appliers_wiring');
     registerAllProposalAppliers();
     const { AgentConfigsRepository } = await import('../repositories/agent_configs_repository');
@@ -740,19 +806,19 @@ describe('issue-826: human-gate review queue API', () => {
       'claimScopeApprovedWithSnapshotAsync',
     );
 
-    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, { method: 'POST' });
+    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, await signedApproval(proposal.id));
 
     expect(res.status).toBe(200);
     expect(claimSpy).toHaveBeenCalledWith(expect.objectContaining({
       id: proposal.id,
-      decidedByUserId: 0,
+      decidedByUserId: humanUserId,
       expectedRevision: proposal.revision,
       expectedKind: 'prune-scope',
       expectedChangeJson: exactChangeJson,
       beforeSnapshotJson: expect.stringContaining('scope-delta-v2'),
     }));
     const stored = await repo.findByIdAsync(proposal.id);
-    expect(stored?.decidedByUserId).toBe(0);
+    expect(stored?.decidedByUserId).toBe(humanUserId);
     expect(stored?.changeJson).toBe(exactChangeJson);
     expect(stored?.beforeSnapshotJson).toContain('scope-delta-v2');
   });
@@ -774,7 +840,7 @@ describe('issue-826: human-gate review queue API', () => {
       changeJson: exactChangeJson, dedupKey: 'w1:blocked-projection-route',
     });
 
-    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, { method: 'POST' });
+    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, await signedApproval(proposal.id));
 
     // W1 package C: the projection AND its compensating projection are both
     // blocked, so the atomic inverse restores the exact prior target bytes and
@@ -786,7 +852,7 @@ describe('issue-826: human-gate review queue API', () => {
     const settled = await repo.findByIdAsync(proposal.id);
     expect(settled).toMatchObject({
       status: 'reconciliation-required',
-      decidedByUserId: 0,
+      decidedByUserId: humanUserId,
       changeJson: exactChangeJson,
     });
     expect(settled?.reconciliationReason).toMatch(/compensating projection/);
@@ -828,9 +894,10 @@ describe('issue-826: human-gate review queue API', () => {
       dedupKey: 'w1:concurrent-approval',
     });
 
+    const approval = await signedApproval(proposal.id);
     const responses = await Promise.all([
-      fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, { method: 'POST' }),
-      fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, { method: 'POST' }),
+      fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, approval),
+      fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, approval),
     ]);
 
     expect(responses.map((response) => response.status).sort()).toEqual([200, 409]);
@@ -862,7 +929,7 @@ describe('issue-826: human-gate review queue API', () => {
       dedupKey: 'w1:duplicate-current',
     });
 
-    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, { method: 'POST' });
+    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, await signedApproval(proposal.id));
 
     expect(res.status).toBe(400);
     expect(await res.text()).toMatch(/duplicate current entries/i);
@@ -877,7 +944,7 @@ describe('issue-826: human-gate review queue API', () => {
     const { createScopeDeltaV2Snapshot } = await import('../services/org_proposal_apply');
     const configsRepo = new AgentConfigsRepository();
     const prior = JSON.stringify(['x', 'y']);
-    const config = configsRepo.insert({ label: 'Route revert', icon: 'shield', allowedMcpsJson: prior });
+    const config = configsRepo.insert({ label: 'Route revert', icon: 'shield', isAgent: true, systemPrompt: 'Safely verify the reviewed scope.', allowedMcpsJson: prior });
     const exactChangeJson = JSON.stringify({ agentConfigId: config.id, field: 'allowedMcpsJson', remove: ['x'] });
     const snapshot = createScopeDeltaV2Snapshot(config.id, 'allowedMcpsJson', prior, ['x'], 'prune-scope', exactChangeJson);
     configsRepo.update(config.id, { allowedMcpsJson: snapshot.expectedAppliedValue });
@@ -890,7 +957,9 @@ describe('issue-826: human-gate review queue API', () => {
     await repo.updateStatusAsync(proposal.id, 'measuring');
     await repo.updateStatusAsync(proposal.id, 'active');
 
-    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/revert`, { method: 'POST' });
+    await prepareRollbackProfile(config.id);
+    const rollbackDecision = await humanProof.displayedDecision(baseUrl, humanHeaders, proposal.id, { status: 'active', rollback: true });
+    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/revert`, { method: 'POST', headers: { ...humanHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify(rollbackDecision) });
 
     expect(res.status).toBe(200);
     expect(configsRepo.getById(config.id)?.allowedMcpsJson).toBe(prior);
@@ -906,6 +975,7 @@ describe('issue-826: human-gate review queue API', () => {
     const applied = JSON.stringify(['base', 'grant']);
     const config = configsRepo.insert({
       label: 'Route ambiguous durable commit',
+      isAgent: true, systemPrompt: 'Safely verify the reviewed scope.',
       icon: 'shield',
       allowedSkillsJson: applied,
     });
@@ -934,14 +1004,14 @@ describe('issue-826: human-gate review queue API', () => {
     await repo.updateStatusAsync(proposal.id, 'measuring');
     await repo.updateStatusAsync(proposal.id, 'active');
 
-    const original = AgentOrgProposalsRepository.prototype.transitionScopeAtomicallyAsync;
-    vi.spyOn(AgentOrgProposalsRepository.prototype, 'transitionScopeAtomicallyAsync')
-      .mockImplementation(async function (this: AgentOrgProposalsRepositoryType, input) {
-        const result = await original.call(this, input);
-        throw new Error(`simulated transport failure after commit: ${Boolean(result)}`);
-      });
+    // The signed rollback owns its SQLite transaction and exact file CAS now.
+    // Fail the real post-CAS observation after the target/file were restored;
+    // the endpoint must preserve an honest reconciliation response.
+    vi.spyOn(await import('../services/agent_profile_projection_service'), 'recordAgentProfileCasProjection').mockReturnValue(false);
 
-    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/revert`, { method: 'POST' });
+    await prepareRollbackProfile(config.id);
+    const rollbackDecision = await humanProof.displayedDecision(baseUrl, humanHeaders, proposal.id, { status: 'active', rollback: true });
+    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/revert`, { method: 'POST', headers: { ...humanHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify(rollbackDecision) });
     const text = await res.text();
 
     expect(res.status).toBe(409);
@@ -969,9 +1039,7 @@ describe('issue-826: human-gate review queue API', () => {
     });
     await repo.updateStatusAsync(proposal.id, 'failed');
 
-    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, {
-      method: 'POST',
-    });
+    const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/approve`, await signedApproval(proposal.id));
 
     expect(res.status).toBe(200);
     const stored = await repo.findByIdAsync(proposal.id);
@@ -987,7 +1055,7 @@ describe('issue-826: human-gate review queue API', () => {
     });
 
     const res = await fetch(`${baseUrl}/agent-org-proposals/${proposal.id}/revert`, {
-      method: 'POST',
+      method: 'POST', headers: humanHeaders,
     });
 
     expect(res.status).toBeGreaterThanOrEqual(400);

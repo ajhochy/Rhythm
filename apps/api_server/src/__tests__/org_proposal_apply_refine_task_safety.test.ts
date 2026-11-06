@@ -1,3 +1,4 @@
+import { createOrgProposalApplicationHuman, type OrgProposalApplicationHuman } from './helpers/org_proposal_application_human';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -15,16 +16,18 @@ import { registerAllProposalAppliers } from '../services/org_proposal_appliers_w
 
 let db: Database.Database;
 
-beforeEach(() => {
+beforeEach(async () => {
   db = new Database(':memory:');
   db.pragma('foreign_keys = ON');
   runMigrations(db);
   setDb(db);
   resetProposalPluginsForTests();
+  human = await createOrgProposalApplicationHuman(1);
   registerAllProposalAppliers({ registerProposalApplier, registerProposalValidator });
 });
 
 afterEach(() => {
+  human?.restore();
   resetProposalPluginsForTests();
   db.close();
 });
@@ -78,7 +81,7 @@ describe('refine-task apply safety', () => {
       END;
     `);
 
-    const outcome = await applyApprovedProposalAsync({
+    const outcome = await approve({
       proposal,
       decidedByUserId: 1,
     }).catch(() => null);
@@ -128,7 +131,7 @@ describe('refine-task apply safety', () => {
       value: invalidValue,
     });
 
-    const outcome = await applyApprovedProposalAsync({ proposal, decidedByUserId: 1 });
+    const outcome = await approve({ proposal, decidedByUserId: 1 });
     const persistedTask = await tasks.findByIdAsync(task.id);
     const persistedProposal = await new AgentOrgProposalsRepository().findByIdAsync(proposal.id);
 
@@ -138,3 +141,9 @@ describe('refine-task apply safety', () => {
     expect(persistedProposal?.status).toBe('proposed');
   });
 });
+
+async function approve(input: Parameters<typeof applyApprovedProposalAsync>[0]) {
+  return applyApprovedProposalAsync({ ...input, authority: await human.authority(input.proposal) });
+}
+
+let human: OrgProposalApplicationHuman;

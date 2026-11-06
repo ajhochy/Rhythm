@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { installSmokeNetworkIsolation, SMOKE_NETWORK_PROBE_URL } from './smoke-network-isolation.mjs';
 import { AGENT_SERVER_BASE_URL, AGENT_SERVER_ENGINE_PORT, AgentServerService, electronDbPath, legacyFlutterDbPath } from './agent-server.mjs';
 import * as agentServerFixture from './agent-server.mjs';
 import { injectArtifactFrameBridge, isAllowedArtifactFrameNavigation, parseArtifactFrameRequest } from './artifact-frame-protocol.mjs';
@@ -53,6 +54,7 @@ for (const stream of [process.stdout, process.stderr]) {
 const isSmoke = process.argv.includes('--smoke');
 const isInteractiveSmoke = process.argv.includes('--interactive-smoke');
 const qualificationFixtureManifestPath = process.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST;
+if (isSmoke && qualificationFixtureManifestPath) throw new Error('qualification synthetic actor requires an ordinary packaged launch');
 const qualificationSyntheticActor = qualificationFixtureManifestPath ? agentServerFixture.loadQualificationSyntheticActor() : null;
 const qualificationActorManifestSha256 = qualificationSyntheticActor
   ? createHash('sha256').update(readFileSync(qualificationFixtureManifestPath ?? '')).digest('hex') : null;
@@ -104,6 +106,9 @@ if (hasSingleInstanceLock) {
   const isProfileSecuritySmoke = process.argv.includes('--profile-security-smoke');
   const isArtifactFrameSmoke = process.argv.includes('--artifact-frame-smoke');
   const isColonySmoke = process.argv.includes('--colony-smoke');
+  // These external/native journeys need their separate owned-runtime admission, never unit smoke.
+  if (isSmoke && (isLiveSmoke || isProfileSecuritySmoke || isColonySmoke)) throw new Error('smoke_external_runtime_unavailable');
+  const requireNativeRuntime = () => { if (isSmoke) throw new Error('smoke_native_unavailable'); };
   const screenshotPath = app.isPackaged
     ? resolve(process.cwd(), '../../docs/ai/runs/evidence/electron-m1-shell.png')
     : resolve(import.meta.dirname, '../../../docs/ai/runs/evidence/electron-m1-shell.png');
@@ -112,7 +117,7 @@ if (hasSingleInstanceLock) {
   let mainWindow;
   /** @type {ReturnType<typeof registerColonyHost> | undefined} */
   let colonyHost;
-  const hermesView = registerHermesView({ ipcMain, getWindow: () => mainWindow, getUserDataPath: () => app.getPath('userData'), getBackendCredentialOptions: () => credentialHostOptions(), getInboxHostOptions: () => inboxHostOptions(), openExternal: (url) => shell.openExternal(url) });
+  const hermesView = registerHermesView({ enabled: isSmoke ? () => false : undefined, ipcMain, getWindow: () => mainWindow, getUserDataPath: () => app.getPath('userData'), getBackendCredentialOptions: () => credentialHostOptions(), getInboxHostOptions: () => inboxHostOptions(), openExternal: (url) => { requireNativeRuntime(); return shell.openExternal(url); } });
   // Closed registry: only the four known tool IDs, each registered once. The
   // existing owners are registered as-is; nothing is recreated.
   const agentToolAdapters = createAgentToolAdapterRegistry();
@@ -122,7 +127,7 @@ if (hasSingleInstanceLock) {
     getWindow: () => mainWindow,
     // Evaluated per IPC call, after these bindings are initialised. This is in
     // addition to the view's own exact main-frame/route ownership check.
-    isTrustedSender: (/** @type {Electron.IpcMainEvent | Electron.IpcMainInvokeEvent} */ event) => ownsDocument(event) && !accountsBlocked && accountsAuth.getSnapshot().authenticated,
+    isTrustedSender: (/** @type {Electron.IpcMainEvent | Electron.IpcMainInvokeEvent} */ event) => !isSmoke && ownsDocument(event) && !accountsBlocked && accountsAuth.getSnapshot().authenticated,
   });
   registerAgentToolAdapter(agentToolAdapters, 'open-design', openDesignView);
   // Native Dayflow: the ORIGINAL SwiftUI + services embedded in this window. Construction is inert (no addon
@@ -130,11 +135,11 @@ if (hasSingleInstanceLock) {
   // external-app opener below stays a separate explicit action.
   const requireNative = createRequire(import.meta.url);
   const nativeDayflowRoot = join(process.resourcesPath, 'native-dayflow');
-  const openRhythmDownloadPage = () => shell.openExternal('https://github.com/ajhochy/Rhythm/releases');
+  const openRhythmDownloadPage = () => { requireNativeRuntime(); return shell.openExternal('https://github.com/ajhochy/Rhythm/releases'); };
   const nativeDayflowHost = registerNativeDayflowProductionHost({
     ipcMain,
     getWindow: () => mainWindow,
-    isTrustedSender: (/** @type {Electron.IpcMainEvent | Electron.IpcMainInvokeEvent} */ event) => ownsDocument(event) && !accountsBlocked && accountsAuth.getSnapshot().authenticated,
+    isTrustedSender: (/** @type {Electron.IpcMainEvent | Electron.IpcMainInvokeEvent} */ event) => !isSmoke && ownsDocument(event) && !accountsBlocked && accountsAuth.getSnapshot().authenticated,
     // Fixed sidecar inside the trusted native root (beside addon/dylib); the host builds the path and never falls back.
     loadModule: (/** @type {string} */ wrapperPath) => requireNative(wrapperPath),
     loadAddon: (/** @type {string} */ addonPath) => requireNative(addonPath),
@@ -143,13 +148,13 @@ if (hasSingleInstanceLock) {
     // Short physical root: it holds agent.sock (sockaddr_un ~104 bytes). Profiles living under long paths
     // (the current candidate profile is 125 bytes) would make the native view report unavailable, so an
     // absolute override may be supplied at launch; the host still refuses any root whose socket path is too long.
-    dataRoot: qualificationSyntheticActor ? join(qualificationSyntheticActor.fixtureRoot, 'native-dayflow')
+    dataRoot: isSmoke ? join(app.getPath('userData'), 'df') : qualificationSyntheticActor ? join(qualificationSyntheticActor.fixtureRoot, 'native-dayflow')
       : (process.env.RHYTHM_NATIVE_DAYFLOW_DATA_ROOT && isAbsolute(process.env.RHYTHM_NATIVE_DAYFLOW_DATA_ROOT))
       ? process.env.RHYTHM_NATIVE_DAYFLOW_DATA_ROOT
       : join(app.getPath('userData'), 'df'),
     qualificationActor: qualificationSyntheticActor ?? undefined,
     identity: { bundleIdentifier: RHYTHM_BUNDLE_IDENTIFIER, displayName: 'Rhythm', shortVersion: app.getVersion(), build: app.getVersion() },
-    isSupported: () => process.platform === 'darwin',
+    isSupported: () => !isSmoke && process.platform === 'darwin',
     exists: (/** @type {string} */ path) => existsSync(path),
     openDownloadPage: openRhythmDownloadPage,
     loginItem: { get: () => app.getLoginItemSettings().openAtLogin === true, set: (/** @type {boolean} */ enabled) => app.setLoginItemSettings({ openAtLogin: enabled }) },
@@ -162,7 +167,7 @@ if (hasSingleInstanceLock) {
   const modalDialog = new Proxy(dialog, { get: (target, key) => (typeof target[/** @type {keyof Electron.Dialog} */ (key)] === 'function' ? (/** @type {unknown[]} */ ...args) => nativeDayflowHost.runModal(() => (/** @type {Function} */ (target[/** @type {keyof Electron.Dialog} */ (key)]))(...args)) : target[/** @type {keyof Electron.Dialog} */ (key)]) });
   // The UN delegate must be registered before launch finishes for cold-start taps; this loads no data,
   // storage, services or permission and never touches Electron's own notification delegate.
-  if (!qualificationSyntheticActor) app.on('will-finish-launching', () => { nativeDayflowHost.startNotifications(); });
+  if (!isSmoke && !qualificationSyntheticActor) app.on('will-finish-launching', () => { nativeDayflowHost.startNotifications(); });
   // #1374 — secondary-desktop continuation. The Device grant is a distinct secret from the
   // production session (auth-session.bin) and gets its own encrypted-at-rest file; it is cleared
   // whenever the production session itself is invalidated (see invalidateAuthentication below).
@@ -172,12 +177,12 @@ if (hasSingleInstanceLock) {
     loadEncrypted: () => readFile(remoteAttachGrantPath),
     saveEncrypted: async (bytes) => { await mkdir(dirname(remoteAttachGrantPath), { recursive: true }); await writeFile(remoteAttachGrantPath, bytes, { mode: 0o600 }); },
     clearEncrypted: async () => { try { await rm(remoteAttachGrantPath, { force: true }); } catch {} },
-    safeStorage: qualificationSyntheticActor ? {
+    safeStorage: (isSmoke || qualificationSyntheticActor) ? {
       isEncryptionAvailable: () => false,
       encryptString: () => { throw new Error('qualification remote grant unavailable'); },
       decryptString: () => { throw new Error('qualification remote grant unavailable'); },
     } : safeStorage,
-    env: qualificationSyntheticActor ? { ...process.env, RHYTHM_REMOTE_ATTACH: 'false' } : process.env,
+    env: (isSmoke || qualificationSyntheticActor) ? { ...process.env, RHYTHM_REMOTE_ATTACH: 'false' } : process.env,
   });
   /** @type {string | null} */
   let pendingDeepLink = deepLinkFromArgv(process.argv);
@@ -285,7 +290,7 @@ if (hasSingleInstanceLock) {
   let productionSessionUser;
   const clearStoredAuthentication = () => rm(authSessionPath, { force: true }).catch(() => undefined);
   const accountsAuth = createAccountsAuthState({
-    safeStorage: qualificationSyntheticActor ? { isEncryptionAvailable: () => false } : safeStorage,
+    safeStorage: (isSmoke || qualificationSyntheticActor) ? { isEncryptionAvailable: () => false } : safeStorage,
     loadEncrypted: () => readFile(authSessionPath),
     saveEncrypted: async (bytes) => { await mkdir(dirname(authSessionPath), { recursive: true }); await writeFile(authSessionPath, bytes, { mode: 0o600 }); },
     clearEncrypted: clearStoredAuthentication,
@@ -333,7 +338,7 @@ if (hasSingleInstanceLock) {
     log: (entry) => process.stderr.write(`agent bridge: ${entry.code}\n`),
   });
   const getAccountsMain = () => {
-    if (qualificationSyntheticActor) return undefined; // Never discover the real account's Hermes home or credentials.
+    if (isSmoke || qualificationSyntheticActor) return undefined; // Never discover the real account's Hermes home or credentials.
     if (accountsBlocked || !accountsAuth.getSnapshot().authenticated) return undefined;
     if (accountsMain) return accountsMain;
     try {
@@ -360,6 +365,7 @@ if (hasSingleInstanceLock) {
     return accountsMain;
   };
   const credentialHostOptions = () => {
+    requireNativeRuntime();
     if (accountsBlocked) throw new Error('Previous Hermes backend disposal has not completed');
     const bundledBackend = typeof process.resourcesPath === 'string'
       ? resolveOptionalHermesBackendArtifact(process.resourcesPath) : undefined;
@@ -550,7 +556,7 @@ if (hasSingleInstanceLock) {
   };
   // app.getPath('home') is NSHomeDirectory(), which ignores HOME: under a qualification actor it would
   // validate the operator's own installed Dayflow. Use the fixture home, as Colony and Hermes already do.
-  const installedDayflowDesktopPath = resolve(qualificationSyntheticActor ? join(qualificationSyntheticActor.fixtureRoot, 'home') : app.getPath('home'),
+  const installedDayflowDesktopPath = resolve(isSmoke ? join(app.getPath('userData'), 'home') : qualificationSyntheticActor ? join(qualificationSyntheticActor.fixtureRoot, 'home') : app.getPath('home'),
     'Applications', 'Dayflow.app');
   /** @type {string | undefined} */
   let installedDayflowDesktopAppPath;
@@ -576,6 +582,7 @@ if (hasSingleInstanceLock) {
     },
     /** @param {string} command @param {string[]} args */
     execute: async (command, args) => {
+      requireNativeRuntime();
       // LaunchServices may reuse the operator's Dayflow even when given a fixture-owned bundle.
       if (qualificationSyntheticActor && command === 'open') throw new Error('External Dayflow launch is unavailable in qualification mode');
       const { stdout, stderr } = await runDayflowDesktopCommand(command, args, { shell: false });
@@ -588,7 +595,7 @@ if (hasSingleInstanceLock) {
     ipcMain: {
       handle: registerDayflowDesktopHandler,
     },
-    isTrustedSender: ownsDocument,
+    isTrustedSender: (/** @type {Electron.IpcMainEvent | Electron.IpcMainInvokeEvent} */ event) => !isSmoke && ownsDocument(event),
     host: dayflowDesktopHost,
   });
   /** @type {string | undefined} */
@@ -639,6 +646,7 @@ if (hasSingleInstanceLock) {
 
   /** @param {unknown} payload */
   const syncNativeApprovalNotifications = (payload) => {
+    if (isSmoke) return;
     if (qualificationSyntheticActor) return;
     if (!Array.isArray(payload) || payload.length > 100) return;
     const approvals = payload.flatMap((value) => {
@@ -791,6 +799,7 @@ if (hasSingleInstanceLock) {
   };
   /** @param {unknown} payload */
   const syncAgentNotifications = (payload) => {
+    if (isSmoke) return;
     const event = agentEvent(payload);
     if (!event) return;
     if (event.type === 'ready') {
@@ -934,6 +943,7 @@ if (hasSingleInstanceLock) {
   });
 
   ipcMain.handle('rhythm:auth:google-sign-in', (event, ...args) => {
+    requireNativeRuntime();
     requireOwnedDocument(event);
     requireNoPayload(args);
     // A fixture without identity B keeps refusing; with B, the button runs the test-only synthetic account chooser.
@@ -1039,12 +1049,14 @@ if (hasSingleInstanceLock) {
     await openRhythmDownloadPage();
   });
   ipcMain.handle('rhythm:shell:open-external', async (event, value, ...args) => {
+    requireNativeRuntime();
     requireOwnedDocument(event);
     const href = args.length ? null : externalHttpUrl(value);
     if (!href) throw new Error('Invalid external URL');
     await shell.openExternal(href);
   });
   ipcMain.handle('shell:select-directory', async (event, ...args) => {
+    requireNativeRuntime();
     requireOwnedDocument(event); requireNoPayload(args);
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || win.isDestroyed()) throw new Error('Directory picker owner unavailable');
@@ -1064,6 +1076,7 @@ if (hasSingleInstanceLock) {
   /** @type {Record<string, {name: string, extensions: string[]}>} */
   const SAVE_FILE_TYPES = { '.html': { name: 'HTML', extensions: ['html'] }, '.md': { name: 'Markdown', extensions: ['md'] } };
   ipcMain.handle('shell:save-file', async (event, payload, ...args) => {
+    requireNativeRuntime();
     requireOwnedDocument(event);
     const keys = payload && typeof payload === 'object' ? Object.keys(payload).sort().join(',') : '';
     if (args.length || keys !== 'contents,suggestedName'
@@ -1147,7 +1160,7 @@ if (hasSingleInstanceLock) {
   // canonical 4001/4096 boundary: healthy Rhythm services are reused without ownership.
   // Alternate ports exist only behind an explicit smoke-only flag.
   // Interactive smoke renders normally, but the manager owns the external sandbox lifecycle.
-  agentServer = isInteractiveSmoke ? undefined : new AgentServerService({
+  agentServer = (isSmoke || isInteractiveSmoke) ? undefined : new AgentServerService({
     relayConfigurationProvider: () => qualificationSyntheticActor ? undefined : ({ token: productionSessionToken, productionApiBase }),
     manualWorkstreamsPreferenceProvider: () => manualWorkstreamsPreference.load(),
   });
@@ -1155,7 +1168,7 @@ if (hasSingleInstanceLock) {
   /** @param {string} text */
   const writeHermesLog = (text) => process.stdout?.write?.(text.endsWith('\n') ? text : `${text}\n`);
   const hermes = createHermesSupervisor({
-    env: process.env,
+    env: isSmoke ? { ...process.env, HOME: resolve(app.getPath('userData'), 'home') } : process.env,
     installLogPath: resolve(app.getPath('userData'), 'hermes-install.log'),
     log: writeHermesLog,
     showConsent: (options) => modalDialog.showMessageBox(options),
@@ -1357,10 +1370,23 @@ if (hasSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
+    // Install before restoring hosts or loading renderer source. Node fetch is a distinct transport.
+    let smokeNetworkProbe = false;
+    if (isSmoke) {
+      const isolation = installSmokeNetworkIsolation({ electronSession: session.defaultSession, assetRoot: webDist, artifactFrame: isArtifactFrameSmoke });
+      globalThis.fetch = isolation.fetch;
+      // The non-live probe must be cancelled by this exact Electron session, not merely fail to connect.
+      await net.fetch(SMOKE_NETWORK_PROBE_URL).then(
+        () => { throw new Error('Smoke network unexpectedly available'); },
+        () => { if (!isolation.probeBlocked()) throw new Error('Smoke network guard did not intercept probe'); },
+      );
+      smokeNetworkProbe = true;
+    }
     if (isMissingDistSmoke || !existsSync(webDist)) throw new Error(`Rhythm Electron shell requires built web assets at ${webDist}`);
     await restoreAuthentication();
     colonyHost = registerColonyHost({ ipcMain, getWindow: () => mainWindow, userDataPath: app.getPath('userData'), resourcesPath: process.resourcesPath,
-      home: qualificationSyntheticActor ? join(qualificationSyntheticActor.fixtureRoot, 'home') : userInfo().homedir,
+      home: isSmoke ? resolve(app.getPath('userData'), 'home') : qualificationSyntheticActor ? join(qualificationSyntheticActor.fixtureRoot, 'home') : userInfo().homedir,
+      ownsHost: isSmoke ? () => false : undefined, ownsSettingsHost: isSmoke ? () => false : undefined,
       isPackaged: app.isPackaged, environment: process.env, app: colonyApp, shell, dialog: modalDialog,
       emitReset: () => mainWindow?.webContents.send('colony:host:reset') });
     registerAgentToolAdapter(agentToolAdapters, 'bot-crossing', colonyHost);
@@ -1913,6 +1939,7 @@ if (hasSingleInstanceLock) {
       liveRead,
       profileSecurity,
       artifactFrame,
+      smokeIsolation: { networkProbeBlocked: smokeNetworkProbe, runtimeOwned: Boolean(agentServer) },
       colony,
       cleanup: isCleanupSmoke ? { disposableRows: 0, listeners: 0, worktrees: 0, branches: 0 } : undefined,
       screenshot: { path: screenshotPath, width: image.getSize().width, height: image.getSize().height, sha256: createHash('sha256').update(png).digest('hex') },

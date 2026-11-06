@@ -1,9 +1,11 @@
+import { holdOrgDecision, assertHeldOrgRequest } from './helpers/org-human-review';
+import { observePrivateActor } from './helpers/org-human-review';
 import { test as unverified } from '@playwright/test';
 import { test, expect, assertResponse, expectOwnedApiErrorLine, localRows, responseFor } from './feature-test';
 import { aiSurfaces, openAiSurface, readAiCollection } from './ai-surfaces';
 import { evaluationCanonicalJson, evaluationDigest } from '../../../api_server/src/services/org_evaluation_integrity';
 import { createDeterministicOrgEvaluationFixture } from './helpers/org-evaluation-deterministic-fixture';
-import { manifestPathOrNull, privateActor, sha256, shortNonce, withFixtureDb, type Profile } from './helpers/w2-schedules-fixture';
+import { manifestPathOrNull, sha256, shortNonce, withFixtureDb, type Profile } from './helpers/w2-schedules-fixture';
 
 type Proposal = { id: string; status: string; targetRef: string;
   preReviewEvaluation: { evaluationId: string; originalHash: string; finalCandidateHash: string; status: string } | null };
@@ -18,7 +20,7 @@ if (!manifestPathOrNull()) {
   // refused approval, the proposal leaving 'proposed', and a post-apply/measurement row appearing.
   // Seeded state: the qualified evaluation is constructed exactly as the revise spec seeds it (the
   // paid journey produces a real one); the stale edit and the approval go through the shipped paths.
-  const { manifest, api } = await privateActor();
+  const { manifest, api } = await observePrivateActor(page);
   const nonce = shortNonce();
   const profileId = `smoke-stale-${nonce}`;
   const label = `[smoke] stale target ${nonce}`;
@@ -102,6 +104,9 @@ if (!manifestPathOrNull()) {
     const proof = queue.find(row => row.id === proposalId)?.preReviewEvaluation;
     expect(proof, 'seeded evaluation must project as a qualified proof').toMatchObject({ evaluationId, status: 'qualified' });
 
+    // Hold the exact evaluated review before the independent ordinary operator edit.
+    const heldApproval = await holdOrgDecision(page, manifest, proposalId, 'approve');
+
     // A human edits the target the ordinary way after the evaluation.
     const before = await api.json<Profile>(`/agent-configs/${profileId}`);
     const edited = await api.fetch(`/agent-configs/${profileId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' },
@@ -110,16 +115,14 @@ if (!manifestPathOrNull()) {
     const afterEdit = await api.json<Profile>(`/agent-configs/${profileId}`);
     expect(afterEdit.systemPrompt).toBe(humanPrompt);
 
-    await page.getByTestId('review-refresh').click();
-    await page.getByTestId(`proposal-${proposalId}`).click();
-    await expect(page.getByTestId(`proposal-approve-${proposalId}`)).toBeEnabled();
     expectOwnedApiErrorLine(`[api_server] [ERROR] Handled CONFLICT POST /agent-org-proposals/${proposalId}/approve — Evaluated target changed before approval { authUserId: ${manifest.ownerUserId} }`);
     const approval = responseFor(page, 'POST', `/agent-org-proposals/${proposalId}/approve`);
-    await page.getByTestId(`proposal-approve-${proposalId}`).click();
-    await page.getByTestId('proposal-confirm').click();
+    await heldApproval.dialog.getByTestId('proposal-confirm').click();
     const response = await approval;
+    assertHeldOrgRequest(response, heldApproval, 409);
     await assertResponse(response, 'POST', `/agent-org-proposals/${proposalId}/approve`, 409);
-    expect(response.request().postDataJSON()).toEqual({ expectedEvaluationId: evaluationId,
+    const signedProof = response.request().postDataJSON();
+    expect({expectedEvaluationId:signedProof.expectedEvaluationId,originalHash:signedProof.originalHash,finalCandidateHash:signedProof.finalCandidateHash}).toEqual({ expectedEvaluationId: evaluationId,
       originalHash: proof!.originalHash, finalCandidateHash: proof!.finalCandidateHash });
     expect(await response.json()).toEqual({ error: { code: 'CONFLICT', message: 'Evaluated target changed before approval' } });
     expect(decisions, 'one approval attempt, no retry').toEqual([`/agent-org-proposals/${proposalId}/approve`]);

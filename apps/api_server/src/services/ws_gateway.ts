@@ -1,3 +1,4 @@
+import { canReadWorkspaceSession } from '../security/workspace_project_access';
 import http from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { appEvents } from '../utils/app_events';
@@ -37,6 +38,7 @@ export interface WsMessage {
 
 const clients = new Set<WebSocket>();
 const attachmentActors = new WeakMap<WebSocket, number>();
+const socketIdentityGenerations = new WeakMap<WebSocket, number>();
 const inputFrameTails = new Map<string, Promise<void>>();
 const MAX_AGENT_WS_PAYLOAD_BYTES = 20 * 1024 * 1024;
 const MAX_AGENT_WS_PARTS_BYTES = MAX_AGENT_WS_PAYLOAD_BYTES - 4096;
@@ -106,7 +108,8 @@ export function attachWsGateway(
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_AGENT_WS_PAYLOAD_BYTES });
 
   wss.on('connection', (ws) => {
-    clients.add(ws);
+    clients.add(ws); socketIdentityGenerations.set(ws, 0);
+    if (attachmentActors.has(ws)) ws.send(JSON.stringify({ v: 1, type: 'session.authenticated' }));
 
     // Send initial sessions.list on connect
     try {
@@ -115,8 +118,8 @@ export function attachWsGateway(
         JSON.stringify({
           v: 1,
           type: 'sessions.list',
-          sessions: repo.listActive(),
-          resumable: repo.listResumable(),
+          sessions: repo.listActive().filter(session => canReadWorkspaceSession(session, attachmentActors.get(ws))),
+          resumable: repo.listResumable().filter(session => canReadWorkspaceSession(session, attachmentActors.get(ws))),
         }),
       );
     } catch {
@@ -124,8 +127,8 @@ export function attachWsGateway(
     }
 
     ws.on('message', (raw) => handleClientMessage(ws, raw));
-    ws.on('close', () => clients.delete(ws));
-    ws.on('error', () => clients.delete(ws));
+    const retire = () => { clients.delete(ws); attachmentActors.delete(ws); socketIdentityGenerations.set(ws, (socketIdentityGenerations.get(ws) ?? 0) + 1); };
+    ws.on('close', retire); ws.on('error', retire);
   });
 
   // Forward claude.trigger events to all connected WS clients
@@ -138,6 +141,14 @@ export function attachWsGateway(
       triggeredByUserId: payload.triggeredByUserId,
     });
   });
+
+  const onRevoked = ({ projectId, userId }: { projectId: string; userId: number }) => {
+    for (const ws of clients) if (ws.readyState === WebSocket.OPEN && attachmentActors.get(ws) === userId) {
+      ws.send(JSON.stringify({ v: 1, type: 'project.access.revoked', projectId }));
+    }
+  };
+  appEvents.on('workspace.project_access_revoked', onRevoked);
+  wss.once('close', () => appEvents.off('workspace.project_access_revoked', onRevoked));
 
   // Dedicated WSS for PTY proxy connections (/ws/pty/<id>).
   const ptyWss = new WebSocketServer({ noServer: true });
@@ -198,10 +209,18 @@ export function attachWsGateway(
   return wss;
 }
 
-export function broadcast(msg: object): void {
+export function broadcast(msg: object, removedSession?: import('../models/agent_session').AgentSession): void {
+  const envelope = msg as { type?: unknown; id?: unknown; sessionId?: unknown; session?: import('../models/agent_session').AgentSession };
+  const repo = new AgentSessionsRepository();
+  const key = envelope.session?.id ?? envelope.id ?? envelope.sessionId;
+  const session = removedSession ?? (typeof key === 'string' ? repo.findById(key) ?? repo.findBySdkSessionId(key) : null);
+  const type = typeof envelope.type === 'string' ? envelope.type : '';
+  // SDK IDs are not local row IDs; actual durable association supplies the owner.
+  // An unknown data-bearing frame or project event has no proven recipient scope.
+  if (!session && (typeof key === 'string' || type === 'event' || type.startsWith('session.') || type.startsWith('worktree.') || type.startsWith('vcs.') || type.startsWith('file.') || type.startsWith('message.') || type.startsWith('transcript.') || type.startsWith('permission.') || type.startsWith('question.') || type === 'todo.updated' || type === 'output')) return;
   const raw = JSON.stringify(msg);
   for (const ws of clients) {
-    if (ws.readyState === WebSocket.OPEN) {
+    if (ws.readyState === WebSocket.OPEN && (!session || canReadWorkspaceSession(session, attachmentActors.get(ws)))) {
       try {
         ws.send(raw);
       } catch {
@@ -225,8 +244,8 @@ export function broadcastSessionUpdated(session: import('../models/agent_session
  * Broadcast a session removal (hard-delete) to all connected WS clients so
  * they can drop the row from their local cache immediately.
  */
-export function broadcastSessionRemoved(id: string): void {
-  broadcast({ v: 1, type: 'session.removed', id });
+export function broadcastSessionRemoved(id: string, session?: import('../models/agent_session').AgentSession): void {
+  broadcast({ v: 1, type: 'session.removed', id }, session);
 }
 
 /** Broadcast that the agent-profile catalog changed. */
@@ -293,6 +312,10 @@ export async function handleCommandFrame(
     return;
   }
 
+  if (!canReadWorkspaceSession(dbSession, attachmentActors.get(ws))) {
+    ws.send(JSON.stringify({ v: 1, type: 'error', id, message: 'Session identity is unavailable.' })); return;
+  }
+
   // Look up the SDK session mapping.
   const sdkId = opencodeSessionMap.get(id);
   if (!sdkId) {
@@ -332,10 +355,12 @@ export async function handleCommandFrame(
 export async function handleInputFrame(
   ws: WebSocket,
   msg: Record<string, unknown>,
-  trustedTurn?: { agent?: string | null; origin?: 'prompt_api' },
+  trustedTurn?: { agent?: string | null; origin?: 'prompt_api'; actorUserId?: number },
   slashCommand?: { command: string; arguments: string },
 ): Promise<void> {
   const id = msg.id as string | undefined;
+  const admittedActor = trustedTurn?.actorUserId ?? attachmentActors.get(ws);
+  const admittedSocketGeneration = trustedTurn?.origin === 'prompt_api' ? undefined : socketIdentityGenerations.get(ws) ?? 0;
 
   // OPC-M4-1: accept either legacy `data: string` or new `parts: Array<...>`.
   let data = msg.data as string | undefined;
@@ -485,6 +510,11 @@ export async function handleInputFrame(
     sessionLookupFailed = true;
   }
   if (sessionLookupFailed || (!attachmentSession && opencodeId)) {
+    ws.send(JSON.stringify({ v: 1, type: 'error', id, message: 'Session identity is unavailable.' }));
+    return;
+  }
+
+  if (attachmentSession && !canReadWorkspaceSession(attachmentSession, admittedActor)) {
     ws.send(JSON.stringify({ v: 1, type: 'error', id, message: 'Session identity is unavailable.' }));
     return;
   }
@@ -1017,6 +1047,14 @@ export async function handleInputFrame(
     // preserve the ordinary null-ocAgent default and any explicit turn override.
     const effectiveAgent: string | null = configuredAgent ??
       (scopeAgentId === 'org-reviewer' && reviewerIdentity ? 'org-reviewer' : null);
+    const assertCurrentProjectAccess = (): void => {
+      if (admittedSocketGeneration !== undefined && (socketIdentityGenerations.get(ws) ?? 0) !== admittedSocketGeneration) throw new Error('Session identity changed.');
+      const current = new AgentSessionsRepository().findById(id);
+      if (attachmentSession && !current || current && !canReadWorkspaceSession(current, admittedActor)) {
+        throw new Error('Session identity is unavailable.');
+      }
+    };
+    assertCurrentProjectAccess();
     if (slashCommand) {
       // ponytail: the command body carries only directory/agent/model — no system,
       // reasoning, fastMode or permissionMode fields exist on it. The engine's
@@ -1029,7 +1067,7 @@ export async function handleInputFrame(
           directory: cwd,
           agent: effectiveAgent ?? undefined,
           model: model ? `${model.providerID}/${model.modelID}` : undefined,
-        })
+        }, assertCurrentProjectAccess)
         .then(
           (result) => { if (!result) sendCommandError(`Command '${slashCommand.command}' failed in Opencode engine.`); },
           (err) => sendCommandError(String(err)),
@@ -1078,6 +1116,11 @@ export async function handleInputFrame(
       // OpencodeClientService.promptAsync's C2-C contract.
       beforeDispatch?: () => Promise<void>,
       provenance?: import('../models/model_provenance').DispatchInput,
+      managed?: Parameters<typeof opencodeClient.promptAsync>[8],
+      foreground?: Parameters<typeof opencodeClient.promptAsync>[9],
+      callback?: Parameters<typeof opencodeClient.promptAsync>[10],
+      approvalResume?: Parameters<typeof opencodeClient.promptAsync>[11],
+      finalExposure?: () => void,
     ) => Promise<boolean>;
 
     // The fork SDK accepts a per-turn `system` field. Keep retrieved context in
@@ -1220,19 +1263,18 @@ export async function handleInputFrame(
     // C2-D (S4) — the real prompt-dispatch boundary hook. When a reservation
     // is ready, this is the ONLY place the reserved -> dispatched transition
     // and the immutable receipt insert may happen: OpencodeClientService
-    // invokes it immediately after the exact SDK request (including this
-    // override in sdkOpts.system) is constructed, and immediately before the
-    // real SDK call. A throwing hook blocks the SDK call entirely (caught by
+    // invokes it after constructing the exact SDK request (including this
+    // override in sdkOpts.system). Later awaited authority checks follow it;
+    // finalExposure repeats only current account/project admission at the SDK boundary.
+    // A throwing hook blocks the SDK call entirely (caught by
     // this function's outer catch, below).
-    const beforeDispatch =
-      reservedEnrollmentForCommit && readyPreparationForCommit
-        ? async (): Promise<void> => {
-            await commitReservedTreatmentDispatch(
-              reservedEnrollmentForCommit!,
-              readyPreparationForCommit!,
-            );
-          }
-        : undefined;
+    const beforeDispatch = async (): Promise<void> => {
+      assertCurrentProjectAccess();
+      if (reservedEnrollmentForCommit && readyPreparationForCommit) {
+        await commitReservedTreatmentDispatch(reservedEnrollmentForCommit, readyPreparationForCommit);
+        assertCurrentProjectAccess();
+      }
+    };
     const promptOk = await promptFn(
       opencodeId,
       forwardData,
@@ -1257,6 +1299,8 @@ export async function handleInputFrame(
             finalModelId: model?.modelID ?? null,
           }
         : undefined,
+      undefined, undefined, undefined, undefined,
+      assertCurrentProjectAccess,
     );
     if (!promptOk && reservedEnrollmentForCommit) {
       // The boundary hook never ran (client readiness disappeared between
@@ -1326,10 +1370,14 @@ export function enqueueInputFrame(
   const id = typeof msg.id === 'string' && msg.id.length > 0 ? msg.id : null;
   if (!id) return handleInputFrame(ws, msg, undefined, slashCommand);
 
+  const identity = socketIdentityGenerations.get(ws) ?? 0;
   const previous = inputFrameTails.get(id) ?? Promise.resolve();
   const current = previous
     .catch(() => undefined)
-    .then(() => handleInputFrame(ws, msg, undefined, slashCommand));
+    .then(() => {
+      if ((socketIdentityGenerations.get(ws) ?? 0) !== identity) return;
+      return handleInputFrame(ws, msg, undefined, slashCommand);
+    });
   inputFrameTails.set(id, current);
   void current.finally(() => {
     if (inputFrameTails.get(id) === current) inputFrameTails.delete(id);
@@ -1347,6 +1395,23 @@ function handleClientMessage(ws: WebSocket, raw: import('ws').RawData): void {
   }
 
   switch (msg?.type) {
+    case 'session.authenticate': {
+      const identity = (socketIdentityGenerations.get(ws) ?? 0) + 1;
+      socketIdentityGenerations.set(ws, identity); attachmentActors.delete(ws);
+      const bearer = typeof msg.bearer === 'string' && msg.bearer.length <= 16384 ? msg.bearer.trim() : '';
+      void (async () => {
+        const actor = bearer ? await resolveLocalOrCloudBearer(bearer) : null;
+        if (ws.readyState !== WebSocket.OPEN || socketIdentityGenerations.get(ws) !== identity) return;
+        if (!actor) { ws.send(JSON.stringify({ v: 1, type: 'error', message: 'WebSocket authentication failed.' })); ws.close(1008); return; }
+        attachmentActors.set(ws, actor.id);
+        ws.send(JSON.stringify({ v: 1, type: 'session.authenticated' }));
+        const repo = new AgentSessionsRepository();
+        ws.send(JSON.stringify({ v: 1, type: 'sessions.list',
+          sessions: repo.listActive().filter(session => canReadWorkspaceSession(session, actor.id)),
+          resumable: repo.listResumable().filter(session => canReadWorkspaceSession(session, actor.id)) }));
+      })().catch(() => { if (socketIdentityGenerations.get(ws) === identity) ws.close(1008); });
+      return;
+    }
     case 'session.command': {
       // OPC-M3-4: handle structured slash-command dispatch.
       handleCommandFrame(ws, msg).catch((err) =>
@@ -1368,6 +1433,8 @@ function handleClientMessage(ws: WebSocket, raw: import('ws').RawData): void {
       // No PTY buffer to replay — send empty output to acknowledge
       const id = msg.id as string | undefined;
       if (id) {
+        const session = new AgentSessionsRepository().findById(id);
+        if (session && !canReadWorkspaceSession(session, attachmentActors.get(ws))) { ws.send(JSON.stringify({v:1,type:'error',id,message:'Session identity is unavailable.'})); return; }
         ws.send(JSON.stringify({ v: 1, type: 'output', id, data: '', replay: true }));
       }
       return;

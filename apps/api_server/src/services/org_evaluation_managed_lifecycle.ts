@@ -4,10 +4,11 @@ import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type Database from 'better-sqlite3';
+import { authorizeIsolatedOrgProposalApplication, assertIsolatedOrgEvaluationWorkerRoot } from '../security/org_proposal_human_authority';
 import { AgentOrgProposalsRepository } from '../repositories/agent_org_proposals_repository';
 import { ToolSafetyReportsRepository } from '../repositories/tool_safety_reports_repository';
 import { approveVettedToolInstallProposalAsync } from './tool_install_proposal_lifecycle';
-import { applyVettedToolInstallAsync, inspectActivatedManagedToolAsync } from './tool_install_apply';
+import { inspectActivatedManagedToolAsync } from './tool_install_apply';
 import { buildToolInstallProposalFingerprint } from './tool_install_safety_policy';
 import { parseImmutableLocalTarballSource } from './tool_install_artifact';
 import type { ToolInstallEvaluationVettingReceipt } from './org_evaluation_external_effects';
@@ -39,6 +40,7 @@ export async function applyPrivateManagedToolAsync(input: {
   changeJson: string; vetting: ToolInstallEvaluationVettingReceipt;
 }): Promise<{ proposalId: string; profileId: string; toolName: string;
   artifactDigest: string; proposalFingerprint: string; vettingReceiptHash: string }> {
+  assertIsolatedOrgEvaluationWorkerRoot(input.db, input.workerRoot);
   if (process.env.RHYTHM_EVALUATION_WORKER !== '1' ||
       process.env.DB_CLIENT !== 'sqlite' ||
       !input.workerRoot.startsWith('/private/tmp/') ||
@@ -67,17 +69,21 @@ export async function applyPrivateManagedToolAsync(input: {
     ownerUserId: PRIVATE_EVALUATION_OWNER_ID });
   const proposalFingerprint = buildToolInstallProposalFingerprint(proposal);
   if (!proposalFingerprint) throw Error('Private tool proposal failed production fingerprint');
+  assertIsolatedOrgEvaluationWorkerRoot(input.db, input.workerRoot);
   await reports.createAsync({ proposalId, proposalFingerprint,
     toolName, packageSource: change.packageSource as string,
     installMethod: 'local-tarball', ...input.vetting.report });
+  assertIsolatedOrgEvaluationWorkerRoot(input.db, input.workerRoot);
   const artifactRoot = join(input.workerRoot, 'artifacts');
   const managedRoot = join(input.workerRoot, 'managed-tools');
   mkdirSync(managedRoot, { recursive: true, mode: 0o700 });
+  const authority = authorizeIsolatedOrgProposalApplication(input.db, proposal, PRIVATE_EVALUATION_OWNER_ID, true,
+    await reports.findByProposalIdAsync(proposal.id));
   const applied = await approveVettedToolInstallProposalAsync(
     proposalId, PRIVATE_EVALUATION_OWNER_ID, true, { proposals, reports,
+      authority,
       vet: async () => { throw Error('Private copied report must be reused'); },
-      installer: (approved) => applyVettedToolInstallAsync(approved, undefined,
-        { artifactRoot, managedRoot }),
+      installerDeps: { artifactRoot, managedRoot },
     });
   if (applied.status !== 'applied') {
     const finiteReasons = new Set([

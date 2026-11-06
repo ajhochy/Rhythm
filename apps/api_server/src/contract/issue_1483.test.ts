@@ -1,5 +1,10 @@
+vi.mock('../services/opencode_engine',()=>({opencodeClient:{isReady:false,hasOwnedEngine:false,reloadConfig:vi.fn(async()=> true)}}));
+import { createHumanApplierFixture, type HumanApplierFixture } from '../__tests__/helpers/org_proposal_human_applier_fixture';
+import { join } from 'node:path';
+import { mkdirSync } from 'node:fs';
+let humanFixture: HumanApplierFixture;
 import { createHash } from 'node:crypto';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi, afterEach } from 'vitest';
 import Database from 'better-sqlite3';
 
 import { setDb } from '../database/db';
@@ -29,10 +34,20 @@ function localSkill(): AgentSkill {
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   const db = new Database(':memory:'); runMigrations(db); setDb(db);
+  humanFixture = await createHumanApplierFixture();
+  const roles = join(humanFixture.root, 'roles'); mkdirSync(roles, {mode:0o700}); vi.stubEnv('MCP_ROLES_DIR', roles);
+  await humanFixture.registerAll();
   downloadSkillBody.mockReset();
 });
+
+async function signedExternalInstall(input: { skillName: string; downloadUrl: string; contentSha256: string }) {
+ const proposal=await humanFixture.persist({kind:'external-adoption',risk:'high',title:'Review exact external skill',
+   targetRef:`skill:${input.skillName}`,changeJson:JSON.stringify({candidateKind:'skill',...input}),
+   provenanceJson:JSON.stringify({source:'synthetic reviewed external candidate',securityNote:'Exact pinned origin/hash must be checked at the real installer boundary'})});
+ return humanFixture.apply(proposal);
+}
 
 describe('#1483 safe external skill adoption', () => {
   it('issue-1483-c1: drops an external skill overlapping an installed local skill', async () => {
@@ -52,12 +67,12 @@ describe('#1483 safe external skill adoption', () => {
     // Regression caught: a caller bypasses generator validation and installs mutable HEAD content.
     const body = 'reviewed body';
     downloadSkillBody.mockResolvedValue(body);
-    const { buildRealExternalAdoptionDeps } = await import('../services/org_proposal_appliers_wiring');
-    await expect(buildRealExternalAdoptionDeps().installSkill({
+    await expect(signedExternalInstall({
       skillName: 'candidate',
       downloadUrl: 'https://raw.githubusercontent.com/owner/repo/HEAD/SKILL.md',
       contentSha256: createHash('sha256').update(body).digest('hex'),
     })).rejects.toThrow(/commit-pinned/);
+    expect(downloadSkillBody).not.toHaveBeenCalled();
   });
 
   it('issue-1483-c2: persists the pinned commit URL and reviewed content hash', async () => {
@@ -79,10 +94,11 @@ describe('#1483 safe external skill adoption', () => {
     // Regression caught: approval installs changed upstream bytes after human review.
     const expected = createHash('sha256').update('reviewed').digest('hex');
     downloadSkillBody.mockResolvedValue('tampered after review');
-    const { buildRealExternalAdoptionDeps } = await import('../services/org_proposal_appliers_wiring');
-    const deps = buildRealExternalAdoptionDeps();
-    await expect(deps.installSkill({ skillName: 'candidate',
+    await expect(signedExternalInstall({ skillName: 'candidate',
       downloadUrl: `https://raw.githubusercontent.com/o/r/${'b'.repeat(40)}/SKILL.md`,
       contentSha256: expected })).rejects.toThrow(/content hash mismatch/);
+    expect(downloadSkillBody).toHaveBeenCalledTimes(1);
   });
 });
+
+afterEach(() => { humanFixture.dispose(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });

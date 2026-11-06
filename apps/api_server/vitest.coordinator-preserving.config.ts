@@ -7,6 +7,7 @@ export default defineConfig({
   ...base,
   test: {
     ...base.test,
+    projects: undefined, // Keep this dedicated four-file run independent of the default projects.
     globalSetup: ['./vitest.coordinator-preserving.global-setup.ts'],
     setupFiles: ['./vitest.coordinator-preserving.setup.ts'],
     pool: 'threads',

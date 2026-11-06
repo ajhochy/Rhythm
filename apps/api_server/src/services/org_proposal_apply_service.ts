@@ -32,6 +32,9 @@
  *     without touching this file's control flow.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { env } from '../config/env';
+import { getDb } from '../database/db';
 import type {
   AgentOrgProposal,
   AgentOrgProposalInput,
@@ -53,6 +56,60 @@ import { applyApprovedScopeProposal } from './org_proposal_scope_lifecycle';
 import { approveVettedToolInstallProposalAsync } from './tool_install_proposal_lifecycle';
 import { logger } from '../utils/logger';
 import { AppError } from '../errors/app_error';
+import { assertOrgProposalApplicationAuthority, consumeOrgProposalApplicationAuthority, assertConsumedOrgProposalApplicationContext, assertConsumedOrgProposalApplicationOwner, assertConsumedOrgProposalWriterClaim, assertConsumedOrgProposalBodyTarget, readConsumedOrgProposalBodyAttestation,
+  type OrgProposalApplicationAuthority } from '../security/org_proposal_human_authority';
+
+// Only the durable approval path below can arm the raw registered applier.
+const authorizedApplierRows = new WeakMap<AgentOrgProposal, { authority: OrgProposalApplicationAuthority; rowBytes: string }>();
+
+type ActiveProposalApplication = { authority: OrgProposalApplicationAuthority; proposal: AgentOrgProposal;
+  rowBytes: string; active: boolean };
+const applicationContext = new AsyncLocalStorage<ActiveProposalApplication>();
+
+/** Read-only post-commit custody checks may outlive the applier's ALS span.
+ * This closure cannot enter a writer or replace its exact approved-row check. */
+export function captureActiveOrgProposalBodyCommitContext(proposal: AgentOrgProposal): () => void {
+  assertActiveOrgProposalApplicationContext(proposal);
+  const active = applicationContext.getStore()!;
+  return () => {
+    assertConsumedOrgProposalApplicationContext(active.authority);
+    if (active.proposal !== proposal || JSON.stringify(proposal) !== active.rowBytes)
+      throw AppError.reconciliationRequired('Committed body decision context changed');
+  };
+}
+
+/** Only the private claimed-row entry below creates this asynchronous scope.
+ * Recheck at real writer handoffs; a settled/detached operation has no authority. */
+export function assertActiveOrgProposalApplicationContext(proposal?: AgentOrgProposal): void {
+  const active = applicationContext.getStore();
+  if (!active?.active || proposal && proposal !== active.proposal)
+    throw AppError.forbidden('Active exact proposal application context is required');
+  assertConsumedOrgProposalApplicationContext(active.authority);
+  if (JSON.stringify(active.proposal) !== active.rowBytes)
+    throw AppError.conflict('Active claimed proposal changed during application');
+  assertConsumedOrgProposalWriterClaim(active.authority, active.proposal);
+}
+
+/** For established source/target owners only. Unowned global skills keep the
+ * existing authenticated global-edit policy; this adds no new private ACL. */
+export function assertActiveOrgProposalTargetOwner(proposal: AgentOrgProposal, ownerUserId: number): void {
+  assertActiveOrgProposalApplicationContext(proposal);
+  assertConsumedOrgProposalApplicationOwner(applicationContext.getStore()!.authority, ownerUserId);
+}
+
+/** No public grant: only the existing private consumed ALS claim can enter an
+ * exact body write span. Capture objects/digests alone never authorize writes. */
+export function assertActiveOrgProposalBodyTarget(proposal: AgentOrgProposal, freshlyCapturedDigest: string): void {
+  assertActiveOrgProposalApplicationContext(proposal);
+  assertConsumedOrgProposalBodyTarget(applicationContext.getStore()!.authority, proposal, freshlyCapturedDigest);
+}
+
+/** Descriptive original signed proof for a durable body receipt; never an
+ * application/rollback capability. No token or public grant factory escapes. */
+export function readActiveOrgProposalBodyAttestation(proposal: AgentOrgProposal): import('../security/org_proposal_human_authority').OrgProposalBodyDecisionAttestation {
+  assertActiveOrgProposalApplicationContext(proposal);
+  return readConsumedOrgProposalBodyAttestation(applicationContext.getStore()!.authority, proposal);
+}
 
 export interface ProposalValidationResult {
   valid: boolean;
@@ -66,6 +123,12 @@ export type ProposalValidator = (
 export interface ProposalApplyResult {
   /** Whether the applied change is measurable (advances to 'measuring') or terminal ('applied' stays). */
   measurable: boolean;
+  /** Code-owned committed target outcome; never inferred from serialized proposal fields. */
+  targetProjectionHold?: string;
+  /** Code-owned receipt observation after durable commit; never serialized authority or another target write. */
+  confirmGeneratedSkillCatalog?: (
+    applied: RevisionedAgentOrgProposal, assertContext: () => void,
+  ) => Promise<RevisionedAgentOrgProposal>;
   /** Snapshot of prior state for rollback — stored as before_snapshot_json. */
   beforeSnapshotJson?: string;
   /**
@@ -96,6 +159,8 @@ export interface PreparedScopePair {
   nextValue: string;
   /** Evaluated proposals must commit against the profile revision that was actually tested. */
   frozenTargetRevision?: number;
+  /** Code-owned synchronous source assertion; never input or serialized authority. */
+  assertSourceContext?: () => void;
 }
 
 export type ProposalApplier = (
@@ -458,6 +523,11 @@ export async function applyProposal(
   proposal: AgentOrgProposal,
   safetyOptions: ToolInstallSafetyOptions = {},
 ): Promise<ProposalApplyResult> {
+  const grant = authorizedApplierRows.get(proposal);
+  authorizedApplierRows.delete(proposal);
+  if (!grant) {
+    throw AppError.forbidden('Raw proposal application requires exact human or isolated authority');
+  }
   strictChangeJsonPreflight(proposal);
   const validation = await validateProposalChange(proposal);
   if (!validation.valid) {
@@ -470,13 +540,19 @@ export async function applyProposal(
     // twice. This generic seam must never silently fall through to no-op.
     throw new Error('tool-install proposals must use the dedicated vetted lifecycle');
   }
+  assertConsumedOrgProposalApplicationContext(grant.authority);
+  if (JSON.stringify(proposal) !== grant.rowBytes) throw AppError.conflict('Claimed proposal changed during validation');
   const applier = appliers[proposal.kind] ?? defaultApplier;
-  return applier(proposal);
+  const active: ActiveProposalApplication = { ...grant, proposal, active: true };
+  return applicationContext.run(active, async () => {
+    try { return await applier(proposal); }
+    finally { active.active = false; }
+  });
 }
 
 /**
- * The one durable approval execution path shared by the human route and D4's
- * automatic gate. It deliberately owns no per-kind writes: all mutation still
+ * The durable application path: explicit human authority or an admitted copied
+ * evaluation database is required; unattended callers have no authority. It deliberately owns no per-kind writes: all mutation still
  * happens in the registered applier or D1's dedicated tool lifecycle.
  */
 export type ApprovedProposalApplyOutcome =
@@ -495,10 +571,12 @@ async function completeClaimedProposalAtFreshRevisionAsync(
   proposalsRepo: AgentOrgProposalsRepository,
   claimedProposal: RevisionedAgentOrgProposal,
   terminalStatus: 'applied' | 'failed',
+  authority: OrgProposalApplicationAuthority | undefined,
   patch?: Partial<AgentOrgProposalInput>,
 ): Promise<RevisionedAgentOrgProposal | null> {
   let current: RevisionedAgentOrgProposal | null = claimedProposal;
   for (let attempt = 0; attempt < 2 && current?.status === 'approved'; attempt += 1) {
+    assertConsumedOrgProposalApplicationContext(authority);
     try {
       const completed = await proposalsRepo.updateStatusAtRevisionAsync(
         current.id,
@@ -506,10 +584,12 @@ async function completeClaimedProposalAtFreshRevisionAsync(
         terminalStatus,
         patch,
       );
+      assertConsumedOrgProposalApplicationContext(authority);
       if (completed) return completed;
     } catch {
       // An outcome-status write is not a competing lifecycle transition; reload its revision below.
     }
+    assertConsumedOrgProposalApplicationContext(authority);
     current = await proposalsRepo.findByIdAsync(claimedProposal.id);
   }
   return null;
@@ -526,11 +606,13 @@ async function markUnresolvedProposalReconciliationRequiredAtFreshRevisionAsync(
   proposalsRepo: AgentOrgProposalsRepository,
   claimedProposal: RevisionedAgentOrgProposal,
   reason: string,
+  authority: OrgProposalApplicationAuthority | undefined,
 ): Promise<RevisionedAgentOrgProposal | null> {
   let current: RevisionedAgentOrgProposal | null = claimedProposal.status === 'failed'
     ? await proposalsRepo.findByIdAsync(claimedProposal.id)
     : claimedProposal;
   for (let attempt = 0; attempt < 3 && current; attempt += 1) {
+    assertConsumedOrgProposalApplicationContext(authority);
     if (current.status === 'reconciliation-required') return current;
     if (current.status === 'failed') {
       try {
@@ -547,6 +629,7 @@ async function markUnresolvedProposalReconciliationRequiredAtFreshRevisionAsync(
       } catch {
         // A concurrent evidence write may have advanced only the revision; reload below.
       }
+      assertConsumedOrgProposalApplicationContext(authority);
       current = await proposalsRepo.findByIdAsync(claimedProposal.id);
       continue;
     }
@@ -562,6 +645,7 @@ async function markUnresolvedProposalReconciliationRequiredAtFreshRevisionAsync(
     } catch {
       // A concurrent outcome write is not a competing lifecycle transition; reload below.
     }
+    assertConsumedOrgProposalApplicationContext(authority);
     current = await proposalsRepo.findByIdAsync(claimedProposal.id);
   }
   return current?.status === 'reconciliation-required' ? current : null;
@@ -570,6 +654,7 @@ async function markUnresolvedProposalReconciliationRequiredAtFreshRevisionAsync(
 export async function applyApprovedProposalAsync(input: {
   proposal: RevisionedAgentOrgProposal;
   decidedByUserId: number;
+  authority?: OrgProposalApplicationAuthority;
   explicitHumanConfirmation?: boolean;
   proposalsRepo?: AgentOrgProposalsRepository;
   finalizePostApply?: typeof import('./post_apply_lifecycle').finalizePostApplyLifecycleAsync;
@@ -579,19 +664,29 @@ export async function applyApprovedProposalAsync(input: {
 }): Promise<ApprovedProposalApplyOutcome> {
   const proposalsRepo = input.proposalsRepo ?? new AgentOrgProposalsRepository();
   const requestedProposal = input.proposal;
+  assertOrgProposalApplicationAuthority(input.authority, requestedProposal, input.decidedByUserId,
+    input.explicitHumanConfirmation === true);
+  const proposal = await proposalsRepo.findByIdAsync(requestedProposal.id);
+  if (!proposal) return { kind: 'conflict', reason: 'proposal no longer exists' };
+  assertOrgProposalApplicationAuthority(input.authority, proposal, input.decidedByUserId,
+    input.explicitHumanConfirmation === true);
+  carryOrgEvaluationApplyFence(requestedProposal, proposal);
 
-  if (requestedProposal.kind === 'tool-install') {
+  if (proposal.kind === 'tool-install') {
     const applied = await approveVettedToolInstallProposalAsync(
       requestedProposal.id,
       input.decidedByUserId,
       input.explicitHumanConfirmation === true,
+      { proposals: proposalsRepo, authority: input.authority },
     );
     if (applied.status !== 'applied') return { kind: 'failed', proposal: applied };
     const target = reconstructPostApplyTarget(applied);
     try {
       const finalizePostApplyLifecycleAsync = input.finalizePostApply ??
         (await import('./post_apply_lifecycle')).finalizePostApplyLifecycleAsync;
+      assertConsumedOrgProposalApplicationContext(input.authority);
       const enrolled = await finalizePostApplyLifecycleAsync(applied, target);
+      assertConsumedOrgProposalApplicationContext(input.authority);
       if (enrolled) {
         return { kind: 'applied', proposal: (await proposalsRepo.findByIdAsync(requestedProposal.id)) ?? applied };
       }
@@ -600,6 +695,7 @@ export async function applyApprovedProposalAsync(input: {
       }
       return { kind: 'applied', proposal: applied };
     } catch {
+      assertConsumedOrgProposalApplicationContext(input.authority);
       logger.warn(
         `[org-proposals] post-apply enrollment failed proposal=${requestedProposal.id} outcome=committed-success-preserved`,
       );
@@ -613,10 +709,6 @@ export async function applyApprovedProposalAsync(input: {
   // and claim a proposed non-scope row before its applier can touch a target.
   // Otherwise /revise could retire that row while an already-started approval
   // mutates the target and discovers the conflict only afterwards.
-  const proposal = await proposalsRepo.findByIdAsync(requestedProposal.id);
-  if (!proposal) return { kind: 'conflict', reason: 'proposal no longer exists' };
-  carryOrgEvaluationApplyFence(requestedProposal, proposal);
-
   if (proposal.status !== 'proposed' && proposal.status !== 'failed') {
     return { kind: 'conflict', reason: `proposal is '${proposal.status}', not re-approvable` };
   }
@@ -627,17 +719,22 @@ export async function applyApprovedProposalAsync(input: {
   if (!validation.valid) return { kind: 'conflict', reason: validation.reason ?? 'proposal failed re-validation' };
 
   // Scope appliers only prepare a pair; their lifecycle owns a stronger,
-  // target-paired claim below. Failed rows cannot enter `approved` under the
-  // state machine and cannot be revised, so retain their legacy retry path.
+  // target-paired claim below. Every non-scope execution, including a failed
+  // retry, must win a durable revision claim before its applier can write.
+  const afterValidation = await proposalsRepo.findByIdAsync(proposal.id);
+  if (!afterValidation) return { kind: 'conflict', reason: 'proposal disappeared during validation' };
+  assertOrgProposalApplicationAuthority(input.authority, afterValidation, input.decidedByUserId,
+    input.explicitHumanConfirmation === true);
+  consumeOrgProposalApplicationAuthority(input.authority, proposal, input.decidedByUserId,
+    input.explicitHumanConfirmation === true);
   let claimedBeforeApply: RevisionedAgentOrgProposal | null = null;
-  if (proposal.status === 'proposed' && !SCOPE_PROPOSAL_KINDS.has(proposal.kind)) {
+  if (!SCOPE_PROPOSAL_KINDS.has(proposal.kind)) {
     try {
-      claimedBeforeApply = await proposalsRepo.updateStatusAtRevisionAsync(
-        proposal.id,
-        proposal.revision,
-        'approved',
-        { decidedByUserId: input.decidedByUserId },
-      );
+      claimedBeforeApply = proposal.status === 'failed'
+        ? await proposalsRepo.claimFailedHumanApprovalAtRevisionAsync(proposal.id, proposal.revision, input.decidedByUserId)
+        : await proposalsRepo.updateStatusAtRevisionAsync(
+          proposal.id, proposal.revision, 'approved', { decidedByUserId: input.decidedByUserId },
+        );
     } catch {
       return { kind: 'conflict', reason: 'proposal changed before approval could be claimed' };
     }
@@ -648,12 +745,22 @@ export async function applyApprovedProposalAsync(input: {
   }
 
   const proposalToApply = claimedBeforeApply ?? proposal;
+  assertConsumedOrgProposalApplicationContext(input.authority);
+  // Capture unknown raw columns too; a passive outcome update is the only
+  // permitted revision rebase for a later committed-projection hold.
+  const projectionReceiptDb = claimedBeforeApply && env.dbClient === 'sqlite' ? getDb() : null;
+  const projectionReceiptBase = projectionReceiptDb?.prepare('SELECT * FROM agent_org_proposals WHERE id=?').get(proposalToApply.id) as Record<string, unknown> | undefined;
+  authorizedApplierRows.set(proposalToApply, { authority: input.authority!, rowBytes: JSON.stringify(proposalToApply) });
   let applyResult: ProposalApplyResult;
   try {
     applyResult = await applyProposal(proposalToApply, {
       explicitHumanConfirmation: input.explicitHumanConfirmation === true,
     });
   } catch (error) {
+    try { assertConsumedOrgProposalApplicationContext(input.authority); }
+    catch (contextError) {
+      throw new AggregateError([error, contextError], 'Proposal application context retired; retain the durable claim for reconciliation');
+    }
     const unresolvedFailedCreateAgentRetry =
       proposalToApply.kind === 'create-agent' && proposalToApply.status === 'failed';
     if ((claimedBeforeApply || unresolvedFailedCreateAgentRetry) &&
@@ -664,6 +771,7 @@ export async function applyApprovedProposalAsync(input: {
           proposalsRepo,
           unresolvedProposal,
           error.message,
+          input.authority,
         );
         if (!reconciled) {
           logger.warn(`[org-proposals] could not durably mark unresolved proposal=${unresolvedProposal.id}`);
@@ -681,6 +789,7 @@ export async function applyApprovedProposalAsync(input: {
           proposalsRepo,
           claimedBeforeApply,
           'failed',
+          input.authority,
         );
         if (!released) {
           logger.warn(
@@ -695,13 +804,53 @@ export async function applyApprovedProposalAsync(input: {
     }
     throw error;
   }
+  assertConsumedOrgProposalApplicationContext(input.authority);
   const exactChangeJson = applyResult.changeJson ?? proposalToApply.changeJson;
+  if (applyResult.targetProjectionHold) {
+    // A target was committed but its served profile was not settled. Persist
+    // restore material together with the non-retryable hold before any D2
+    // enrollment or measurement can advertise successful application.
+    let durable = false;
+    if (claimedBeforeApply && applyResult.beforeSnapshotJson && projectionReceiptDb && projectionReceiptBase) {
+      const db = projectionReceiptDb;
+      const stableRaw = (row: Record<string, unknown>) => JSON.stringify(Object.entries(row).sort(([a], [b]) => a.localeCompare(b)));
+      const decisionRaw = (row: Record<string, unknown>) => Object.fromEntries(Object.entries(row)
+        .filter(([key]) => !['revision', 'updated_at', 'outcome_status'].includes(key)));
+      try {
+        durable = db.transaction(() => {
+          assertConsumedOrgProposalApplicationContext(input.authority);
+          if (env.dbClient !== 'sqlite' || getDb() !== db) throw new Error('Projection receipt database retired');
+          const current = db.prepare('SELECT * FROM agent_org_proposals WHERE id=?').get(proposalToApply.id) as Record<string, unknown> | undefined;
+          if (!current || current.status !== 'approved' || !Number.isSafeInteger(current.revision) ||
+              Number(current.revision) < Number(projectionReceiptBase.revision) ||
+              stableRaw(decisionRaw(current)) !== stableRaw(decisionRaw(projectionReceiptBase))) return false;
+          const updatedAt = new Date().toISOString();
+          const expected = { ...current, status: 'reconciliation-required', decided_by_user_id: input.decidedByUserId,
+            before_snapshot_json: applyResult.beforeSnapshotJson, change_json: exactChangeJson,
+            reconciliation_reason: applyResult.targetProjectionHold, revision: Number(current.revision) + 1, updated_at: updatedAt };
+          const changed = db.prepare("UPDATE agent_org_proposals SET status='reconciliation-required', decided_by_user_id=?, before_snapshot_json=?, change_json=?, reconciliation_reason=?, revision=revision+1, updated_at=? WHERE id=? AND status='approved' AND revision=?")
+            .run(input.decidedByUserId, applyResult.beforeSnapshotJson, exactChangeJson, applyResult.targetProjectionHold, updatedAt, proposalToApply.id, current.revision);
+          assertConsumedOrgProposalApplicationContext(input.authority);
+          const post = db.prepare('SELECT * FROM agent_org_proposals WHERE id=?').get(proposalToApply.id) as Record<string, unknown> | undefined;
+          if (env.dbClient !== 'sqlite' || getDb() !== db || changed.changes !== 1 || !post || stableRaw(post) !== stableRaw(expected))
+            throw new Error('Projection receipt postimage changed');
+          return true;
+        }).immediate();
+      } catch {
+        assertConsumedOrgProposalApplicationContext(input.authority);
+      }
+    }
+    assertConsumedOrgProposalApplicationContext(input.authority);
+    return { kind: 'reconciliation-required', reason: applyResult.targetProjectionHold, durable };
+  }
   if (applyResult.scopePair) {
     if (!exactChangeJson || !applyResult.beforeSnapshotJson) {
       return { kind: 'conflict', reason: 'scope lifecycle requires exact change and snapshot material' };
     }
+    assertConsumedOrgProposalApplicationContext(input.authority);
     const outcome = await applyApprovedScopeProposal({
       proposal: proposalToApply,
+      authority: input.authority,
       decidedByUserId: input.decidedByUserId,
       changeJson: exactChangeJson,
       beforeSnapshotJson: applyResult.beforeSnapshotJson,
@@ -712,16 +861,20 @@ export async function applyApprovedProposalAsync(input: {
     try {
       const finalizePostApplyLifecycleAsync = input.finalizePostApply ??
         (await import('./post_apply_lifecycle')).finalizePostApplyLifecycleAsync;
+      assertConsumedOrgProposalApplicationContext(input.authority);
       const enrolled = await finalizePostApplyLifecycleAsync(outcome.proposal, applyResult.postApplyTarget);
+      assertConsumedOrgProposalApplicationContext(input.authority);
       if (!enrolled) {
         if (input.requirePostApplyEnrollment && applyResult.postApplyTarget) {
           return { kind: 'enrollment-pending', proposal: outcome.proposal };
         }
         const measureProposal = input.measure ?? (await import('./org_proposal_measure')).measureProposal;
+        assertConsumedOrgProposalApplicationContext(input.authority);
         void measureProposal(outcome.proposal).catch(() => undefined);
       }
       return { kind: 'applied', proposal: outcome.proposal };
     } catch {
+      assertConsumedOrgProposalApplicationContext(input.authority);
       logger.warn(
         `[org-proposals] post-apply enrollment failed proposal=${proposalToApply.id} outcome=committed-success-preserved`,
       );
@@ -729,13 +882,26 @@ export async function applyApprovedProposalAsync(input: {
     }
   }
 
-  let applied: RevisionedAgentOrgProposal | null;
-  try {
+  let applied: RevisionedAgentOrgProposal | null = null;
+  if (['refine-skill', 'workflow-prompt-fix', 'consolidate-skill', 'refine-recipe'].includes(proposalToApply.kind)) try {
+    const { consumeCommittedOrgProposalBodyResult } = await import('./org_proposal_body_writer');
+    assertConsumedOrgProposalApplicationContext(input.authority);
+    applied = consumeCommittedOrgProposalBodyResult(applyResult, proposalToApply);
+    if (!applied) {
+      const { consumeCommittedOrdinarySkillCreateResult } = await import('./org_proposal_missing_skill_writer');
+      assertConsumedOrgProposalApplicationContext(input.authority);
+      applied = consumeCommittedOrdinarySkillCreateResult(applyResult, proposalToApply);
+    }
+  } catch {
+    return { kind: 'reconciliation-required', reason: 'Committed body receipt changed before observation; inspect the saved receipt and current target', durable: false };
+  }
+  if (!applied) try {
     applied = claimedBeforeApply
       ? await completeClaimedProposalAtFreshRevisionAsync(
         proposalsRepo,
         claimedBeforeApply,
         'applied',
+        input.authority,
         {
           decidedByUserId: input.decidedByUserId,
           beforeSnapshotJson: applyResult.beforeSnapshotJson ?? null,
@@ -749,14 +915,25 @@ export async function applyApprovedProposalAsync(input: {
         exactChangeJson,
       );
   } catch {
+    assertConsumedOrgProposalApplicationContext(input.authority);
     return { kind: 'conflict', reason: 'proposal changed while completing approval' };
   }
   if (!applied) return { kind: 'conflict', reason: 'proposal was already claimed by another approval' };
 
+  if (applyResult.confirmGeneratedSkillCatalog) {
+    // The pending receipt is already durable. This callback only confirms the
+    // committed postimage; failure must never repeat or compensate its target write.
+    applied = await applyResult.confirmGeneratedSkillCatalog(applied,
+      () => assertConsumedOrgProposalApplicationContext(input.authority));
+    assertConsumedOrgProposalApplicationContext(input.authority);
+  }
+
   try {
     const finalizePostApplyLifecycleAsync = input.finalizePostApply ??
       (await import('./post_apply_lifecycle')).finalizePostApplyLifecycleAsync;
+    assertConsumedOrgProposalApplicationContext(input.authority);
     const enrolled = await finalizePostApplyLifecycleAsync(applied, applyResult.postApplyTarget);
+    assertConsumedOrgProposalApplicationContext(input.authority);
     if (enrolled) {
       return { kind: 'applied', proposal: (await proposalsRepo.findByIdAsync(proposalToApply.id)) ?? applied };
     }
@@ -764,6 +941,7 @@ export async function applyApprovedProposalAsync(input: {
       return { kind: 'enrollment-pending', proposal: applied };
     }
   } catch {
+    assertConsumedOrgProposalApplicationContext(input.authority);
     logger.warn(
       `[org-proposals] post-apply enrollment failed proposal=${proposalToApply.id} outcome=committed-success-preserved`,
     );
@@ -771,9 +949,11 @@ export async function applyApprovedProposalAsync(input: {
   }
 
   if (!applyResult.measurable) return { kind: 'applied', proposal: applied };
+  assertConsumedOrgProposalApplicationContext(input.authority);
   const measuring = await proposalsRepo.updateStatusAsync(proposalToApply.id, 'measuring');
   if (measuring) {
     const measureProposal = input.measure ?? (await import('./org_proposal_measure')).measureProposal;
+    assertConsumedOrgProposalApplicationContext(input.authority);
     void measureProposal(measuring).catch(() => undefined);
   }
   return { kind: 'applied', proposal: measuring ?? applied };

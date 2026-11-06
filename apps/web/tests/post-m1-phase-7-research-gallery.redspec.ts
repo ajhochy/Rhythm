@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test';
+import { createHash } from 'node:crypto';
+import { expect, test, type Request, type Route } from '@playwright/test';
 import { fulfillJson, matching, openPhase7Live, type SeenRequest } from './post-m1-phase-7-live-harness';
 
 const project = {
@@ -101,4 +102,113 @@ test('post-m1-p7-c2d: Gallery browses authorized rows opens the real artifact an
   await expect.poll(() => matching(seen, 'GET', design.artifactUrl).length).toBe(1);
   await page.getByTestId('gallery-launch').click();
   await expect.poll(() => matching(seen, 'POST', '/agent-sessions')[0]?.body).toMatchObject({ designId: design.id });
+});
+
+
+test('gallery-c6: choosing an agent project shows its registered images and preserves a read-only exact-byte preview', async ({ page }) => {
+  // Regression caught: generated media never appears, uses the planning-project domain, loses its bearer,
+  // or enters agent_designs mutations rather than the canonical artifact read path.
+  await page.addInitScript(() => {
+    const bytesByUrl: Record<string, number[]> = Object.create(null);
+    (window as unknown as { galleryBlobBytes: typeof bytesByUrl }).galleryBlobBytes = bytesByUrl;
+    const create = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = blob => {
+      const url = create(blob);
+      if (blob instanceof Blob) void blob.arrayBuffer().then(bytes => { bytesByUrl[url] = Array.from(new Uint8Array(bytes)); });
+      return url;
+    };
+  });
+  const seen: SeenRequest[] = [];
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL/nwAAAABJRU5ErkJggg==', 'base64');
+  const image = { id: 'generated-a', project: 'agent-project-a', session: 'owned-session-a', mime: 'image/png', size: png.length,
+    checksum: createHash('sha256').update(png).digest('hex'), createdAt: '2026-11-05T00:00:00.000Z', artifactUrl: '/artifacts/generated-a' };
+  const imageReads: Array<{ pathname: string; project: string | undefined; authorization: string | undefined }> = [];
+  const serve = async (route: Route, request: Request) => {
+    const url = new URL(request.url());
+    const headers = { 'access-control-allow-origin': request.headers().origin ?? '*',
+      'access-control-allow-methods': 'GET,OPTIONS', 'access-control-allow-headers': 'authorization,content-type,x-rhythm-project-id' };
+    if (request.method() === 'OPTIONS') { await route.fulfill({ status: 204, headers }); return true; }
+    if (url.pathname === '/artifacts/projects') {
+      await route.fulfill({ headers, json: [{ id: 'agent-project-a', name: 'Agent image project' }] }); return true;
+    }
+    if (url.pathname === '/artifacts' || url.pathname === image.artifactUrl) {
+      imageReads.push({ pathname: url.pathname, project: request.headers()['x-rhythm-project-id'], authorization: request.headers().authorization });
+      await route.fulfill(url.pathname === '/artifacts'
+        ? { headers, json: [image] }
+        : { headers: { ...headers, 'content-type': 'image/png' }, body: png });
+      return true;
+    }
+    return false;
+  };
+  const design = { id: 'manual-design', title: 'Existing design', artifactUrl: null, thumbnailUrl: null, provider: 'local', artifactType: 'png', createdAt: image.createdAt };
+  await openPhase7Live(page, '/tools/gallery', seen, async (route, request) => {
+    if (await serve(route, request)) return true;
+    if (new URL(request.url()).pathname === '/agent-designs') return fulfillJson(route, 200, [design]).then(() => true);
+    return false;
+  });
+  // This route owns the additional project-header preflight; the shared Phase 7 helper stays unchanged.
+  await page.route(/\/artifacts(?:\/|$|\?)/, async (route) => { if (!await serve(route, route.request())) await route.fallback(); });
+  await expect(page.getByTestId('design-manual-design')).toBeVisible();
+  await page.getByTestId('gallery-project-select').selectOption('agent-project-a');
+  await expect(page.getByTestId('generated-image-generated-a')).toBeVisible();
+  const preview = page.getByTestId('gallery-generated-preview');
+  await expect.poll(() => preview.evaluate(element => (element as HTMLImageElement).naturalWidth)).toBe(1);
+  const renderedUrl = await preview.getAttribute('src');
+  await expect.poll(() => page.evaluate(url => (window as unknown as { galleryBlobBytes: Record<string, number[]> }).galleryBlobBytes[url!], renderedUrl)).toEqual(Array.from(png));
+  expect(imageReads.some(read => read.pathname === '/artifacts')).toBe(true);
+  expect(imageReads.some(read => read.pathname === image.artifactUrl)).toBe(true);
+  for (const read of imageReads) {
+    expect(read.project).toBe(image.project);
+    expect(read.authorization).toBe('Bearer phase-7-route-token');
+  }
+  for (const id of ['gallery-design-rename', 'gallery-design-delete', 'gallery-move-select', 'gallery-launch']) {
+    await expect(page.getByTestId(id)).toHaveCount(0);
+  }
+  await page.getByTestId('gallery-project-select').selectOption('');
+  await expect(page.getByTestId('design-manual-design')).toBeVisible();
+});
+
+test('gallery-c7: switching project ignores a late image-list response from the previous project', async ({ page }) => {
+  // Regression caught: an older authorized request repopulates the newly selected project's Gallery.
+  const seen: SeenRequest[] = [];
+  let releaseA: (() => void) | undefined;
+  let requestedA = false;
+  const delayedA = new Promise<void>(resolve => { releaseA = resolve; });
+  const image = (project: string) => ({ id: `image-${project}`, project, session: `session-${project}`, mime: 'image/png', size: 1,
+    checksum: (project === 'a' ? 'a' : 'b').repeat(64), createdAt: '2026-11-05T00:00:00.000Z', artifactUrl: `/artifacts/image-${project}` });
+  const serve = async (route: Route, request: Request) => {
+    const pathname = new URL(request.url()).pathname;
+    const headers = { 'access-control-allow-origin': request.headers().origin ?? '*',
+      'access-control-allow-methods': 'GET,OPTIONS', 'access-control-allow-headers': 'authorization,content-type,x-rhythm-project-id' };
+    if (request.method() === 'OPTIONS') { await route.fulfill({ status: 204, headers }); return true; }
+    if (pathname === '/artifacts/projects') {
+      await route.fulfill({ headers, json: [{ id: 'a', name: 'Agent A' }, { id: 'b', name: 'Agent B' }] }); return true;
+    }
+    if (pathname === '/artifacts') {
+      const project = request.headers()['x-rhythm-project-id'] ?? '';
+      if (project === 'a') { requestedA = true; await delayedA; }
+      await route.fulfill({ headers, json: [image(project)] }); return true;
+    }
+    if (pathname.startsWith('/artifacts/')) { await route.fulfill({ status: 404, headers, json: {} }); return true; }
+    return false;
+  };
+  await openPhase7Live(page, '/tools/gallery', seen, async (route, request) => {
+    if (await serve(route, request)) return true;
+    if (new URL(request.url()).pathname === '/agent-designs') return fulfillJson(route, 200, []).then(() => true);
+    return false;
+  });
+  await page.route(/\/artifacts(?:\/|$|\?)/, async route => { if (!await serve(route, route.request())) await route.fallback(); });
+  try {
+    await page.getByTestId('gallery-project-select').selectOption('a');
+    await expect.poll(() => requestedA).toBe(true);
+    await page.getByTestId('gallery-project-select').selectOption('b');
+    await expect(page.getByTestId('generated-image-image-b')).toBeVisible();
+    const obsolete = page.waitForResponse(response => new URL(response.url()).pathname === '/artifacts'
+      && response.request().headers()['x-rhythm-project-id'] === 'a');
+    void obsolete.catch(() => {});
+    releaseA!();
+    await (await obsolete).finished();
+    await expect(page.getByTestId('generated-image-image-a')).toHaveCount(0);
+    await expect(page.getByTestId('generated-image-image-b')).toBeVisible();
+  } finally { releaseA?.(); }
 });

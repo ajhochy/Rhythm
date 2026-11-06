@@ -32,9 +32,7 @@ import {
   applyProposal as autoApplyProposal,
 } from '../services/org_proposal_apply';
 import {
-  registerProposalApplier,
   registerProposalValidator,
-  applyProposal as queueApplyProposal,
   validateProposalChange,
   resetProposalPluginsForTests,
 } from '../services/org_proposal_apply_service';
@@ -66,11 +64,14 @@ function makeDb() {
   return db;
 }
 
+import { createHumanApplierFixture, type HumanApplierFixture } from './helpers/org_proposal_human_applier_fixture';
+let humanFixture: HumanApplierFixture;
 let tmpRolesDir: string;
 
-beforeEach(() => {
+beforeEach(async () => {
   setDb(makeDb());
   resetProposalPluginsForTests();
+  humanFixture = await createHumanApplierFixture();
   tmpRolesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-roles-test-'));
   process.env.MCP_ROLES_DIR = tmpRolesDir;
   mockIsReady = true;
@@ -83,6 +84,7 @@ beforeEach(() => {
 afterEach(() => {
   delete process.env.MCP_ROLES_DIR;
   fs.rmSync(tmpRolesDir, { recursive: true, force: true });
+  humanFixture?.dispose();
 });
 
 describe('issue-824-c1: gap -> one high-risk create-agent proposal with the documented change_json shape', () => {
@@ -193,13 +195,13 @@ describe('issue-824-c3: apply creates agent_configs with is_manager=0 and writes
     const { registerNewAgentApplier } = await import(
       '../services/generators/new_agent_generator'
     );
-    registerNewAgentApplier({ registerProposalApplier, registerProposalValidator });
+    registerNewAgentApplier({ registerProposalApplier: humanFixture.registerProposalApplier, registerProposalValidator });
 
     const proposalsRepo = new AgentOrgProposalsRepository();
     const proposal = await proposalsRepo.createAsync({
       kind: 'create-agent',
       risk: 'high',
-      status: 'approved',
+      status: 'proposed',
       title: 'Create Worship Tech Operator',
       changeJson: JSON.stringify({
         agentSlug: 'worship-tech',
@@ -211,7 +213,7 @@ describe('issue-824-c3: apply creates agent_configs with is_manager=0 and writes
       dedupKey: 'create-agent:worship-tech',
     });
 
-    const result = await queueApplyProposal(proposal);
+    const result = await humanFixture.apply(proposal);
     expect(result.measurable).toBe(false);
     // D2.5 exclusion: creation has no reversible existing-row snapshot/type;
     // do not enroll it or invent destructive delete-on-revert behavior.
@@ -240,13 +242,13 @@ describe('issue-824-c4: apply rejects when a proposed name is no longer live at 
     const { registerNewAgentApplier } = await import(
       '../services/generators/new_agent_generator'
     );
-    registerNewAgentApplier({ registerProposalApplier, registerProposalValidator });
+    registerNewAgentApplier({ registerProposalApplier: humanFixture.registerProposalApplier, registerProposalValidator });
 
     const proposalsRepo = new AgentOrgProposalsRepository();
     const proposal = await proposalsRepo.createAsync({
       kind: 'create-agent',
       risk: 'high',
-      status: 'approved',
+      status: 'proposed',
       title: 'Create Drifted Agent',
       changeJson: JSON.stringify({
         agentSlug: 'drifted-agent',
@@ -258,7 +260,7 @@ describe('issue-824-c4: apply rejects when a proposed name is no longer live at 
       dedupKey: 'create-agent:drifted-agent',
     });
 
-    await expect(queueApplyProposal(proposal)).rejects.toThrow();
+    await expect(humanFixture.apply(proposal)).rejects.toThrow();
 
     const configsRepo = new AgentConfigsRepository();
     expect(configsRepo.getById('drifted-agent')).toBeNull();
@@ -308,13 +310,13 @@ describe('issue-824-c6: registerNewAgentApplier wires validator+applier into the
     );
 
     resetProposalPluginsForTests();
-    registerNewAgentApplier({ registerProposalApplier, registerProposalValidator });
+    registerNewAgentApplier({ registerProposalApplier: humanFixture.registerProposalApplier, registerProposalValidator });
 
     const proposalsRepo = new AgentOrgProposalsRepository();
     const proposal = await proposalsRepo.createAsync({
       kind: 'create-agent',
       risk: 'high',
-      status: 'approved',
+      status: 'proposed',
       title: 'Wiring check agent',
       changeJson: JSON.stringify({
         agentSlug: 'wiring-check-agent',
@@ -329,7 +331,7 @@ describe('issue-824-c6: registerNewAgentApplier wires validator+applier into the
     const validation = await validateProposalChange(proposal);
     expect(validation.valid).toBe(true);
 
-    const applyResult = await queueApplyProposal(proposal);
+    const applyResult = await humanFixture.apply(proposal);
     expect(applyResult.measurable).toBe(false);
     // D2.5 exclusion: create-agent is not an existing-row mutation.
     expect(applyResult.postApplyTarget).toBeUndefined();

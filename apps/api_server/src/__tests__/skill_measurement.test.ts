@@ -97,11 +97,13 @@ describe('skill_measurement.measureAppliedSkill', () => {
     setDb(makeDb());
     repo = new AgentSkillsRepository();
     managedDir = mkdtempSync(join(tmpdir(), 'rhythm-managed-'));
+    vi.stubEnv('RHYTHM_MANAGED_SKILLS_DIR', managedDir);
   });
 
   afterEach(() => {
     rmSync(managedDir, { recursive: true, force: true });
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   });
 
   it('post > baseline (managed) → KEPT, active, scores persisted, no file/reload', async () => {
@@ -135,7 +137,7 @@ describe('skill_measurement.measureAppliedSkill', () => {
     expect(remove).not.toHaveBeenCalled();
   });
 
-  it('post <= baseline (managed) → REVERTED, rollback to base, live body == prior byte-identical', async () => {
+  it('post <= baseline (managed) → held restore recommendation with exact scores and unchanged candidate', async () => {
     const skill = seedManagedMeasuring(repo, {
       name: 'send-email',
       baseBody: 'BASE body exact bytes',
@@ -157,21 +159,24 @@ describe('skill_measurement.measureAppliedSkill', () => {
       remove: vi.fn(),
     });
 
-    expect(outcome).toBe('reverted');
+    expect(outcome).toBe('awaiting-human');
     const after = repo.getById(skill.id)!;
-    expect(after.status).toBe('reverted');
+    expect(after.status).toBe('measuring');
+    expect(after.measureReason).toContain('[human-rollback-held]');
     expect(after.baselineScore).toBe(70);
     expect(after.postScore).toBe(55);
     // rollback restored the prior (base_version=1) body byte-identical.
-    expect(after.body).toBe('BASE body exact bytes');
+    expect(after.body).toBe('REVISED worse body');
     // live file rewritten to the prior body (byte-identical).
-    expect(writtenBody).toBe('BASE body exact bytes');
-    expect(reload).toHaveBeenCalledTimes(1);
+    expect(writtenBody).toBeNull();
+    expect(write).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
     // reverted-marker keyed on the losing candidate hash → duplicate guard.
-    expect(after.measureReason).toBe(revertedMarker(candidateHash('REVISED worse body')));
+    expect(after.measureReason).toContain(`candidateHash=${candidateHash('REVISED worse body')}`);
+    expect(after.measureReason).toContain('recommendation=restore');
   });
 
-  it('regression on external fork → deleteManagedSkill called, shadow gone, origin bytes UNCHANGED', async () => {
+  it('regression on external fork → held deletion, shadow and original bytes unchanged', async () => {
     // The external original file — written ONCE, must never be touched by revert.
     const originDir = mkdtempSync(join(tmpdir(), 'rhythm-external-'));
     const originLocation = join(originDir, 'SKILL.md');
@@ -218,22 +223,24 @@ describe('skill_measurement.measureAppliedSkill', () => {
       remove,
     });
 
-    expect(outcome).toBe('reverted');
-    expect(remove).toHaveBeenCalledWith('ext-skill');
-    expect(existsSync(shadowDir)).toBe(false); // shadow gone
+    expect(outcome).toBe('awaiting-human');
+    expect(remove).not.toHaveBeenCalled();
+    expect(existsSync(shadowDir)).toBe(true); // human must decide whether to remove it
+    expect(readFileSync(join(shadowDir, 'SKILL.md'), 'utf8')).toBe('SHADOW revised body');
     expect(write).not.toHaveBeenCalled(); // NEVER write on external revert
-    expect(reload).toHaveBeenCalledTimes(1);
+    expect(reload).not.toHaveBeenCalled();
     // THE critical invariant: the external original file is byte-identical.
     const after = readFileSync(originLocation);
     expect(after.equals(before)).toBe(true);
     expect(readFileSync(originLocation, 'utf8')).toBe(ORIGINAL_BYTES);
 
-    expect(repo.getById(skill.id)!.status).toBe('reverted');
+    expect(repo.getById(skill.id)!.status).toBe('measuring');
+    expect(repo.getById(skill.id)!.measureReason).toContain('[human-rollback-held]');
 
     rmSync(originDir, { recursive: true, force: true });
   });
 
-  it('scorer throws → fail-closed (post=0) → revert', async () => {
+  it('scorer throws → unknown scores retained as null and restore held', async () => {
     const skill = seedManagedMeasuring(repo, {
       name: 'send-email',
       baseBody: 'BASE body',
@@ -251,15 +258,16 @@ describe('skill_measurement.measureAppliedSkill', () => {
       remove: vi.fn(),
     });
     // both baseline and post are 0 → post (0) NOT > baseline (0) → revert.
-    expect(outcome).toBe('reverted');
+    expect(outcome).toBe('awaiting-human');
     const after = repo.getById(skill.id)!;
-    expect(after.status).toBe('reverted');
-    expect(after.baselineScore).toBe(0);
-    expect(after.postScore).toBe(0);
-    expect(after.body).toBe('BASE body'); // rolled back
+    expect(after.status).toBe('measuring');
+    expect(after.measureReason).toContain('[human-rollback-held]');
+    expect(after.baselineScore).toBeNull();
+    expect(after.postScore).toBeNull();
+    expect(after.body).toBe('REVISED body'); // unknown scores cannot authorize a restore
   });
 
-  it('unparseable scorer output → fail-closed revert', async () => {
+  it('unparseable scorer output → fail-closed human restore hold', async () => {
     const skill = seedManagedMeasuring(repo, {
       name: 'send-email',
       baseBody: 'BASE body',
@@ -274,8 +282,9 @@ describe('skill_measurement.measureAppliedSkill', () => {
       write: vi.fn(),
       remove: vi.fn(),
     });
-    expect(outcome).toBe('reverted');
-    expect(repo.getById(skill.id)!.status).toBe('reverted');
+    expect(outcome).toBe('awaiting-human');
+    expect(repo.getById(skill.id)!.status).toBe('measuring');
+    expect(repo.getById(skill.id)!.measureReason).toContain('[human-rollback-held]');
   });
 });
 
@@ -288,12 +297,14 @@ describe('skill_measurement.recoverStuckMeasurements (crash recovery, fail-close
     else process.env.VITEST = REAL_VITEST;
     if (REAL_NODE === undefined) delete process.env.NODE_ENV;
     else process.env.NODE_ENV = REAL_NODE;
+    vi.unstubAllEnvs();
   });
 
-  it('a row stuck measuring at startup is reverted defensively', async () => {
+  it('a row stuck measuring at startup retains exact candidate and visible human restore hold', async () => {
     setDb(makeDb());
     const repo = new AgentSkillsRepository();
     const managedDir = mkdtempSync(join(tmpdir(), 'rhythm-recover-'));
+    vi.stubEnv('RHYTHM_MANAGED_SKILLS_DIR', managedDir);
     const skill = seedManagedMeasuring(repo, {
       name: 'send-email',
       baseBody: 'BASE body',
@@ -311,11 +322,13 @@ describe('skill_measurement.recoverStuckMeasurements (crash recovery, fail-close
       remove: vi.fn(),
     });
 
-    expect(reverted).toBe(1);
+    expect(reverted).toBe(0);
     const after = repo.getById(skill.id)!;
-    expect(after.status).toBe('reverted');
-    expect(after.body).toBe('BASE body'); // rolled back to base_version
-    expect(after.measureReason).toBe(revertedMarker(candidateHash('REVISED body')));
+    expect(after.status).toBe('measuring');
+    expect(after.measureReason).toContain('[human-rollback-held]');
+    expect(after.body).toBe('REVISED body'); // unknown scores cannot authorize a restore to base_version
+    expect(after.measureReason).toContain('[human-rollback-held]');
+    expect(after.measureReason).toContain('interrupted measurement');
 
     rmSync(managedDir, { recursive: true, force: true });
   });

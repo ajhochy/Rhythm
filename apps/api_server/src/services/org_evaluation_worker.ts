@@ -7,6 +7,8 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, lstatSync, readFileSync, readdirSync, writeSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import Database from 'better-sqlite3';
+import { openIsolatedOrgEvaluationDatabase, authorizeIsolatedOrgProposalApplication, assertIsolatedOrgEvaluationWorkerRoot }
+  from '../security/org_proposal_human_authority';
 import type { OrgEvaluationProposalKind } from '../models/org_evaluation';
 import { retiredSkillUnavailableEvent, skillNotFoundEvent } from './org_evaluation_skill_absence';
 import { asOpenCodeAgentId, asRhythmProfileId } from '../models/agent_session';
@@ -718,17 +720,20 @@ export async function materializeOrgEvaluationCandidateAsync(
   if (!request.baseline && !request.changeJson) {
     throw new Error(`Evaluation kind '${request.kind}' requires its isolated external/specialized applier`);
   }
-  const db = new Database(request.dbPath);
+  const db = openIsolatedOrgEvaluationDatabase(request);
   const { setDb } = await import('../database/db');
   const previous = setDb(db);
   let primaryFailure: unknown;
   try {
+    assertIsolatedOrgEvaluationWorkerRoot(db, request.workerRoot);
     const effectEvents: string[] = [];
     if (request.profileIds?.length) {
       const { AgentConfigsRepository } = await import('../repositories/agent_configs_repository');
       const { projectLatestAgentProfile } = await import('./agent_profile_projection_service');
+      assertIsolatedOrgEvaluationWorkerRoot(db, request.workerRoot);
       const profiles = new AgentConfigsRepository();
       for (const id of request.profileIds) {
+        assertIsolatedOrgEvaluationWorkerRoot(db, request.workerRoot);
         const profile = profiles.getById(id);
         const projection = profile && projectLatestAgentProfile({
           profileId: id, expectedRevision: profile.revision, cause: 'sync',
@@ -745,6 +750,7 @@ export async function materializeOrgEvaluationCandidateAsync(
     if (request.kind === 'tool-install') {
       const { ensurePrivateEvaluationOwner, applyPrivateManagedToolAsync } =
         await import('./org_evaluation_managed_lifecycle');
+      assertIsolatedOrgEvaluationWorkerRoot(db, request.workerRoot);
       ensurePrivateEvaluationOwner(db);
       if (!request.baseline) {
         if (!request.changeJson || !request.managedToolVetting)
@@ -758,6 +764,7 @@ export async function materializeOrgEvaluationCandidateAsync(
       const { registerAllProposalAppliers } = await import('./org_proposal_appliers_wiring');
       const { applyApprovedProposalAsync } = await import('./org_proposal_apply_service');
       const { AgentOrgProposalsRepository } = await import('../repositories/agent_org_proposals_repository');
+      assertIsolatedOrgEvaluationWorkerRoot(db, request.workerRoot);
       registerAllProposalAppliers();
       const repo = new AgentOrgProposalsRepository();
       const proposal = await repo.createAsync({
@@ -768,6 +775,7 @@ export async function materializeOrgEvaluationCandidateAsync(
       });
       const outcome = await applyApprovedProposalAsync({
         proposal, decidedByUserId: 0, proposalsRepo: repo,
+        authority: authorizeIsolatedOrgProposalApplication(db, proposal),
         finalizePostApply: async () => null,
         measure: async () => 'skipped',
       });
@@ -777,6 +785,7 @@ export async function materializeOrgEvaluationCandidateAsync(
       }
       effectEvents.push('candidate-applied-to-worker-db');
     }
+    assertIsolatedOrgEvaluationWorkerRoot(db, request.workerRoot);
     if (request.kind === 'create-agent' && !request.baseline) {
       assertCreateAgentTargetProjected(request, db);
       effectEvents.push('profile-projected');
@@ -785,6 +794,7 @@ export async function materializeOrgEvaluationCandidateAsync(
     if (request.bootstrapEngine) {
       if (!request.workspacePath) throw new Error('Evaluation prepare requires a private workspace');
       const { OpencodeClientService } = await import('./opencode_client_service');
+      assertIsolatedOrgEvaluationWorkerRoot(db, request.workerRoot);
       const engine = new OpencodeClientService();
       const lifecycle = evaluationEngineLifecycle(engine, signal);
       try {

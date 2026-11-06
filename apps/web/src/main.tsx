@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from './App';
+import { WorkspaceAccessBoundary } from './components/WorkspaceAccessBoundary';
 import { FixtureProvider } from './store';
 import { composeGateway } from './gateway';
 import { ensureRhythmMcp } from './gateway/mcp';
@@ -66,7 +67,7 @@ const renderGateway = (taskToken?: string, user?: AuthUser, mcpReady?: () => Pro
     taskToken,
     mcpReady,
   });
-  const app = <FixtureProvider><App /></FixtureProvider>;
+  const app = <WorkspaceAccessBoundary><FixtureProvider><App /></FixtureProvider></WorkspaceAccessBoundary>;
   root.render(
     <React.StrictMode>
       <GatewayProvider gateway={gateway}>
@@ -102,7 +103,9 @@ try {
         'Live configuration error: local API, engine, and production API addresses must come from the Electron host runtime or explicit Vite development values.',
       ));
     } else {
+      let authGeneration = 0;
       const onAuthenticated = (login: AuthLoginResponse) => {
+        const expected = ++authGeneration;
         // Share one installation per authenticated document. A failed attempt
         // remains retryable through the MCP inspector's existing Retry action.
         let pending: Promise<void> | null = null;
@@ -117,12 +120,22 @@ try {
         // A restored session carries the user frozen at sign-in; render with the server's current record
         // (e.g. artifact tabs saved since) so identity-bound preferences restore. Failure keeps the cached user.
         void refreshSessionUser(login, productionApiBase).then((user) => {
+          if (expected !== authGeneration) return;
           try { renderGateway(login.sessionToken, user, mcpReady); } catch (error) { renderStartupError(error); }
         });
       };
-      const renderSignIn = () => root.render(<React.StrictMode><GoogleSignIn auth={runtimeGateway?.auth} onAuthenticated={onAuthenticated} /></React.StrictMode>);
+      const renderSignIn = () => {
+        authGeneration++;
+        root.render(<React.StrictMode><GoogleSignIn auth={runtimeGateway?.auth} onAuthenticated={onAuthenticated} /></React.StrictMode>);
+      };
       const restore = runtimeGateway?.auth?.currentSession;
-      if (restore) void restore().then((restored) => restored ? onAuthenticated(restored) : renderSignIn()).catch(renderSignIn);
+      if (restore) {
+        const expected = authGeneration;
+        void restore().then((restored) => {
+          if (expected !== authGeneration) return;
+          if (restored) onAuthenticated(restored); else renderSignIn();
+        }).catch(() => { if (expected === authGeneration) renderSignIn(); });
+      }
       else renderSignIn();
     }
   } else if (gatewayMode === 'live' && testOnlyToken && apiBase) {

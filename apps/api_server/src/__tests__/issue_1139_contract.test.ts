@@ -1,3 +1,10 @@
+import { writeAgentProfileFile } from '../services/opencode_agent_writer';
+import { prepareW1Scope } from './helpers/w1_signed_scope_fixture';
+vi.mock('../services/opencode_engine', () => ({ opencodeClient: { isReady: true, hasOwnedEngine: false, listMcp: vi.fn(async()=> ({'rhythm':{},'gitnexus':{}})), listMcpToolIds: vi.fn(async()=> []), listSkills: vi.fn(async()=> []), reloadConfig: vi.fn(async()=> true) } }));
+import { createHumanApplierFixture, type HumanApplierFixture } from './helpers/org_proposal_human_applier_fixture';
+import { join } from 'node:path';
+import { mkdirSync } from 'node:fs';
+let humanFixture: HumanApplierFixture;
 /**
  * CONTRACT TEST for issue #1139 (Review Queue: broaden-scope proposals cannot
  * be approved — "No re-validation is registered for proposal kind 'broaden-scope'").
@@ -19,7 +26,7 @@
  *    refused (not applied) at re-validation time.
  */
 
-import { describe, expect, it, beforeEach } from 'vitest';
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import Database from 'better-sqlite3';
 
 import { runMigrations } from '../database/migrations';
@@ -42,10 +49,14 @@ function makeDb() {
   return db;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   setDb(makeDb());
-  resetProposalPluginsForTests();
-  registerAllProposalAppliers({ registerProposalApplier, registerProposalValidator });
+  humanFixture = await createHumanApplierFixture();
+  const roles = join(humanFixture.root, 'roles'); mkdirSync(roles, {mode:0o700}); vi.stubEnv('MCP_ROLES_DIR', roles);
+  await humanFixture.registerAll();
+  vi.stubEnv('VITEST','false');vi.stubEnv('NODE_ENV','development');
+
+
 });
 
 /** allowedMcpsJson parsed as a string[]; [] on absent/invalid. */
@@ -66,6 +77,7 @@ describe('issue-1139-c1: broaden-scope has a registered re-validation', () => {
     // add/remove, so a profile with real scope is the case where a registered
     // broaden-scope re-validation is observable at all.
     const target = configsRepo.insert({
+      systemPrompt: 'Operate this exact isolated scope fixture.',
       label: 'Workflow Orchestrator',
       icon: 'flow',
       allowedMcpsJson: JSON.stringify(['rhythm']),
@@ -94,6 +106,7 @@ describe('issue-1139-c2: approving a broaden-scope appends the tool to allowedMc
   it('adds the denied tool to the target agent (behavioral)', async () => {
     const configsRepo = new AgentConfigsRepository();
     const target = configsRepo.insert({
+      systemPrompt: 'Operate this exact isolated scope fixture.',
       label: 'Workflow Orchestrator',
       icon: 'flow',
       allowedMcpsJson: JSON.stringify(['rhythm']),
@@ -114,20 +127,15 @@ describe('issue-1139-c2: approving a broaden-scope appends the tool to allowedMc
 
     // W1 package C: preparation snapshots and describes the pair but must NOT
     // touch the target; the atomic claim+pair transaction commits it.
-    const result = await applyProposal(proposal);
+    expect(writeAgentProfileFile(configsRepo.getById(target.id)!)).toBe('written');
+    const result = await prepareW1Scope(proposal);
     expect(result.measurable).toBe(false);
     expect(result.beforeSnapshotJson).toBeTruthy();
     expect(mcps(configsRepo.getById(target.id)?.allowedMcpsJson)).not.toContain('gitnexus');
 
-    const { applyApprovedScopeProposal } = await import('../services/org_proposal_scope_lifecycle');
-    const outcome = await applyApprovedScopeProposal({
-      proposal,
-      decidedByUserId: 0,
-      changeJson: result.changeJson ?? proposal.changeJson!,
-      beforeSnapshotJson: result.beforeSnapshotJson!,
-      pair: result.scopePair!,
-    });
-    expect(outcome.kind).toBe('measuring');
+    const outcome = await humanFixture.apply(proposal);
+    expect(outcome.scopePair).toBeDefined();
+    expect((await proposalsRepo.findByIdAsync(proposal.id))?.status).toBe('measuring');
 
     const after = configsRepo.getById(target.id);
     const list = mcps(after?.allowedMcpsJson);
@@ -152,7 +160,8 @@ describe('issue-1139-c2: approving a broaden-scope appends the tool to allowedMc
     });
     // W1: a byte change that is a runtime no-op is refused, rather than applied
     // and then de-duplicated — the target must be left exactly as found.
-    await expect(applyProposal(proposal)).rejects.toThrow(/already present/i);
+    await expect(humanFixture.apply(proposal)).rejects.toThrow(/already present/i);
+    await expect(applyProposal(proposal)).rejects.toThrow(/authority/i);
     const list = mcps(configsRepo.getById(target.id)?.allowedMcpsJson);
     expect(list.filter((n) => n === 'gitnexus')).toHaveLength(1);
   });
@@ -209,3 +218,5 @@ describe('issue-1139-c4: broaden-scope drift guard', () => {
     expect(validation.reason ?? '').toMatch(/no longer exists/i);
   });
 });
+
+afterEach(() => { humanFixture.dispose(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });

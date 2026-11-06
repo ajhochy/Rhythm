@@ -1,5 +1,9 @@
+import { createHumanApplierFixture, type HumanApplierFixture } from './helpers/org_proposal_human_applier_fixture';
+import { join } from 'node:path';
+import { mkdirSync } from 'node:fs';
+let humanFixture: HumanApplierFixture;
 /** Acceptance contract for #1479: phantom per-tool MCP grants. */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi, afterEach } from 'vitest';
 import Database from 'better-sqlite3';
 
 import { runMigrations } from '../database/migrations';
@@ -28,11 +32,14 @@ vi.mock('../services/ws_gateway', () => ({
   broadcastAgentConfigsChanged: vi.fn(),
 }));
 
-beforeEach(() => {
+beforeEach(async () => {
   const db = new Database(':memory:');
   db.pragma('foreign_keys = ON');
   runMigrations(db);
   setDb(db);
+  humanFixture = await createHumanApplierFixture();
+  const roles = join(humanFixture.root, 'roles'); mkdirSync(roles, {mode:0o700}); vi.stubEnv('MCP_ROLES_DIR', roles);
+  await humanFixture.registerAll();
   listMcp.mockReset().mockResolvedValue({
     obsidian: { status: 'connected' },
     rhythm: { status: 'connected' },
@@ -88,7 +95,8 @@ describe('issue-1479-c1: writes validate explicit MCP tools against the live cat
     const wiring = await import('../services/org_proposal_appliers_wiring');
     wiring.registerAllProposalAppliers();
     const apply = await import('../services/org_proposal_apply_service');
-    await expect(apply.applyProposal(proposal)).rejects.toThrow(/obsidian_get_file|unknown.*tool/i);
+    await expect(humanFixture.apply(proposal)).rejects.toThrow(/obsidian_get_file|unknown.*tool/i);
+    await expect(apply.applyProposal(proposal)).rejects.toThrow(/authority/i);
   });
 
   it('does not judge grants for needs_auth servers while allowing connected-server validation', async () => {
@@ -251,3 +259,5 @@ describe('issue-1479-c3: existing rows have a one-time report pass', () => {
     ).toEqual(expect.objectContaining({ count: expect.any(Number) }));
   });
 });
+
+afterEach(() => { humanFixture.dispose(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });

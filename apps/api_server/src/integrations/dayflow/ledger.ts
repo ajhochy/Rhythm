@@ -3,6 +3,8 @@ import { dirname } from 'node:path';
 import {
   parseDayflowQualifiedReceipt,
   type DayflowQualifiedReceipt,
+  type DayflowDeviceSourceProvenance,
+  parseDayflowDeviceSourceProvenance,
 } from '../../contracts/dayflow_coordinator_reader_contract';
 
 export interface LedgerEntry {
@@ -15,11 +17,14 @@ export interface LedgerEntry {
   importedAt: string;
   operationId?: string;
   pendingCreateAt?: string;
+  /** V2 original grant, persisted before canonical creation; never inferred on replay. */
+  pendingSourceConsentGeneration?: string;
   tombstonedAt?: string;
   pendingDeleteAt?: string;
   /** Private canonical vault key from a validated create-only receipt. */
   canonicalSourceKey?: string;
   qualification?: DayflowQualifiedReceipt;
+  sourceProvenance?: DayflowDeviceSourceProvenance;
   /** Retired immutable revisions for this stable Dayflow card identity. They
    * remain retracted metadata so old dependent references cannot reappear. */
   superseded?: LedgerEntry[];
@@ -185,6 +190,7 @@ function validEntry(entry: LedgerEntry, history = false): boolean {
     !validTime(entry.importedAt) ||
     (entry.operationId !== undefined && !/^[A-Za-z0-9_-]{16,128}$/.test(entry.operationId)) ||
     (entry.pendingCreateAt !== undefined && !validTime(entry.pendingCreateAt)) ||
+    (entry.pendingSourceConsentGeneration !== undefined && !validConsentGeneration(entry.pendingSourceConsentGeneration)) ||
     (entry.tombstonedAt !== undefined && !validTime(entry.tombstonedAt)) ||
     (entry.pendingDeleteAt !== undefined && !validTime(entry.pendingDeleteAt)) ||
     (entry.canonicalSourceKey !== undefined && !validCanonicalSourceKey(entry.canonicalSourceKey)) ||
@@ -194,6 +200,9 @@ function validEntry(entry: LedgerEntry, history = false): boolean {
       entry.superseded.some((prior) => !validEntry(prior, true) || prior.superseded !== undefined)
     ))
   ) return false;
+  if (entry.sourceProvenance !== undefined) {
+    try { parseDayflowDeviceSourceProvenance(entry.sourceProvenance); } catch { return false; }
+  }
   if (entry.qualification === undefined) return true;
   try {
     parseDayflowQualifiedReceipt(entry.qualification);

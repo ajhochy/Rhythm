@@ -1,3 +1,9 @@
+import { writeAgentProfileFile } from '../services/opencode_agent_writer';
+vi.mock('../services/opencode_engine', () => ({ opencodeClient: { isReady: true, hasOwnedEngine: false, listMcp: vi.fn(async()=> ({'rhythm':{},'nfl_mcp':{},'pco-services':{},'propresenter':{}})), listMcpToolIds: vi.fn(async()=> []), listSkills: vi.fn(async()=> []), reloadConfig: vi.fn(async()=> true) } }));
+import { createHumanApplierFixture, type HumanApplierFixture } from './helpers/org_proposal_human_applier_fixture';
+import { join } from 'node:path';
+import { mkdirSync } from 'node:fs';
+let humanFixture: HumanApplierFixture;
 /**
  * CONTRACT TEST for issue #831 (org-optimizer-15: guards / smoke) — the
  * regression guard for the WHOLE org-optimizer epic's safety model. This is
@@ -42,7 +48,7 @@
  *    (and applyProposal's own refusal) flips to failing.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 
 import { runMigrations } from '../database/migrations';
@@ -76,12 +82,17 @@ function makeDb() {
   return db;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   setDb(makeDb());
-  resetProposalPluginsForTests();
+  humanFixture = await createHumanApplierFixture();
+  const roles = join(humanFixture.root, 'roles'); mkdirSync(roles, {mode:0o700}); vi.stubEnv('MCP_ROLES_DIR', roles);
+  await humanFixture.registerAll();
+  vi.stubEnv('VITEST','false');vi.stubEnv('NODE_ENV','development');
+
 });
 
 afterEach(() => {
+  humanFixture.dispose(); vi.unstubAllEnvs();
   resetProposalPluginsForTests();
 });
 
@@ -100,6 +111,7 @@ describe('issue-831-c1/W1: the human-approved path REVERTS on a forced regressio
     // auto-apply lane, which refuses these kinds outright.
     const configsRepo = new AgentConfigsRepository();
     const config = configsRepo.insert({
+      systemPrompt: 'Operate this exact isolated scope fixture.',
       label: 'Secretary',
       icon: 'mail',
       allowedMcpsJson: JSON.stringify(['nfl_mcp', 'rhythm']),
@@ -121,22 +133,12 @@ describe('issue-831-c1/W1: the human-approved path REVERTS on a forced regressio
 
     // 1. Apply via the human-approved lane (mirrors OrgProposalsController
     //    .approve(): apply -> stamp 'applied' with the snapshot -> 'measuring').
-    registerAllProposalAppliers();
-    const applyResult = await applyApprovedProposal(proposal);
+    await humanFixture.registerAll();
+    expect(writeAgentProfileFile(configsRepo.getById(config.id)!)).toBe('written');
+    const applyResult = await humanFixture.apply(proposal);
     expect(applyResult.measurable).toBe(true);
-    // W1 package C: the scope route is claim-approved -> atomic pair -> project
-    // -> measuring. Drive the real production lifecycle, not a hand-rolled
-    // sequence, so this contract keeps testing what the controller does.
-    const lifecycle = await applyApprovedScopeProposal({
-      proposal,
-      decidedByUserId: 0, // explicit local operator actor
-      changeJson: applyResult.changeJson!,
-      beforeSnapshotJson: applyResult.beforeSnapshotJson!,
-      pair: applyResult.scopePair!,
-    });
-    expect(lifecycle.kind).toBe('measuring');
-    const beforeMeasure = lifecycle.kind === 'measuring' ? lifecycle.proposal : null;
-    expect(beforeMeasure?.status).toBe('measuring');
+    const beforeMeasure=(await proposalsRepo.findByIdAsync(proposal.id))!;
+    expect(beforeMeasure.status).toBe('measuring');
     const originalSnapshot = beforeMeasure!.beforeSnapshotJson;
     expect(originalSnapshot).toBeTruthy();
 
@@ -147,7 +149,12 @@ describe('issue-831-c1/W1: the human-approved path REVERTS on a forced regressio
       exercisedTools: async () => new Set(['nfl_mcp']),
     });
 
-    expect(outcome).toBe('reverted');
+    expect(outcome).toBe('awaiting-human');
+    const held=(await proposalsRepo.findByIdAsync(proposal.id))!;
+    expect(held.status).toBe('measuring');expect(held.beforeSnapshotJson).toBe(originalSnapshot);
+    expect(held.measureReason).toContain('[human-rollback-held]');
+    expect(JSON.parse(configsRepo.getById(config.id)!.allowedMcpsJson!)).toEqual(['rhythm']);
+    expect(await revertProposal(held,{rollbackAuthority:await humanFixture.human.rollbackAuthority(held)})).toBe('reverted');
     const final = await proposalsRepo.findByIdAsync(proposal.id);
     expect(final?.status).toBe('reverted');
     // before_snapshot_json is retained verbatim (the revert replays it; it is
@@ -170,6 +177,7 @@ describe('issue-831-c1/W1: the human-approved path REVERTS on a forced regressio
     // "true" on the row while the actual agent_configs value stays wrong.
     const configsRepo = new AgentConfigsRepository();
     const config = configsRepo.insert({
+      systemPrompt: 'Operate this exact isolated scope fixture.',
       label: 'Worship Planning',
       icon: 'music',
       allowedMcpsJson: JSON.stringify(['pco-services', 'propresenter']),
@@ -187,19 +195,12 @@ describe('issue-831-c1/W1: the human-approved path REVERTS on a forced regressio
       }),
       dedupKey: 'issue-831-c1:tighten-scope:direct-revert',
     });
-    registerAllProposalAppliers();
-    const applyResult = await applyApprovedProposal(proposal);
-    const lifecycle = await applyApprovedScopeProposal({
-      proposal,
-      decidedByUserId: 0, // explicit local operator actor
-      changeJson: applyResult.changeJson!,
-      beforeSnapshotJson: applyResult.beforeSnapshotJson!,
-      pair: applyResult.scopePair!,
-    });
-    expect(lifecycle.kind).toBe('measuring');
-    const measuring = lifecycle.kind === 'measuring' ? lifecycle.proposal : null;
-
-    const revertOutcome = await revertProposal(measuring!);
+    await humanFixture.registerAll();
+    expect(writeAgentProfileFile(configsRepo.getById(config.id)!)).toBe('written');
+    await humanFixture.apply(proposal);
+    const measuring=(await proposalsRepo.findByIdAsync(proposal.id))!;
+    expect(measuring.status).toBe('measuring');
+    const revertOutcome = await revertProposal(measuring!, {rollbackAuthority:await humanFixture.human.rollbackAuthority(measuring!)});
     expect(revertOutcome).toBe('reverted');
 
     const final = await proposalsRepo.findByIdAsync(proposal.id);
@@ -290,7 +291,9 @@ describe('issue-831-c3: a created agent role file names ⊆ live (names-alignmen
     expect(validation.valid).toBe(false);
     expect(validation.reason).toMatch(/no longer live/i);
 
-    await expect(applyCreateAgentChange(proposal)).rejects.toThrow(/no longer live/i);
+    await humanFixture.registerAll();
+    await expect(humanFixture.apply(proposal)).rejects.toThrow(/no longer live/i);
+    await expect(applyCreateAgentChange(proposal)).rejects.toThrow(/context|authority/i);
 
     const configsRepo = new AgentConfigsRepository();
     expect(configsRepo.getById('issue-831-specialist-bad')).toBeNull();

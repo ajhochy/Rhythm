@@ -14,6 +14,7 @@ function block(from, to) {
 }
 const actual = [
   source.includes('  let qualificationLogoutTransition;') ? 'let qualificationLogoutTransition;' : '',
+  block('  const requireNativeRuntime = () => {', '  const screenshotPath ='),
   block('  const ownsDocument = (event) => {', '  /** @typedef {(event: Electron.IpcMainInvokeEvent'),
   block('  const persistAuthentication = async () => {', '  const restoreAuthentication = async () => {'),
   block('  const invalidateAuthentication = () => {', '  const ownedRuntimeReady = () => {'),
@@ -41,7 +42,7 @@ function loadLogoutHandlers({ qualification = true, signer = true, capability } 
   };
   const runtime = { status: { status: 'ready', owned: true }, restart: async () => ({ ok: true }) };
   const context = vm.createContext({
-    ipcMain: { handle(name, callback) { handlers.set(name, callback); } },
+    ipcMain: { handle(name, callback) { handlers.set(name, callback); } }, isSmoke: false,
     mainWindow: firstWindow, agentServer: runtime, authGeneration: 1,
     productionSessionUser: { id: 11 }, productionSessionToken: 'synthetic-token',
     productionApiBase: 'http://127.0.0.1:4098', AGENT_SERVER_BASE_URL: 'http://127.0.0.1:4098',

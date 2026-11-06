@@ -8,24 +8,23 @@ import { AgentOrgProposalsRepository } from '../../repositories/agent_org_propos
 import { AgentScheduledTasksRepository } from '../../repositories/agent_scheduled_tasks_repository';
 import {
   applyApprovedProposalAsync,
-  registerProposalApplier,
-  registerProposalValidator,
   resetProposalPluginsForTests,
 } from '../org_proposal_apply_service';
-import { revertProposal } from '../org_proposal_apply';
 import { computeNextRun } from '../agentSchedulerService';
-import { registerAllProposalAppliers } from '../org_proposal_appliers_wiring';
+import { createTaskPolicyHumanFixture, type TaskPolicyHumanFixture } from '../../__tests__/helpers/task_policy_human_fixture';
+vi.mock('../opencode_engine', () => ({ opencodeClient: { isReady: false, reloadConfig: vi.fn(async () => true), listMcp: vi.fn(async () => ({})), listSkills: vi.fn(async () => []) } }));
 import { runRecipeScheduleEffectsAsync } from '../org_evaluation_recipe_schedule_effects';
 
 const appliedAt = new Date('2026-01-15T15:00:00.000Z');
 let root: string;
+let h: TaskPolicyHumanFixture;
 let db: Database.Database;
 let previous: Database.Database | null;
 let previousWorker: string | undefined;
 let previousDbPath: string | undefined;
 let previousDbClient: string | undefined;
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.useFakeTimers();
   vi.setSystemTime(appliedAt);
   root = mkdtempSync('/private/tmp/rhythm-evaluation-appliers-');
@@ -40,12 +39,12 @@ beforeEach(() => {
   process.env.DB_PATH = path;
   process.env.DB_CLIENT = 'sqlite';
   resetProposalPluginsForTests();
-  registerAllProposalAppliers({ registerProposalApplier, registerProposalValidator });
+  h = await createTaskPolicyHumanFixture();
 });
 
 afterEach(() => {
   resetProposalPluginsForTests();
-  setDb(previous);
+  h.dispose(); setDb(previous);
   db.close();
   rmSync(root, { recursive: true, force: true });
   vi.useRealTimers();
@@ -63,7 +62,7 @@ describe('evaluated refine-task schedule timing', () => {
     vi.setSystemTime(new Date('2026-01-15T15:00:00.123Z'));
     const tasks = new AgentScheduledTasksRepository();
     const task = await tasks.createAsync({
-      name: 'Sub-second evaluation digest',
+      createdByUserId: h.actorId, name: 'Sub-second evaluation digest',
       scheduleType: 'daily',
       scheduledTime: '06:30',
       timezone: 'America/Los_Angeles',
@@ -71,7 +70,7 @@ describe('evaluated refine-task schedule timing', () => {
     });
     const proposals = new AgentOrgProposalsRepository();
     const proposal = await proposals.createAsync({
-      kind: 'refine-task',
+      ownerUserId: h.actorId, kind: 'refine-task',
       risk: 'high',
       title: 'Move digest to 07:30',
       targetRef: `scheduled_task:${task.id}`,
@@ -84,7 +83,7 @@ describe('evaluated refine-task schedule timing', () => {
 
     const outcome = await applyApprovedProposalAsync({
       proposal,
-      decidedByUserId: 0,
+      decidedByUserId: h.actorId, authority: await h.human.authority(proposal),
       finalizePostApply: async () => null,
       measure: async () => 'skipped',
     });
@@ -93,7 +92,7 @@ describe('evaluated refine-task schedule timing', () => {
     expect((await tasks.findByIdAsync(task.id))?.nextRunAt).toBe('2026-01-15T15:30:00.000Z');
 
     vi.setSystemTime(new Date('2026-01-15T15:00:00.987Z'));
-    expect(await revertProposal(outcome.proposal)).toBe('reverted');
+    expect(await h.rollback(outcome.proposal)).toBe('reverted');
     expect((await tasks.findByIdAsync(task.id))?.nextRunAt).toBe('2026-01-16T14:30:00.000Z');
   });
 
@@ -102,7 +101,7 @@ describe('evaluated refine-task schedule timing', () => {
     const tasks = new AgentScheduledTasksRepository();
     const oldNextRunAt = '2026-01-16T14:30:00.000Z';
     const task = await tasks.createAsync({
-      name: 'Daily evaluation digest',
+      createdByUserId: h.actorId, name: 'Daily evaluation digest',
       scheduleType: 'daily',
       scheduledTime: '06:30',
       timezone: 'America/Los_Angeles',
@@ -116,7 +115,7 @@ describe('evaluated refine-task schedule timing', () => {
     } });
     const proposals = new AgentOrgProposalsRepository();
     const proposal = await proposals.createAsync({
-      kind: 'refine-task',
+      ownerUserId: h.actorId, kind: 'refine-task',
       risk: 'high',
       title: 'Move digest to 07:30',
       targetRef: `scheduled_task:${task.id}`,
@@ -125,7 +124,7 @@ describe('evaluated refine-task schedule timing', () => {
 
     const outcome = await applyApprovedProposalAsync({
       proposal,
-      decidedByUserId: 0,
+      decidedByUserId: h.actorId, authority: await h.human.authority(proposal),
       finalizePostApply: async () => null,
       measure: async () => 'skipped',
     });
@@ -173,7 +172,7 @@ describe('evaluated refine-task schedule timing', () => {
     } });
     const proposal = await new AgentOrgProposalsRepository().createAsync({
       id: 'stale-timing-candidate',
-      kind: 'refine-task',
+      ownerUserId: h.actorId, kind: 'refine-task',
       risk: 'high',
       title: 'Move timed task',
       targetRef: `scheduled_task:${task.id}`,

@@ -1,3 +1,4 @@
+import { assertActiveOrgProposalApplicationContext } from '../org_proposal_apply_service';
 /**
  * webhook_wiring_generator.ts — issue #829 (org-optimizer-13).
  *
@@ -245,6 +246,7 @@ function parseChange(proposal: AgentOrgProposal): WebhookWiringChange | null {
 export const applyWebhookWiring: ProposalApplier = async (
   proposal: AgentOrgProposal,
 ): Promise<ProposalApplyResult> => {
+  assertActiveOrgProposalApplicationContext(proposal);
   const change = parseChange(proposal);
   if (!change) {
     throw new Error(`webhook-wiring proposal ${proposal.id} has no valid change_json`);
@@ -276,6 +278,7 @@ export const applyWebhookWiring: ProposalApplier = async (
     throw new Error('Webhook trigger source differs from the reviewed target');
   }
 
+  assertActiveOrgProposalApplicationContext(proposal);
   const repo = new AgentWebhookEndpointsRepository();
   const endpoint = await repo.createAsync({
     name: triggerName ?? proposal.title,

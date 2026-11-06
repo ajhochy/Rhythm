@@ -204,7 +204,9 @@ test('remote-1374-c8: connectSession dedupes messages/parts across a reconnect (
   });
   const gateway = module.createLiveRemoteSessionsGateway(bridge);
   const snapshots: any[][] = [];
-  const socket = gateway.connectSession('ses_1', (messages: any[]) => snapshots.push(messages));
+  let ready = 0;
+  const socket = gateway.connectSession('ses_1', (messages: any[]) => snapshots.push(messages), (state: any) => { if (state.state === 'live') ready++; });
+  await expect.poll(() => ready).toBe(1);
   const frame = (info: any, parts: any[]) =>
     `event: message\ndata: ${JSON.stringify({ type: 'message.updated', info })}\n\n` +
     parts.map((part) => `event: message\ndata: ${JSON.stringify({ type: 'message.part.updated', part })}\n\n`).join('');
@@ -216,8 +218,8 @@ test('remote-1374-c8: connectSession dedupes messages/parts across a reconnect (
 
   // Connection drops; the gateway reconnects on its own (subscribe is called again).
   capturedEnd!();
-  await new Promise((resolve) => setImmediate(resolve));
-  expect(subscribeCalls).toBe(2);
+  await expect.poll(() => subscribeCalls).toBe(2);
+  await expect.poll(() => ready).toBe(2);
 
   // The relay replays the same two events after reconnect. No duplicate message or part appears.
   capturedFeed!(frame(messageInfo, [partA]));

@@ -10,6 +10,18 @@ tags: [run, rhythm]
 
 # Signed sandbox qualification closeout
 
+## Later isolation correction — 2026-11-05
+
+The historical full API receipt `final-api-vitest-g14phu5q` reported9501
+passed assertions, but a later read-only log audit found blocked attempts to
+contact live engine port4096 from older stream-bridge fixtures. The live-port
+guard refused those connections. Preserve the assertion counts; do not treat
+that run as clean full-API isolation evidence. The new expanded API attempt
+was stopped at the same refusal, with its owned test group closed and drained.
+See [the current run](2026-11-05-decided-policy-implementation.md) for exact
+receipts and the no-retry boundary. This correction does not claim a new signed
+build or supersede any other open gate below.
+
 ## Files
 
 - `OrgReviewerService.evaluationContext` resolves each selected

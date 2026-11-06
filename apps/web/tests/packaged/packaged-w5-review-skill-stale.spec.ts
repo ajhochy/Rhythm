@@ -1,12 +1,14 @@
+import { holdOrgDecision, confirmHeldOrgDecision } from './helpers/org-human-review';
+import { observePrivateActor } from './helpers/org-human-review';
 import { test as unverified, type Request } from '@playwright/test';
 import { test, expect, assertResponse, expectOwnedApiErrorLine, localRows, responseFor } from './feature-test';
 import { aiSurfaces, openAiSurface, readAiCollection } from './ai-surfaces';
 import { W2ManagedSkills, w2EngineJson } from './helpers/w2-memory-shared';
-import { manifestPathOrNull, privateActor, shortNonce, withFixtureDb } from './helpers/w2-schedules-fixture';
+import { manifestPathOrNull, shortNonce, withFixtureDb } from './helpers/w2-schedules-fixture';
 
 type Proposal = { id: string; status: string; kind: string; targetRef: string; source: string | null; preReviewEvaluation: unknown };
 type Content = { name: string; content: string };
-const STALE = 'refine-skill target content changed after proposal submission';
+const STALE = 'A complete exact current and resulting body review is required before approval';
 
 const title = '[AI GAP:self-improvement-proposals-promotion] O7 skill: approving a refine-skill proposal after a human edited the managed SKILL.md is refused as stale, applies nothing, and keeps the human edit in the file, the sidecar and the engine catalog @tier:no-model';
 
@@ -19,7 +21,7 @@ if (!manifestPathOrNull()) {
   // measurement starting, or the engine catalog serving the proposal's body.
   // Never reaches apply, so no measurement (and no model) can start.
   test.setTimeout(150_000);
-  const { manifest, api } = await privateActor();
+  const { manifest, api } = await observePrivateActor(page);
   const owner = manifest.ownerUserId;
   const nonce = shortNonce();
   const name = `smoke-w5-skill-${nonce}`;
@@ -63,6 +65,10 @@ if (!manifestPathOrNull()) {
     const queue = await readAiCollection(await openAiSurface(page, surface), surface) as Proposal[];
     expect(queue.find(row => row.id === proposalId)).toMatchObject({ kind: 'refine-skill', targetRef, preReviewEvaluation: null });
 
+    await page.getByTestId(`proposal-${proposalId}`).click();
+    await expect(page.getByTestId(`proposal-approve-${proposalId}`)).toBeEnabled();
+    const heldApproval = await holdOrgDecision(page, manifest, proposalId, 'approve');
+
     // A human edits the skill through the shipped Skills write path after the proposal exists.
     const saved = await api.fetch(`/opencode/skills/${name}`, { method: 'PUT', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ description, content: edited }) });
@@ -70,17 +76,11 @@ if (!manifestPathOrNull()) {
     expect((await api.json<Content>(`/opencode/skills/${name}/content`)).content).toContain(edited);
     await expect.poll(engineBody, { timeout: 15_000, message: 'the engine must serve the human edit' }).toBe(edited);
 
-    await page.getByTestId('review-refresh').click();
-    await page.getByTestId(`proposal-${proposalId}`).click();
-    await expect(page.getByTestId(`proposal-approve-${proposalId}`)).toBeEnabled();
-    expectOwnedApiErrorLine(`[api_server] [ERROR] Handled BAD_REQUEST POST /agent-org-proposals/${proposalId}/approve — ${STALE} { authUserId: ${owner} }`);
-    const approving = responseFor(page, 'POST', `/agent-org-proposals/${proposalId}/approve`);
-    await page.getByTestId(`proposal-approve-${proposalId}`).click();
-    await page.getByTestId('proposal-confirm').click();
-    const response = await approving;
-    await assertResponse(response, 'POST', `/agent-org-proposals/${proposalId}/approve`, 400);
-    expect(await response.json()).toEqual({ error: { code: 'BAD_REQUEST', message: STALE } });
-    await expect(page.getByTestId('review-action-error')).toHaveText('Proposal request failed (400)');
+    expectOwnedApiErrorLine(`[api_server] [ERROR] Handled CONFLICT POST /agent-org-proposals/${proposalId}/approve — ${STALE} { authUserId: ${owner} }`);
+    const response = await confirmHeldOrgDecision(page, heldApproval, 409);
+    await assertResponse(response, 'POST', `/agent-org-proposals/${proposalId}/approve`, 409);
+    expect(await response.json()).toEqual({ error: { code: 'CONFLICT', message: STALE } });
+    await expect(page.getByTestId('review-action-error')).toHaveText('Proposal cannot be changed in its current state');
     expect(decisions, 'one approval attempt, no retry').toEqual([`approve ${proposalId}`]);
 
     // Nothing applied: file, sidecar body, engine catalog, proposal row, measurement.

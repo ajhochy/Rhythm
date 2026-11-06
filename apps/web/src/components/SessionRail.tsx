@@ -11,6 +11,7 @@ import { FocusDialog } from './FocusDialog';
 import { navigate } from './Shell';
 import { usePendingSessionIds } from '../pending-decisions';
 import { displayAccountIdentity } from './accountIdentity';
+import { ProjectSharing } from './ProjectSharing';
 import './SessionRail.css';
 
 const tools: { key: string; label: string; description: string; icon: IconName }[] = [
@@ -164,6 +165,7 @@ export function SessionRail({ collapsed, onToggle, selectedProject, onSelectProj
   } | null>(null);
   const [projectLabels, setProjectLabels] = useState<{ gateway: typeof gateway; rows: AgentProject[] } | null>(null);
   const [projectRefresh, setProjectRefresh] = useState(0);
+  const [sharingProjectId, setSharingProjectId] = useState<string | null>(null);
   const [projectsError, setProjectsError] = useState('');
   const [projectFormOpen, setProjectFormOpen] = useState(false);
   const [projectName, setProjectName] = useState('');
@@ -593,8 +595,11 @@ export function SessionRail({ collapsed, onToggle, selectedProject, onSelectProj
         return <section className="session-group" key={id}>
           <div className="session-group-heading">
             <button className="group-toggle" type="button" aria-expanded={expanded} onClick={() => toggleProject(id)} data-testid={`group-project-${id}`}><Icon name={expanded ? 'chevronDown' : 'chevronRight'} size={13} /><span>{label}</span><small>{group.count}</small></button>
+            {project?.ownerUserId != null && <span className="rail-project-privacy">{!auth ? 'Private project' : project.ownerUserId === auth.user.id ? 'Your project' : 'Shared with you'}</span>}
+            {project?.ownerUserId != null && project.ownerUserId === auth?.user.id && <button type="button" className="session-group-add" aria-expanded={sharingProjectId === id} aria-label={`Manage sharing for ${label}`} data-testid={`project-sharing-toggle-${id}`} onClick={() => setSharingProjectId(current => current === id ? null : id)}>Share</button>}
             {id && headingProject && <button className="session-group-add" type="button" aria-label={`New session in ${label}`} title={`New session in ${label}`} onClick={() => openAdvanced(headingProject)}><Icon name="plus" size={13} /></button>}
           </div>
+          {project && sharingProjectId === id && project.ownerUserId === auth?.user.id && <ProjectSharing key={project.id} project={project} />}
           {expanded && <div>{group.roots.map((session) => sessionTree(session))}{group.count === 0 && project?.cwd && <div className="rail-empty-project">
             <p>{currentPage?.pages['']?.hasMore ? 'No sessions loaded.' : 'No active sessions.'}</p><p className="rail-project-path" title={project.cwd}>{project.cwd}</p>
             <button className="rail-project-select" type="button" aria-pressed={selectedProject?.id === id} onClick={() => { onSelectProject(project); setSelectedRows([]); }}>{selectedProject?.id === id ? 'Selected project' : 'Select project'}<span className="sr-only"> {label}</span></button>
@@ -612,7 +617,7 @@ export function SessionRail({ collapsed, onToggle, selectedProject, onSelectProj
     </nav>
     <footer className="rail-account"><button type="button" onClick={() => navigate('/tools/agent-settings')} data-testid="rail-agent-settings"><span className="avatar">{accountIdentity.initials}</span><span><strong>{accountIdentity.name}</strong><small>Agent settings</small></span><Icon name="settings" size={15} /></button></footer>
 
-    <FocusDialog open={projectFormOpen} onClose={closeProjectForm} title="Add project" description="Give an existing working directory a name so you can start sessions in it." testId="add-project-dialog">
+    <FocusDialog open={projectFormOpen} onClose={closeProjectForm} title="Add project" description="Name a working folder. New projects are private until you share them." testId="add-project-dialog">
       <form className="rail-project-form" onSubmit={addProject}>
         <label className="field">Project name<input value={projectName} onChange={(event) => setProjectName(event.target.value)} required disabled={projectSaving} data-autofocus data-testid="project-name" autoComplete="off" /></label>
         <label className="field" htmlFor="agent-project-cwd">Working directory</label>

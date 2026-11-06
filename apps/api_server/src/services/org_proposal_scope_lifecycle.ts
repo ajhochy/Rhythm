@@ -17,6 +17,8 @@
  */
 
 import { logger } from '../utils/logger';
+import { assertConsumedOrgProposalApplicationAuthority, assertConsumedOrgProposalApplicationContext,
+  type OrgProposalApplicationAuthority } from '../security/org_proposal_human_authority';
 import { AgentConfigsRepository } from '../repositories/agent_configs_repository';
 import {
   AgentOrgProposalsRepository,
@@ -142,11 +144,13 @@ async function markReconciliation(
 export async function applyApprovedScopeProposal(input: {
   proposal: RevisionedAgentOrgProposal;
   decidedByUserId: number;
+  authority?: OrgProposalApplicationAuthority;
   changeJson: string;
   beforeSnapshotJson: string;
   pair: PreparedScopePair;
   deps?: ApplyApprovedScopeDeps;
 }): Promise<ScopeApplyOutcome> {
+  assertConsumedOrgProposalApplicationAuthority(input.authority, input.proposal, input.decidedByUserId);
   const deps = input.deps ?? {};
   const proposalsRepo = deps.proposalsRepo ?? new AgentOrgProposalsRepository();
   const configsRepo = deps.configsRepo ?? new AgentConfigsRepository();
@@ -170,6 +174,7 @@ export async function applyApprovedScopeProposal(input: {
 
   // 2. One atomic transaction over BOTH rows. A miss changes neither, and the
   //    now-void claim is released so the row stays re-approvable.
+  assertConsumedOrgProposalApplicationContext(input.authority);
   const target = configsRepo.getById(pair.targetId);
   if (!target) {
     const reason = `scope target ${pair.targetId} no longer exists`;
@@ -183,6 +188,8 @@ export async function applyApprovedScopeProposal(input: {
   }
   let applied;
   try {
+    // The durable claim awaited; recheck the code-owned queued source now.
+    pair.assertSourceContext?.();
     applied = await proposalsRepo.transitionScopeAtomicallyAtRevisionsAsync({
       proposalId: proposal.id,
       expectedProposalStatus: 'approved',
@@ -193,6 +200,7 @@ export async function applyApprovedScopeProposal(input: {
       expectedBeforeSnapshotJson: input.beforeSnapshotJson,
       targetId: pair.targetId,
       expectedTargetRevision: pair.frozenTargetRevision ?? target.revision,
+      assertSourceContext: pair.assertSourceContext,
       field: pair.field,
       expectedTargetValue: pair.priorValue,
       nextTargetValue: pair.nextValue,
@@ -251,6 +259,7 @@ export async function applyApprovedScopeProposal(input: {
 
   // 3. Project by ID + committed revision. The boundary re-reads the latest
   //    row, so a concurrent operator edit is projected instead of our bytes.
+  assertConsumedOrgProposalApplicationContext(input.authority);
   const projection = project({
     profileId: pair.targetId,
     expectedRevision: applied.target.revision,
@@ -295,6 +304,7 @@ export async function applyApprovedScopeProposal(input: {
   }
 
   // 4. Projection is not provable. Attempt the EXACT atomic inverse.
+  assertConsumedOrgProposalApplicationContext(input.authority);
   let inverse;
   try {
     inverse = await proposalsRepo.transitionScopeAtomicallyAtRevisionsAsync({
@@ -360,6 +370,7 @@ export async function applyApprovedScopeProposal(input: {
     );
   }
 
+  assertConsumedOrgProposalApplicationContext(input.authority);
   const compensationProjection = project({
     profileId: pair.targetId,
     expectedRevision: inverse.target.revision,

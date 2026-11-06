@@ -246,3 +246,88 @@ test('1374:remote-attach-ui:10 the computer list and an attached transcript have
   result = await new AxeBuilder({ page }).include('[aria-label="Remote session running on Rhythm Mac"]').analyze();
   expect(result.violations.filter(({ impact }) => impact === 'serious' || impact === 'critical')).toEqual([]);
 });
+
+// Regression: a replay-only reconnect cannot display a message created while disconnected.
+test('remote recovery restores missed canonical history in the same visible conversation', async ({ page }) => {
+  await page.addInitScript(installRemoteFixture, baseConfig);
+  await page.addInitScript(() => {
+    const attempts: any[] = []; (window as any).__remoteAttempts = attempts;
+    (window as any).rhythmShell.remoteEnvironments.subscribe = async (id: string, feed: any, end: any) => {
+      const attempt = { id, feed, end, stopped: false }; attempts.push(attempt);
+      return { state: 'ok', unsubscribe: async () => { attempt.stopped = true; } };
+    };
+  });
+  await page.goto('/tests/electron-e22-harness.html');
+  if (await page.getByTestId('rail-more').getAttribute('aria-expanded') !== 'true') await page.getByTestId('rail-more').click();
+  await page.getByTestId('rail-remote-computers').click();
+  await page.getByTestId('remote-environment-primary').click();
+  await page.getByTestId('remote-session-ses_remote_1').click();
+  await expect(page.getByText('Hello from the primary Mac', { exact: true })).toBeVisible();
+  await page.evaluate(() => {
+    const config = (window as any).__remoteFixtureConfig;
+    const response = config.responses.find((r: any) => r.path.endsWith('/message'));
+    response.result.body = JSON.stringify([
+      { info: { id: 'msg_1', role: 'user', time: { created: 1 } }, parts: [{ id: 'prt_1', type: 'text', text: 'Hello from the primary Mac' }] },
+      { info: { id: 'msg_2', role: 'assistant', time: { created: 2 } }, parts: [{ id: 'prt_2', type: 'text', text: 'Written while disconnected' }] },
+    ]);
+    (window as any).__remoteAttempts[0].end();
+  });
+  await expect(page.getByText('Written while disconnected', { exact: true })).toBeVisible();
+  await expect(page.getByText('Hello from the primary Mac', { exact: true })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled(); // no draft
+  await expect.poll(() => page.evaluate(() => (window as any).__remoteAttempts.length)).toBe(2);
+  expect(await page.evaluate(() => (window as any).__remoteFixtureCalls.filter((c: any[]) => c[0] === 'request' && c[1] === 'POST'))).toEqual([]);
+});
+
+test('remote terminal history denial clears private content and stops automatic retry', async ({ page }) => {
+  await page.addInitScript(installRemoteFixture, baseConfig);
+  await page.addInitScript(() => {
+    (window as any).__remoteAttempts = [];
+    (window as any).rhythmShell.remoteEnvironments.subscribe = async (_id: string, _feed: any, end: any) => {
+      (window as any).__remoteAttempts.push({ end }); return { state: 'ok', unsubscribe: async () => {} };
+    };
+  });
+  await page.goto('/tests/electron-e22-harness.html'); if (await page.getByTestId('rail-more').getAttribute('aria-expanded') !== 'true') await page.getByTestId('rail-more').click();
+  await page.getByTestId('rail-remote-computers').click();
+  await page.getByTestId('remote-environment-primary').click(); await page.getByTestId('remote-session-ses_remote_1').click();
+  await expect(page.getByText('Hello from the primary Mac', { exact: true })).toBeVisible();
+  await page.evaluate(() => {
+    (window as any).__remoteFixtureConfig.responses.find((r: any) => r.path.endsWith('/message')).result = { state: 'ok', status: 403, body: '[]' };
+    (window as any).__remoteAttempts[0].end();
+  });
+  await expect(page.getByText('Could not connect to Rhythm Mac.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Hello from the primary Mac', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeDisabled();
+  // A second timer window must not turn a denied conversation into a retry loop.
+  await page.waitForTimeout(600);
+  expect(await page.evaluate(() => (window as any).__remoteAttempts.length)).toBe(2);
+});
+
+test('switching computer fences an old in-flight canonical response', async ({ page }) => {
+  await page.addInitScript(installRemoteFixture, { ...baseConfig, connect: { ...baseConfig.connect, kitchen: { state: 'connected', environmentId: 'kitchen', deviceId: 'device-2' } } });
+  await page.addInitScript(() => {
+    const bridge = (window as any).rhythmShell.remoteEnvironments, original = bridge.request;
+    bridge.request = async (request: any) => request.path.endsWith('/message') ? new Promise(resolve => { (window as any).__finishOldRemoteHistory = resolve; }) : original(request);
+  });
+  await page.goto('/tests/electron-e22-harness.html'); if (await page.getByTestId('rail-more').getAttribute('aria-expanded') !== 'true') await page.getByTestId('rail-more').click();
+  await page.getByTestId('rail-remote-computers').click();
+  await page.getByTestId('remote-environment-primary').click(); await page.getByTestId('remote-session-ses_remote_1').click();
+  await expect.poll(() => page.evaluate(() => typeof (window as any).__finishOldRemoteHistory)).toBe('function');
+  await page.getByTestId('remote-environment-kitchen').click();
+  await expect(page.getByRole('list', { name: 'Sessions on Kitchen Mac' })).toBeVisible();
+  await page.evaluate(() => (window as any).__finishOldRemoteHistory({ state: 'ok', status: 200, body: JSON.stringify([{ info: { id: 'private_old', role: 'user' }, parts: [{ id: 'old_part', type: 'text', text: 'Private old response' }] }]) }));
+  await expect(page.getByText('Private old response', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('list', { name: 'Sessions on Kitchen Mac' })).toBeVisible();
+});
+
+test('actual identity provider retires account state and preserves same-account local preferences', async ({ page }) => {
+  await page.goto('/tests/auth-user-provider-harness.html');
+  await page.getByRole('button', { name: 'Edit local preference' }).click();
+  await page.getByRole('button', { name: 'Same account render' }).click();
+  await expect(page.getByTestId('tabs')).toHaveText('local preference');
+  await expect(page.getByTestId('local')).toHaveText('private first-account state');
+  await page.getByRole('button', { name: 'Switch account' }).click();
+  await expect(page.getByTestId('identity')).toHaveText('Synthetic Bob');
+  await expect(page.getByTestId('tabs')).toHaveText('second');
+  await expect(page.getByTestId('local')).toHaveText('fresh');
+});

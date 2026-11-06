@@ -170,6 +170,7 @@ export function createLiveGateway(config: LiveGatewayConfig, fetcher: Fetcher = 
     }
   };
 
+  const sessions = createLiveSessionsGateway(apiBase, config.taskToken, localFetcher, undefined, fetcher);
   return {
     mode: 'live',
     environment: { apiPort: new URL(apiBase).port, enginePort: new URL(engineBase).port, apiBase },
@@ -180,7 +181,7 @@ export function createLiveGateway(config: LiveGatewayConfig, fetcher: Fetcher = 
       inspector: createInspectorGateway(apiBase, productionApiBase, config.taskToken, fetcher, localFetcher),
       pty: createLivePtyGateway(apiBase, localFetcher),
       tasks: createLiveTasksGateway(productionApiBase, config.taskToken, fetcher),
-      sessions: createLiveSessionsGateway(apiBase, config.taskToken, localFetcher),
+      sessions,
       dashboard: createLiveDashboardGateway(productionApiBase, config.taskToken, fetcher),
       planner: createLivePlannerGateway(productionApiBase, config.taskToken, fetcher),
       rhythms: createLiveRhythmsGateway(productionApiBase, config.taskToken, fetcher),
@@ -207,15 +208,15 @@ export function createLiveGateway(config: LiveGatewayConfig, fetcher: Fetcher = 
       usageBudget: createLiveUsageBudgetGateway(apiBase, config.taskToken, localFetcher),
       cookbook: createLiveCookbookGateway(apiBase, config.taskToken, localFetcher),
       research: createLiveResearchGateway(apiBase, config.taskToken, localFetcher),
-      designs: createLiveDesignsGateway(apiBase, config.taskToken, localFetcher),
-      orgProposals: createLiveOrgProposalsGateway(apiBase, config.taskToken, localFetcher),
+      designs: createLiveDesignsGateway(apiBase, config.taskToken, localFetcher, fetcher),
+      orgProposals: createLiveOrgProposalsGateway(apiBase, config.taskToken, fetcher),
       runOutcomes: createLiveRunOutcomesGateway(apiBase, config.taskToken, localFetcher),
       autoPromotion: createLiveAutoPromotionGateway(productionApiBase, config.taskToken, fetcher),
       workspaceMembers: createLiveWorkspaceMembersGateway(productionApiBase, config.taskToken, fetcher),
       settings: createLiveSettingsGateway(productionApiBase, config.taskToken, fetcher),
       runtime: createLiveRuntimeGateway(apiBase, localFetcher),
       dayflow: createLiveDayflowGateway(apiBase, localFetcher),
-      sharedAgents: createLiveSharedAgentsPort(apiBase, config.taskToken, createLiveSessionsGateway(apiBase, config.taskToken, localFetcher), fetcher),
+      sharedAgents: createLiveSharedAgentsPort(apiBase, config.taskToken, sessions, fetcher),
       // #1374 — undefined outside the Electron shell (plain browser preview, or a build with the
       // RHYTHM_REMOTE_ATTACH kill switch off); the gateway itself reports `enabled: false` then.
       remoteSessions: createLiveRemoteSessionsGateway(

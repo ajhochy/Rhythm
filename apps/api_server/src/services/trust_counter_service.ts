@@ -26,6 +26,8 @@ import type { PromotionTrustState } from '../models/promotion_trust_state';
 export interface TrustCounterDeps {
   experimentsRepo?: AgentOrgExperimentsRepository;
   trustStateRepo?: PromotionTrustStateRepository;
+  /** Code-owned SQLite post-apply context guard, never a request flag. */
+  assertCurrent?: () => void;
 }
 
 export interface TrustCounterCounts {
@@ -56,7 +58,9 @@ export async function computeTrustCountersAsync(deps: TrustCounterDeps = {}): Pr
  * atomically disables it — see PromotionTrustStateRepository.recordEligibilityAsync.
  */
 export async function recordTrustCountersAsync(deps: TrustCounterDeps = {}): Promise<PromotionTrustState> {
+  deps.assertCurrent?.();
   const trustStateRepo = deps.trustStateRepo ?? new PromotionTrustStateRepository();
   const counters = await computeTrustCountersAsync({ ...deps, trustStateRepo });
-  return trustStateRepo.recordEligibilityAsync(counters);
+  deps.assertCurrent?.();
+  return trustStateRepo.recordEligibilityAsync(counters, deps.assertCurrent);
 }

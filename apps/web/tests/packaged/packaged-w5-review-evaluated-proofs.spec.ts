@@ -1,10 +1,12 @@
+import { holdOrgDecision, rejectMalformedEvaluationInUi, pauseHeldApprovalUntilRetired } from './helpers/org-human-review';
+import { observePrivateActor } from './helpers/org-human-review';
 import { test as unverified, type Request } from '@playwright/test';
 import { test, expect, assertResponse, expectOwnedApiErrorLine, expectRetiredProposalApprovalConflict, localRows,
   responseFor } from './feature-test';
 import { aiSurfaces, openAiSurface, readAiCollection } from './ai-surfaces';
 import { evaluationCanonicalJson, evaluationDigest } from '../../../api_server/src/services/org_evaluation_integrity';
 import { createDeterministicOrgEvaluationFixture } from './helpers/org-evaluation-deterministic-fixture';
-import { manifestPathOrNull, privateActor, sha256, shortNonce, withFixtureDb, type Profile } from './helpers/w2-schedules-fixture';
+import { manifestPathOrNull, sha256, shortNonce, withFixtureDb, type Profile } from './helpers/w2-schedules-fixture';
 
 type Proof = { evaluationId: string; originalHash: string; finalCandidateHash: string };
 type Proposal = { id: string; status: string; targetRef: string; source: string | null;
@@ -46,7 +48,7 @@ if (!manifestPathOrNull()) {
   // Seeded state: the evaluation rows are constructed exactly as the stale/revise specs seed a qualified proof
   // (a real one needs a paid Reviewer run); every decision goes through the shipped UI/API.
   test.setTimeout(180_000);
-  const { manifest, api } = await privateActor();
+  const { manifest, api } = await observePrivateActor(page);
   const owner = manifest.ownerUserId;
   const nonce = shortNonce();
   const profileId = `smoke-w5proof-${nonce}`;
@@ -72,6 +74,7 @@ if (!manifestPathOrNull()) {
   };
   let createdProfile = false;
   let seeded = false;
+  let pausedApproval: Awaited<ReturnType<typeof pauseHeldApprovalUntilRetired>> | undefined;
   page.on('request', onRequest);
   try {
     const created = await api.fetch('/agent-configs', { method: 'POST', headers: { 'content-type': 'application/json' },
@@ -184,10 +187,9 @@ if (!manifestPathOrNull()) {
     // ...and the server refuses them even when a caller submits the stored proof directly.
     for (const v of malformed) {
       expectOwnedApiErrorLine(`[api_server] [ERROR] Handled CONFLICT POST /agent-org-proposals/${proposalId(v)}/approve — ${PROOF_REFUSAL} { authUserId: ${owner} }`);
-      const approved = await api.fetch(`/agent-org-proposals/${proposalId(v)}/approve`, { method: 'POST',
-        headers: { 'content-type': 'application/json' }, body: JSON.stringify({ expectedEvaluationId: proofs.get(v)!.evaluationId,
-          originalHash: proofs.get(v)!.originalHash, finalCandidateHash: proofs.get(v)!.finalCandidateHash }) });
-      expect(approved.status, `${v}: approval must fail closed`).toBe(409);
+      const held = await holdOrgDecision(page, manifest, proposalId('good'), 'approve');
+      const approved = await rejectMalformedEvaluationInUi(page, held, proposalId(v), proofs.get(v)!);
+      expect(approved.status(), `${v}: actual native transport must reach the exact real proof refusal`).toBe(409);
       expect(await approved.json()).toEqual({ error: { code: 'CONFLICT', message: PROOF_REFUSAL } });
     }
     expectOwnedApiErrorLine(`[api_server] [ERROR] Handled CONFLICT POST /agent-org-proposals/${proposalId('tampered')}/revise — ${PROOF_REFUSAL} { authUserId: ${owner} }`);
@@ -285,6 +287,8 @@ if (!manifestPathOrNull()) {
 
     // Evaluated revision: Revise retires exactly the selected qualified proposal.
     await page.getByTestId(`proposal-${proposalId('good')}`).click();
+    const heldBeforeRevision = await holdOrgDecision(page, manifest, proposalId('good'), 'approve');
+    pausedApproval = await pauseHeldApprovalUntilRetired(page, heldBeforeRevision);
     await page.getByTestId(`proposal-revise-${proposalId('good')}`).click();
     await page.getByTestId('proposal-revise-dialog').getByLabel('Revision note').fill(note);
     const revising = responseFor(page, 'POST', `/agent-org-proposals/${proposalId('good')}/revise`);
@@ -303,10 +307,8 @@ if (!manifestPathOrNull()) {
       WHERE proposal_id IN (?,?,?,?) ORDER BY proposal_id`, ...variants.map(proposalId)))
       .toEqual([{ proposal_id: proposalId('good'), evaluation_id: good.evaluationId, owner_user_id: owner, reviewer_note: note, dispatch_state: 'pending' }]);
     expectRetiredProposalApprovalConflict(proposalId('good'), owner);
-    const retiredApproval = await api.fetch(`/agent-org-proposals/${proposalId('good')}/approve`, { method: 'POST',
-      headers: { 'content-type': 'application/json' }, body: JSON.stringify({ expectedEvaluationId: good.evaluationId,
-        originalHash: good.originalHash, finalCandidateHash: good.finalCandidateHash }) });
-    expect(retiredApproval.status, 'the retired original stays non-approvable').toBe(409);
+    const retiredApproval = await pausedApproval.finish();
+    expect(retiredApproval.status(), 'the genuine pre-retirement held native request stays non-approvable').toBe(409);
 
     // Durable across a fresh document: gone from Proposed, still retired under its own filter.
     await page.reload();
@@ -319,7 +321,10 @@ if (!manifestPathOrNull()) {
     await page.getByTestId(`proposal-${proposalId('good')}`).click();
     await expect(page.getByTestId(`proposal-${proposalId('good')}-details`)).toContainText('Revision requested.');
 
-    expect(decisions, 'the only UI decision is the one Revise').toEqual([`revise ${proposalId('good')}`]);
+    expect(decisions, 'three native malformed proof attempts, one pre-retirement native attempt, exactly one Revise; no successful apply').toEqual([
+      ...malformed.map(() => `approve ${proposalId('good')}`),
+      `approve ${proposalId('good')}`, `revise ${proposalId('good')}`,
+    ]);
     expect(localRows(`SELECT id,status,decided_by_user_id FROM agent_org_proposals WHERE id IN (?,?,?,?) ORDER BY id`, ...variants.map(proposalId)))
       .toEqual([...variants].sort((a, b) => proposalId(a).localeCompare(proposalId(b))).map(v =>
         ({ id: proposalId(v), status: v === 'good' ? 'revision-requested' : 'proposed', decided_by_user_id: null })));
@@ -328,6 +333,7 @@ if (!manifestPathOrNull()) {
     expect(finalProfile.revision).toBe(before.revision);
     expect(sha256(finalProfile.systemPrompt ?? '')).toBe(sha256(originalPrompt));
   } finally {
+    await pausedApproval?.abort();
     page.off('request', onRequest);
     const errors: string[] = [];
     try {

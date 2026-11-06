@@ -1,3 +1,7 @@
+vi.mock('../opencode_engine',()=>({opencodeClient:{isReady:true,hasOwnedEngine:false,listMcp:vi.fn(async()=>({})),listMcpToolIds:vi.fn(async()=>[]),listSkills:vi.fn(async()=>[]),reloadConfig:vi.fn(async()=>true)}}));
+import {prepareCreatedSkillProfileGrant} from '../org_proposal_missing_skill_writer';
+import {createBodyHumanFixture,type BodyHumanFixture} from '../../__tests__/helpers/body_human_fixture';
+let humanFixture:BodyHumanFixture;
 /**
  * Issue #1152 — workflow-prompt-fix's missing-skill diagnosis (rootCause:
  * 'skill', no live skill resolves) must SCAFFOLD the intended skill instead
@@ -17,7 +21,7 @@
  *  - no match + rootCause !== 'skill' still refuses with the actionable
  *    "re-point the proposal" guidance and creates nothing.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
@@ -44,25 +48,27 @@ function makeDb() {
 }
 
 let managedDir: string;
-let savedManagedDir: string | undefined;
+let fixtureDb: Database.Database;
+let previousDb: ReturnType<typeof setDb>;
 
-beforeEach(() => {
-  managedDir = mkdtempSync(join(tmpdir(), 'rhythm-1152-'));
-  savedManagedDir = process.env.RHYTHM_MANAGED_SKILLS_DIR;
-  process.env.RHYTHM_MANAGED_SKILLS_DIR = managedDir;
-  setDb(makeDb());
-  registerAllProposalAppliers();
+beforeEach(async () => {
+  fixtureDb = makeDb();
+  previousDb = setDb(fixtureDb);
+  humanFixture=await createBodyHumanFixture();managedDir=humanFixture.managed;
 });
 
 afterEach(() => {
   resetProposalPluginsForTests();
-  rmSync(managedDir, { recursive: true, force: true });
-  if (savedManagedDir === undefined) delete process.env.RHYTHM_MANAGED_SKILLS_DIR;
-  else process.env.RHYTHM_MANAGED_SKILLS_DIR = savedManagedDir;
+  try { humanFixture?.dispose(); }
+  finally {
+    setDb(previousDb);
+    fixtureDb.close();
+    vi.restoreAllMocks();
+  }
 });
 
 describe('#1152 workflow-prompt-fix skill-create resolver', () => {
-  it('create-intent (no match, rootCause=skill) validates, scaffolds the SKILL.md, and grants it', async () => {
+  it('create-intent validates and scaffolds after one signed decision, then grants only after a separate signed scope decision', async () => {
     new AgentConfigsRepository().insert({
       id: 'creative-media',
       label: 'Creative Media',
@@ -89,7 +95,7 @@ describe('#1152 workflow-prompt-fix skill-create resolver', () => {
     const validated = await validateProposalChange(proposal);
     expect(validated.valid, validated.reason).toBe(true);
 
-    const applyResult = await applyProposal(proposal);
+    const applyResult = await humanFixture.apply(proposal);
     // D2.5 exclusion: missing-skill creation has skill/grant side effects that
     // its current snapshot cannot safely and completely roll back.
     expect(applyResult.postApplyTarget).toBeUndefined();
@@ -98,6 +104,15 @@ describe('#1152 workflow-prompt-fix skill-create resolver', () => {
     expect(created).not.toBeNull();
     expect(created!.body).toContain(concreteFix);
 
+    const afterCreation = new AgentConfigsRepository().getById('creative-media')!;
+    expect(JSON.parse(afterCreation.allowedSkillsJson ?? '[]')).toEqual([]);
+    const committed=(await new AgentOrgProposalsRepository().findByIdAsync(proposal.id))!;
+    const access=await prepareCreatedSkillProfileGrant(committed,{id:humanFixture.actorId,role:'admin'},committed.revision);
+    expect(access.kind).toBe('prepared');
+    expect(JSON.parse(new AgentConfigsRepository().getById('creative-media')!.allowedSkillsJson ?? '[]')).toEqual([]);
+    if(access.kind!=='prepared')throw new Error('Actual separate scope review required');
+    expect(access.proposal.status).toBe('proposed');
+    await humanFixture.apply(access.proposal);
     const config = new AgentConfigsRepository().getById('creative-media')!;
     expect(JSON.parse(config.allowedSkillsJson ?? '[]')).toContain('creative-media');
 
@@ -131,7 +146,7 @@ describe('#1152 workflow-prompt-fix skill-create resolver', () => {
     });
 
     expect((await validateProposalChange(proposal)).valid).toBe(true);
-    await applyProposal(proposal);
+    await humanFixture.apply(proposal);
 
     expect(skillsRepo.list()).toHaveLength(1); // no new row
     const after = skillsRepo.findByTitle('monday-worship-planning')!;

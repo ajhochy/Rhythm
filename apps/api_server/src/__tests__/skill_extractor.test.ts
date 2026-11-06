@@ -1,25 +1,9 @@
 /**
- * Tests for skill_extractor.distillFromSession (P2-1 / #949).
- *
- * Two concerns:
- *  1. INJECTED-LLM LOGIC: with a fake `llmCall` (no live model, no network),
- *     verify the round-count gate, JSON parse, confidence floor, dedup, and
- *     draft FILE write (the #949 harvest-to-file path: drafts are written as
- *     SKILL.md under the rhythm-managed-skills drafts namespace, NOT as DB
- *     rows) plus auto-bind to the extracting agent's allowedSkillsJson. To
- *     exercise this logic the isTestEnv() guard must be lifted for these
- *     cases — we clear VITEST/NODE_ENV in beforeEach and restore them in
- *     afterEach. The injected llmCall guarantees the real opencode-backed
- *     default path is never reached, so no model is hit.
- *  2. TEST-ENV GUARD (the key test): with VITEST='true' restored, the default
- *     (real) llmCall must NEVER run and ZERO files/rows are written, even with
- *     >= 2 rounds seeded — proving the isTestEnv() short-circuit.
- *
- * Sessions/messages are seeded into a fresh in-memory migrated DB via setDb()
- * (mirrors other repo tests). agent_session_messages rows are inserted through
- * the AgentSessionMessagesRepository.append() API. Draft files are redirected
- * to a per-test temp dir via RHYTHM_MANAGED_SKILLS_DIR (which
- * rhythm_managed_skills.managedSkillsRoot() honors).
+ * Original #949/#1112 generation, eligibility, dedup and scheduling scenarios.
+ * Successful extraction now returns null and retains a creator-owned proposal,
+ * exact generated body/steps/confidence and same-session capability-gap tags.
+ * No loadable file/sidecar/allowlist is written before a signed human action.
+ * Judges and scheduling transports are inert; all original negatives remain.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -30,6 +14,8 @@ import { join } from 'path';
 
 import { runMigrations } from '../database/migrations';
 import { setDb, getDb } from '../database/db';
+import { AgentOrgProposalsRepository } from '../repositories/agent_org_proposals_repository';
+import { AgentCapabilityGapsRepository } from '../repositories/agent_capability_gaps_repository';
 import { AgentSkillsRepository } from '../repositories/agent_skills_repository';
 import { AgentConfigsRepository } from '../repositories/agent_configs_repository';
 import { AgentSessionMessagesRepository } from '../repositories/agent_session_messages_repository';
@@ -62,6 +48,7 @@ function makeDb(): Database.Database {
   const db = new Database(':memory:');
   db.pragma('foreign_keys = ON');
   runMigrations(db);
+  db.prepare('INSERT INTO users(id,name,email) VALUES(1,?,?)').run('Synthetic extractor owner', 'extractor@fixture.invalid');
   return db;
 }
 
@@ -69,8 +56,8 @@ function makeDb(): Database.Database {
 function seedSession(id: string): void {
   getDb()
     .prepare(
-      `INSERT INTO agent_sessions (id, agent_kind, status, cwd, name)
-       VALUES (?, 'claude-code', 'idle', '/tmp', 'extract-test')`,
+      `INSERT INTO agent_sessions (id, agent_kind, status, cwd, name, owner_user_id)
+       VALUES (?, 'claude-code', 'idle', '/tmp', 'extract-test', 1)`,
     )
     .run(id);
 }
@@ -169,48 +156,37 @@ describe('skill_extractor — injected llmCall logic (guard lifted)', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it('writes a draft SKILL.md file (not a DB row) when >= 2 rounds + valid high-confidence JSON', async () => {
+  it('queues exact owned generated content and capability evidence without a loadable draft or auto-bind', async () => {
     seedRounds(SESSION_ID, 2);
     seedScopedAgentConfig(['existing-skill']);
+    const profileBefore = new AgentConfigsRepository().getById(AGENT_CONFIG_ID);
     const llmCall: LlmCall = async () => VALID_SKILL_JSON;
-
-    const result = await distillFromSession(SESSION_ID, { llmCall });
-
-    // Return shape — synthetic AgentSkill representing the written draft file.
-    expect(result).not.toBeNull();
-    expect(result?.status).toBe('draft');
-    expect(result?.source).toBe('harvested');
-    expect(result?.title).toBe('Rebuild better-sqlite3 ABI');
-    expect(result?.steps).toEqual(['cd into the package', 'run node-gyp rebuild', 'verify it loads']);
-    expect(result?.tags).toEqual(['node', 'native', 'sqlite']);
-    expect(result?.confidence).toBe(0.9);
-    expect(result?.originLocation).toBe(join(draftsRoot(), EXPECTED_SKILL_NAME, 'SKILL.md'));
-
-    // #949 — the draft is a FILE under the drafts namespace, NOT a DB row.
-    expect(draftSkillExists(EXPECTED_SKILL_NAME)).toBe(true);
-    const fileContents = readFileSync(
-      join(draftsRoot(), EXPECTED_SKILL_NAME, 'SKILL.md'),
-      'utf8',
-    );
-    // Frontmatter carries the harvest metadata.
-    expect(fileContents).toContain(`name: ${EXPECTED_SKILL_NAME}`);
-    expect(fileContents).toContain('status: draft');
-    expect(fileContents).toContain('source: harvested');
-    expect(fileContents).toContain('provenance: auto-extract');
-    expect(fileContents).toContain(`source_session: ${SESSION_ID}`);
-    expect(fileContents).toContain('confidence: 0.9');
-    expect(fileContents).toContain('# Rebuild better-sqlite3 ABI');
-
-    // #949 — NO DB row was written (harvest goes to file, not the table).
+    expect(await distillFromSession(SESSION_ID, { llmCall })).toBeNull();
+    const proposals = await new AgentOrgProposalsRepository().listProposedAsync();
+    expect(proposals).toHaveLength(1);
+    const proposal = proposals[0];
+    expect(proposal).toMatchObject({ kind: 'workflow-prompt-fix', status: 'proposed', risk: 'high', ownerUserId: 1,
+      targetRef: `skill:${EXPECTED_SKILL_NAME}` });
+    const change = JSON.parse(proposal.changeJson!);
+    expect(change.skillName).toBe(EXPECTED_SKILL_NAME);
+    expect(change.concreteFix).toBe([
+      '# Rebuild better-sqlite3 ABI', '', 'Native module ABI mismatch after a Node upgrade.', '',
+      'Run node-gyp rebuild against the runtime Node version.', '', '## Steps', '',
+      '1. cd into the package', '2. run node-gyp rebuild', '3. verify it loads', '',
+    ].join('\n'));
+    expect(change.generatedSkillReview).toMatchObject({ version: 1, intent: 'create' });
+    expect(JSON.parse(proposal.provenanceJson!)).toMatchObject({ source: 'automatic-skill-review',
+      humanReviewRequired: true, sourceSessionId: SESSION_ID, confidence: 0.9 });
+    const gaps = await new AgentCapabilityGapsRepository().listOpenAsync();
+    expect(gaps.filter(gap => gap.sampleSessionId === SESSION_ID)).toEqual([
+      expect.objectContaining({ intentTitle: 'Rebuild better-sqlite3 ABI',
+        intentTags: ['node', 'native', 'sqlite'], sampleSessionId: SESSION_ID, agentConfigId: AGENT_CONFIG_ID }),
+    ]);
+    expect(draftSkillExists(EXPECTED_SKILL_NAME)).toBe(false);
+    expect(existsSync(join(draftsRoot(), EXPECTED_SKILL_NAME, 'SKILL.md'))).toBe(false);
     expect(new AgentSkillsRepository().list()).toHaveLength(0);
     expect(new AgentSkillsRepository().findByTitle('Rebuild better-sqlite3 ABI')).toBeNull();
-
-    // #949 — auto-bound to the extracting agent's allowedSkillsJson (appended).
-    const config = new AgentConfigsRepository().getById(AGENT_CONFIG_ID);
-    expect(config?.allowedSkillsJson).not.toBeNull();
-    const bound = JSON.parse(config!.allowedSkillsJson!) as string[];
-    expect(bound).toContain('existing-skill');
-    expect(bound).toContain(EXPECTED_SKILL_NAME);
+    expect(new AgentConfigsRepository().getById(AGENT_CONFIG_ID)).toEqual(profileBefore);
     expect(getCuratorExtractStatus().running).toBe(false);
   });
 
@@ -272,22 +248,18 @@ describe('skill_extractor — injected llmCall logic (guard lifted)', () => {
     expect(capturedUserContent).not.toContain('The agent should always preserve this fake preference');
   });
 
-  it('skips auto-bind when the extracting agent is unrestricted (allowedSkillsJson === null)', async () => {
+  it('queues an owned non-loadable candidate while unrestricted allowedSkillsJson stays exactly null', async () => {
     seedRounds(SESSION_ID, 2);
-    // Unrestricted agent: null allowedSkillsJson (upsert the seeded 'claude-code').
     seedScopedAgentConfig(null);
-    const llmCall: LlmCall = async () => VALID_SKILL_JSON;
-
-    const result = await distillFromSession(SESSION_ID, { llmCall });
-
-    // Draft file still written.
-    expect(result).not.toBeNull();
-    expect(draftSkillExists(EXPECTED_SKILL_NAME)).toBe(true);
-
-    // But allowedSkillsJson stays null — the draft is already loadable to an
-    // unrestricted agent; writing [name] would WRONGLY lock it down.
-    const config = new AgentConfigsRepository().getById(AGENT_CONFIG_ID);
-    expect(config?.allowedSkillsJson).toBeNull();
+    const before = new AgentConfigsRepository().getById(AGENT_CONFIG_ID);
+    expect(await distillFromSession(SESSION_ID, { llmCall: async () => VALID_SKILL_JSON })).toBeNull();
+    const proposals = await new AgentOrgProposalsRepository().listProposedAsync();
+    expect(proposals).toHaveLength(1);
+    expect(proposals[0]).toMatchObject({ status: 'proposed', ownerUserId: 1, targetRef: `skill:${EXPECTED_SKILL_NAME}` });
+    expect(JSON.parse(proposals[0].changeJson!).concreteFix).toContain('3. verify it loads');
+    expect(draftSkillExists(EXPECTED_SKILL_NAME)).toBe(false);
+    expect(new AgentConfigsRepository().getById(AGENT_CONFIG_ID)).toEqual(before);
+    expect(before?.allowedSkillsJson).toBeNull();
   });
 
   it('returns null and writes nothing when only 1 round', async () => {

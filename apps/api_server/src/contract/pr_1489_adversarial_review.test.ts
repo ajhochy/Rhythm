@@ -1,5 +1,10 @@
+vi.mock('../services/opencode_engine',()=>({opencodeClient:{isReady:false,hasOwnedEngine:false,reloadConfig:vi.fn(async()=> true)}}));
+import { createHumanApplierFixture, type HumanApplierFixture } from '../__tests__/helpers/org_proposal_human_applier_fixture';
+import { join } from 'node:path';
+import { mkdirSync } from 'node:fs';
+let humanFixture: HumanApplierFixture;
 import { createHash } from 'node:crypto';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi, afterEach } from 'vitest';
 import Database from 'better-sqlite3';
 
 import { setDb } from '../database/db';
@@ -97,14 +102,24 @@ function installedSkill(title: string, body: string): AgentSkill {
   };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   const db = new Database(':memory:');
   db.pragma('foreign_keys = ON');
   runMigrations(db);
   setDb(db);
+  humanFixture = await createHumanApplierFixture();
+  const roles = join(humanFixture.root, 'roles'); mkdirSync(roles, {mode:0o700}); vi.stubEnv('MCP_ROLES_DIR', roles);
+  await humanFixture.registerAll();
   new AgentConfigsRepository().insert({ id: 'secretary', label: 'Secretary', icon: 'x' });
   downloadSkillBody.mockReset();
 });
+
+async function signedExternalInstall(input: { skillName: string; downloadUrl: string; contentSha256: string }) {
+ const proposal=await humanFixture.persist({kind:'external-adoption',risk:'high',title:'Review exact external skill',
+   targetRef:`skill:${input.skillName}`,changeJson:JSON.stringify({candidateKind:'skill',...input}),
+   provenanceJson:JSON.stringify({source:'synthetic reviewed external candidate',securityNote:'Exact pinned origin/hash must be checked at the real installer boundary'})});
+ return humanFixture.apply(proposal);
+}
 
 describe('PR #1489 adversarial review repair contract', () => {
   it('pr-1489-c1: config changes with invented evidence quotes are rejected', async () => {
@@ -133,12 +148,12 @@ describe('PR #1489 adversarial review repair contract', () => {
   it('pr-1489-c3: install rejects arbitrary-origin plain-HTTP unpinned URLs even when the hash matches', async () => {
     const body = '# Reviewed body\n\nSafe instructions.';
     downloadSkillBody.mockResolvedValue(body);
-    const { buildRealExternalAdoptionDeps } = await import('../services/org_proposal_appliers_wiring');
-    await expect(buildRealExternalAdoptionDeps().installSkill({
+    await expect(signedExternalInstall({
       skillName: 'attacker-skill',
       downloadUrl: 'http://attacker.example.invalid/whatever/HEAD/SKILL.md',
       contentSha256: createHash('sha256').update(body).digest('hex'),
     })).rejects.toThrow(/commit-pinned|download URL|origin/i);
+    expect(downloadSkillBody).not.toHaveBeenCalled();
   });
 
   it('pr-1489-c4: routing omits denied engine builtins from the named roster', async () => {
@@ -256,3 +271,5 @@ describe('PR #1489 adversarial review repair contract', () => {
     expect(result.created).toHaveLength(0);
   });
 });
+
+afterEach(() => { humanFixture.dispose(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });

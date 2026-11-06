@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import type { UsageBudgetSnapshot } from '../src/gateway/usage-budget';
 import { openFixture } from './helpers';
 import { fulfillJson, openPhase7Live, type SeenRequest } from './post-m1-phase-7-live-harness';
 
@@ -15,10 +16,11 @@ const snapshot = { providers: [
   { provider: 'openai', label: 'OpenAI', kind: 'unavailable', items: [], reason: 'No usage API for the ChatGPT-plan token (standard API returns 401; Codex usage backend is undocumented).' },
 ] };
 
-async function open(page, options: { failBudget?: boolean; contextLimit?: number; usageMessages?: unknown[] } = {}) {
+async function open(page, options: { failBudget?: boolean; contextLimit?: number; usageMessages?: unknown[]; budgetSnapshot?: UsageBudgetSnapshot } = {}) {
   // Reusing the identical hash is a same-document navigation; remount the live store so one
   // scenario's hydrated transcript cannot leak into the next scenario.
   if (page.url() !== 'about:blank') await page.goto('about:blank');
+  await page.routeWebSocket(/.*/, socket => socket.close());
   const seen: SeenRequest[] = [];
   await openPhase7Live(page, '/agents', seen, async (route, request) => {
     const url = new URL(request.url());
@@ -27,10 +29,12 @@ async function open(page, options: { failBudget?: boolean; contextLimit?: number
     if (url.pathname === '/agent-configs') return fulfillJson(route, 200, [{ id: 'profile', label: 'Agent', enabled: true, sessionSelectable: true }]).then(() => true);
     if (url.pathname === '/agents/models/catalog') return fulfillJson(route, 200, [{ provider: 'anthropic', modelId: 'claude-test', displayName: 'Claude Test', authorized: true, ...(options.contextLimit === undefined ? { contextLimit: 1050000 } : options.contextLimit > 0 ? { contextLimit: options.contextLimit } : {}) }]).then(() => true);
     if (url.pathname === '/opencode/auth/accounts') return fulfillJson(route, 200, { accounts: [] }).then(() => true);
-    if (url.pathname === '/agents/usage-budget') return fulfillJson(route, options.failBudget ? 500 : 200, options.failBudget ? { error: 'failed' } : snapshot).then(() => true);
+    if (url.pathname === '/agents/usage-budget') return fulfillJson(route, options.failBudget ? 500 : 200, options.failBudget ? { error: 'failed' } : options.budgetSnapshot ?? snapshot).then(() => true);
     if (url.pathname === '/agent-run-outcomes/usage-session') return fulfillJson(route, 200, { explicitUserVerdict: 'partial' }).then(() => true);
     return false;
   });
+  await page.getByTestId('session-details').click();
+  await page.getByTestId('inspector-context').click();
   await expect(page.getByTestId('context-panel')).toBeVisible();
   return seen;
 }
@@ -84,6 +88,22 @@ test('1566:inspector-usage-panel-and-context-gauge:4 fallback budget and empty u
 
 test('1566:inspector-usage-panel-and-context-gauge:5 fixture mode preserves its seeded gauge', async ({ page }) => {
   await openFixture(page);
+  await page.getByTestId('session-details').click();
+  await page.getByTestId('inspector-context').click();
   await expect(page.locator('.token-gauge')).toBeVisible();
   await expect(page.locator('.token-gauge')).not.toContainText('No persisted context usage yet');
+});
+
+// Controlled rendering tier. The API contract independently feeds raw used_percent=75
+// through the actual provider parser; a signed packaged composition is still required.
+test('usage-known-input:1 displays 25 percent remaining, never 75 percent used as remaining', async ({ page }) => {
+  await open(page, { budgetSnapshot: { providers: [{
+    provider: 'openai', label: 'OpenAI — [smoke] known usage input', kind: 'window',
+    items: [{ label: '5h limit', remainingFraction: 0.25, resetAt: '2033-05-18T03:33:20.000Z' }],
+  }] } });
+  const panel = page.getByTestId('usage-budget-panel');
+  await expect(panel).toContainText('OpenAI — [smoke] known usage input');
+  await expect(panel).toContainText('25%');
+  await expect(panel).not.toContainText('75%');
+  await expect(panel.locator('progress[aria-label="5h limit remaining"]')).toHaveAttribute('value', '25');
 });

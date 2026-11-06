@@ -1,106 +1,13 @@
+import { createHash } from 'node:crypto';
+import { captureGeneratedSkillReview } from './generated_skill_review';
+import { getDb } from '../database/db';
+import { AgentSessionsRepository } from '../repositories/agent_sessions_repository';
 /**
- * harvested_skill_evaluator.ts — #929 (skill self-regulation loop, Units 3+4).
- *
- * #949 made a harvested skill immediately usable as a draft SKILL.md file
- * (no DB row — see docs/ai/decisions/2026-07-08-harvest-to-file-autobind.md).
- * This module closes the loop the issue actually asks for: after a draft has
- * been exercised a few times, decide whether it earned its keep.
- *
- * ── Unit 3 — per-draft keep / disable / rewrite-needed ─────────────────────
- * For every draft with `status: draft` whose real usage count (from
- * skill_usage_tracker.countSkillToolUses — actual `skill` tool invocations,
- * not the legacy DB-preface hint proxy) reaches {@link EVAL_THRESHOLD}, score
- * its body against its stated purpose with the SAME absolute judge
- * skill_refiner.ts already uses for measurement (`scoreSkillBody`). There is
- * no PRIOR body to beat for a fresh harvest (unlike skill_measurement.ts's
- * revision-vs-revision comparison) — this is deliberately an ABSOLUTE-score
- * decision, reusing scoreSkillBody's own documented rubric bands as the tier
- * boundaries so nothing is invented ad hoc:
- *   - score >= 61 ("accurate/complete" tier and up)      -> KEEP   (status: active)
- *   - score <= 20 ("missing/off-topic/contradicts" tier) -> DISABLE (archived, removed from the live picker)
- *   - otherwise ("loosely related" / "basic... gaps")    -> REWRITE-NEEDED (left live, flagged)
- * Keep/rewrite-needed update the draft's frontmatter in place (still under
- * drafts/ — promotion out of drafts/ stays human-gated per the #949 decision
- * doc). Disable moves the file to the disabled/ archive (rhythm_managed_
- * skills.moveDraftToDisabled) so it stops being discovered by the engine
- * while leaving a durable record for Unit 4.
- *
- * ── Unit 4 — harvester-quality signal on repeated bad harvests ─────────────
- * After any disable/rewrite-needed outcome, check the recent evaluated-draft
- * history (newest first, drafts + disabled archive combined): the issue's own
- * worked example — "3 bad in a row OR 5 bad of last 10" — is implemented
- * literally. A trip creates exactly ONE `agent_org_proposals` row (kind
- * 'harvester-quality', reusing the existing org-optimizer proposal store /
- * review queue rather than a new panel) with a dedupKey over the tripping
- * window's skill names, so the SAME streak never re-signals, but a NEW bad
- * skill entering the window can.
- *
- * ── 2026-07-11 incident — UNKNOWN IS NOT ZERO (data-loss regression guard) ───────────────
- * The tier boundaries above only apply to a score the judge actually RETURNED.
- * An unparseable/absent/errored score (`ScoreResult.unknown`) is a FOURTH
- * outcome: do nothing. No status change, no file write, no disable, no rewrite
- * flag — the draft stays `status: draft` and the next pass retries it. Before
- * this, `scoreSkillBody` coerced unknown to 0, which is the BOTTOM of the
- * rubric, so a judge outage was indistinguishable from "this skill is garbage"
- * and took the destructive branch. On 2026-07-11 that emptied four of the
- * user's hand-written skills inside eight minutes, recording the reason
- * verbatim as `harvest-eval: disabled (score=0 < 40); unparseable score —
- * treated as 0`.
- *
- * Never throws. isTestEnv() short-circuits the real scorer to zero side
- * effects (mirrors skill_measurement.ts / skill_refiner.ts); a test injects
- * `deps.scorer` to exercise the real branch. No-op under Postgres (agent
- * execution + drafts are local-only, same posture as the rest of the loop).
- *
- * ── #959 — dependency guard on the disable path ────────────────────────────
- * A draft scoring <= DISABLE_SCORE_BAR is normally archived to disabled/ and
- * dropped from the live picker. But #929 shipped this without checking
- * whether any agent actually depends on that skill — an evaluator pass could
- * (and did, for the "AI Trend Research" workflow skill) silently disable a
- * skill an agent's `allowed_skills_json` allowlist still references, breaking
- * that agent with no warning. `collectDependedOnSkillNames` reads every
- * `agent_configs` row's `allowedSkillsJson` (the SAME allowlist the opencode
- * fork's `skill_allowlist.ts` matches against SKILL.md frontmatter `name` —
- * see docs on `filterSkillsByAllowlist`) once per evaluation pass. A draft
- * whose frontmatter `name` appears in that set is NEVER moved to disabled/,
- * even at a disable-tier score — it is routed to the SAME rewrite-needed path
- * as a mediocre score instead (still flagged, still live, still counted
- * toward the Unit 4 harvester-quality streak/window since rewrite-needed is
- * already a BAD_OUTCOMES member — no separate signal path needed).
- *
- * ---- #969 -- Unit 5: rewrite-needed -> refiner wiring --------------------
- * #929 could FLAG a draft rewrite-needed but nothing ever consumed the flag —
- * it sat there forever (dead weight on the Unit 4 streak, never improved).
- * `rewriteFlaggedDrafts` closes that loop: every pass, after Unit 3's per-
- * draft evaluation, it sweeps every LIVE `rewrite-needed` draft and gives each
- * ONE candidate-rewrite attempt (skill_refiner.rewriteSkillBody generates the
- * candidate; skill_refiner.scoreSkillBody — the SAME scorer/tier boundary
- * Unit 3 uses — judges it). Applies (status -> active, non-destructive
- * rewrite in place, still under drafts/) only if the candidate BOTH beats the
- * draft's own recorded baseline score AND clears KEEP_SCORE_BAR; otherwise the
- * body is left byte-for-byte untouched.
- *
- * LOOP SAFETY: a rewrite attempt stamps `rewriteAttemptedAt` on the draft's
- * frontmatter regardless of outcome. A draft with that marker already set (at
- * or after its own evaluatedAt) is skipped on every later pass — a ONE-SHOT
- * cap, not a cooldown timer. Since evaluateHarvestedDrafts fires after EVERY
- * completed turn (agent_runner.ts / opencode_stream_bridge.ts), an uncapped
- * sweep would re-run the generate+score LLM pair on the SAME stubborn skill
- * on every single turn in the app, forever. The cap bounds the cost to AT MOST
- * one generate+score pair per draft, ever, for as long as nothing re-opens it
- * (nothing does today — Unit 3 only re-evaluates `status: draft` rows, never
- * `rewrite-needed` ones — so "until it changes" has no live trigger yet; the
- * evaluatedAt comparison exists so a future change that DOES re-evaluate a
- * rewrite-needed draft gets a fresh attempt for free, without new plumbing).
- *
- * Never disables/removes a rewrite-needed draft, on success OR failure — a
- * depended-on skill (#959) stays live and discoverable throughout, whether or
- * not the rewrite lands. Same guards as the rest of the loop: isTestEnv()
- * (gated on an injected `deps.rewriter`, independent of Unit 3's `deps.scorer`
- * guard — see rewriteFlaggedDrafts), Postgres no-op (inherited from the outer
- * evaluateHarvestedDrafts guard), never throws, and honors the EXISTING
- * `isSkillRefinementEnabled()` toggle (skill_refiner.ts) so turning off
- * in-place refinement also turns off this sweep.
+ * Bounded scoring/generation for owned human review, composed after the frozen
+ * proposal-only producer. Legacy draft files remain byte-identical. A deadline
+ * or retired generation cannot commit a late result or launch a post judge.
+ * Timed-out provider work stays fenced until actual settlement; durable owned
+ * review outcomes prevent identical automatic retries across module restart.
  */
 
 import { logger } from '../utils/logger';
@@ -110,12 +17,12 @@ import {
   listDisabledSkillNames,
   readDraftSkill,
   readDisabledSkill,
-  moveDraftToDisabled,
-  writeDraftManagedSkill,
 } from './rhythm_managed_skills';
 import { countSkillToolUses } from './skill_usage_tracker';
 import {
   scoreSkillBody,
+  queueSkillReviewCandidate,
+  recordSkillReviewScore,
   rewriteSkillBody,
   isSkillRefinementEnabled,
   KEEP_SCORE_BAR,
@@ -246,6 +153,7 @@ export function scheduleIdleEvaluation(
 
 /** Test-only: cancel any pending idle-evaluation timer + reset state. */
 export function _resetIdleEvaluationForTests(): void {
+  retireReviewLease(activeHarvestLease);
   _idleEvalGeneration++;
   if (_idleEvalTimer) clearTimeout(_idleEvalTimer);
   _idleEvalTimer = null;
@@ -256,34 +164,165 @@ export function _resetIdleEvaluationForTests(): void {
   _evaluationInFlight = null;
 }
 
-class HarvestJudgeTimeoutError extends Error {
-  constructor(label: string, timeoutMs: number) {
-    super(`${label} timed out after ${timeoutMs}ms`);
-    this.name = 'HarvestJudgeTimeoutError';
-  }
+type ReviewLease = { generation: number; ownerUserId?: number; database: ReturnType<typeof getDb>; retired: boolean; attemptKey?: string; onRetire?: () => void };
+type BoundedReview<T> = { status: 'complete'; value: T } | { status: 'timed-out' | 'retired' | 'busy' | 'unknown' };
+let activeHarvestLease: ReviewLease | null = null;
+let outstandingHarvestJudge: Promise<unknown> | null = null;
+const retiredHarvestAttempts = new Set<string>();
+function reviewContextCurrent(lease: ReviewLease): boolean {
+  try { return lease.generation === _evaluationGeneration && env.dbClient !== 'postgres' && getDb() === lease.database; }
+  catch { return false; }
+}
+function retireReviewLease(lease: ReviewLease | null): void {
+  if (!lease) return; if (lease.attemptKey) retiredHarvestAttempts.add(lease.attemptKey); lease.retired = true; lease.onRetire?.(); lease.onRetire = undefined;
+}
+/** A deadline retires all continuation callbacks but does not pretend to cancel
+ * an already running provider. Keep its fence until actual settlement so no
+ * second model call overlaps it merely because the outer promise timed out. */
+async function withHarvestJudgeTimeout<T>(label: string, timeoutMs: number, key: string,
+  lease: ReviewLease, run: () => Promise<T>): Promise<BoundedReview<T>> {
+  if (!reviewContextCurrent(lease) || lease.retired || retiredHarvestAttempts.has(key)) return { status: 'retired' };
+  if (outstandingHarvestJudge) return { status: 'busy' };
+  lease.attemptKey = key;
+  const deadlineMs = Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= 2147483647 ? timeoutMs : 60000;
+  return new Promise<BoundedReview<T>>(resolve => {
+    let done = false; let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (result: BoundedReview<T>) => {
+      if (done) return; done = true; if (timer) clearTimeout(timer); lease.onRetire = undefined; resolve(result);
+    };
+    lease.onRetire = () => finish({ status: 'retired' });
+    const work = Promise.resolve().then(() => {
+      if (!reviewContextCurrent(lease) || lease.retired) throw new Error('review-retired');
+      return run();
+    });
+    outstandingHarvestJudge = work;
+    const release = () => { if (outstandingHarvestJudge === work) outstandingHarvestJudge = null; };
+    work.then(value => {
+      release(); if (!reviewContextCurrent(lease) || lease.retired) finish({ status: 'retired' });
+      else finish({ status: 'complete', value });
+    }, () => {
+      release(); if (!reviewContextCurrent(lease) || lease.retired) finish({ status: 'retired' });
+      else { retiredHarvestAttempts.add(key); lease.retired = true; finish({ status: 'unknown' }); }
+    });
+    timer = setTimeout(() => {
+      if (!reviewContextCurrent(lease)) { retireReviewLease(lease); return; }
+      retiredHarvestAttempts.add(key); lease.retired = true;
+      logger.warn(`[harvest-eval] ${label} deadline reached; human review retained`);
+      finish({ status: 'timed-out' });
+    }, deadlineMs);
+    timer.unref?.();
+  });
+}
+function reviewAttemptKey(value: unknown): string { return createHash('sha256').update(JSON.stringify(value)).digest('hex'); }
+function sourceOwner(sessionId: string | undefined): number | null {
+  if (!sessionId) return null;
+  const owner = new AgentSessionsRepository().findById(sessionId)?.ownerUserId;
+  return owner != null && Number.isSafeInteger(owner) && owner > 0 ? owner : null;
+}
+/** Any durable result for identical input (including rejected/retired review)
+ * prevents automatic retry after process restart. It never grants application. */
+function reviewAttemptRecorded(lease: ReviewLease, owner: number, key: string): boolean {
+  if (!reviewContextCurrent(lease)) return true;
+  const rows = lease.database.prepare('SELECT provenance_json FROM agent_org_proposals WHERE owner_user_id=?').all(owner) as Array<{ provenance_json: string | null }>;
+  return rows.some(row => { try { return row.provenance_json && JSON.parse(row.provenance_json).review?.attemptKey === key; } catch { return false; } });
+}
+function legacyReviewImageCurrent(lease: ReviewLease, name: string, draft: NonNullable<ReturnType<typeof readDraftSkill>>, owner: number): boolean {
+  return reviewContextCurrent(lease) && sourceOwner(draft.frontmatter.sourceSession) === owner &&
+    JSON.stringify(readDraftSkill(name)) === JSON.stringify(draft);
+}
+async function queueLegacyReview(lease: ReviewLease, name: string, draft: NonNullable<ReturnType<typeof readDraftSkill>>,
+  owner: number, review: Record<string, unknown>, body = draft.body): Promise<boolean> {
+  if (!legacyReviewImageCurrent(lease, name, draft, owner)) return false;
+  const queued = await queueSkillReviewCandidate({ name, priorBody: draft.body, body,
+    sourceSessionId: draft.frontmatter.sourceSession!, source: 'bounded-harvest-review',
+    description: draft.frontmatter.description, review });
+  return !!queued;
+}
+function failureReview(key: string, stage: string, status: string, now: () => string): Record<string, unknown> {
+  return { kind: 'harvest-review', attemptKey: key, stage, status, score: null,
+    reason: status === 'timed-out' ? 'Assessment deadline exceeded' : 'Assessment did not produce usable evidence',
+    recommendation: 'human-review-required', evaluatedAt: now() };
 }
 
-async function withHarvestJudgeTimeout<T>(
-  label: string,
-  timeoutMs: number,
-  run: () => Promise<T>,
-): Promise<T | null> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+/** One evidence-only retry of the original unknown legacy assessment. The
+ * original key stays durable forever; a spent ordinal is never a queued job. */
+async function retryUnknownHarvestReview(lease: ReviewLease, owner: number, name: string,
+  draft: NonNullable<ReturnType<typeof readDraftSkill>>, originalKey: string,
+  deps: EvaluateDeps, now: () => string): Promise<'none' | 'complete' | 'unknown' | 'retired' | 'busy'> {
+  if (!reviewContextCurrent(lease) || lease.retired) return 'retired';
+  if (outstandingHarvestJudge) return 'busy';
+  const db = lease.database;
+  const rows = db.prepare('SELECT * FROM agent_org_proposals WHERE owner_user_id=?').all(owner) as Array<Record<string, unknown>>;
+  const matching = rows.filter(row => { try { return JSON.parse(String(row.provenance_json)).review?.attemptKey === originalKey; } catch { return false; } });
+  if (matching.length !== 1) return 'none';
+  let expected = matching[0];
   try {
-    return await Promise.race([
-      run(),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new HarvestJudgeTimeoutError(label, timeoutMs)), timeoutMs);
-      }),
-    ]);
-  } catch (err) {
-    if (err instanceof HarvestJudgeTimeoutError) {
-      logger.warn(`[harvest-eval] ${err.message} (non-fatal; skipping this draft)`);
-      return null;
-    }
-    throw err;
-  } finally {
-    if (timer) clearTimeout(timer);
+    const provenance = JSON.parse(String(expected.provenance_json));
+    const initial = provenance.review;
+    const change = JSON.parse(String(expected.change_json));
+    const marker = change.generatedSkillReview;
+    if (expected.status !== 'proposed' || expected.kind !== 'refine-skill' || expected.before_snapshot_json !== null ||
+        expected.decided_by_user_id !== null || !Number.isSafeInteger(expected.revision) || Number(expected.revision) < 0 ||
+        expected.target_ref !== `skill:${name}` || provenance.source !== 'automatic-skill-review' ||
+        provenance.humanReviewRequired !== true || provenance.generatedBy !== 'bounded-harvest-review' ||
+        provenance.sourceSessionId !== draft.frontmatter.sourceSession || initial?.stage !== 'legacy-score' ||
+        initial.status !== 'unknown' || initial.retryEligible !== true || initial.score !== null || initial.retry !== undefined ||
+        change.skillName !== name || change.priorBody !== draft.body || change.revisedBody !== draft.body ||
+        change.description !== (draft.frontmatter.description ?? null) || !marker ||
+        Object.keys(marker).sort().join(',') !== 'expectedPriorBody,intent,version' || marker.version !== 1 ||
+        marker.intent !== 'refine' || marker.expectedPriorBody !== draft.body) return 'none';
+    const key = reviewAttemptKey({ originalAttemptKey: originalKey, ordinal: 1 });
+    if (retiredHarvestAttempts.has(key)) return 'none';
+    const sourceId = draft.frontmatter.sourceSession!;
+    const source = db.prepare('SELECT * FROM agent_sessions WHERE id=?').get(sourceId);
+    const capture = () => captureGeneratedSkillReview({ intent: 'promote-legacy', skillName: name,
+      sourceSessionId: sourceId, sourceOwnerUserId: owner, body: draft.body, description: draft.frontmatter.description });
+    const material = JSON.stringify(capture());
+    const assertCurrent = () => {
+      if (!reviewContextCurrent(lease) || !legacyReviewImageCurrent(lease, name, draft, owner) ||
+          JSON.stringify(db.prepare('SELECT * FROM agent_org_proposals WHERE id=?').get(expected.id)) !== JSON.stringify(expected) ||
+          JSON.stringify(db.prepare('SELECT * FROM agent_sessions WHERE id=?').get(sourceId)) !== JSON.stringify(source) ||
+          JSON.stringify(capture()) !== material) throw new Error('assessment-retry-context-retired');
+    };
+    const update = (review: Record<string, unknown>) => db.transaction(() => {
+      assertCurrent();
+      const timestamp = now(), next = JSON.stringify({ ...provenance, review });
+      const result = db.prepare(`UPDATE agent_org_proposals SET provenance_json=?,revision=revision+1,updated_at=?
+        WHERE id=? AND owner_user_id=? AND status='proposed' AND revision=? AND provenance_json IS ?`)
+        .run(next, timestamp, expected.id, owner, expected.revision, expected.provenance_json);
+      if (result.changes !== 1) throw new Error('assessment-retry-cas');
+      const previous = expected;
+      expected = { ...expected, provenance_json: next, revision: Number(expected.revision) + 1, updated_at: timestamp };
+      try { assertCurrent(); } catch (error) { expected = previous; throw error; }
+    }).immediate();
+    const rawDeadline = deps.judgeTimeoutMs ?? harvestJudgeTimeoutMs();
+    const deadlineMs = Number.isFinite(rawDeadline) && rawDeadline > 0 && rawDeadline <= 2147483647 ? rawDeadline : 60000;
+    const retry = { ordinal: 1, attemptKey: key, status: 'reserved', deadlineAt: new Date(Date.now() + deadlineMs).toISOString() };
+    // No await occurs between availability, exact reservation and acquisition of
+    // the existing single-work fence. Restart never resumes a reserved slot.
+    update({ ...initial, retry });
+    const remainingMs = Date.parse(retry.deadlineAt) - Date.now();
+    if (remainingMs <= 0) { retiredHarvestAttempts.add(key); return 'retired'; }
+    const judged = await withHarvestJudgeTimeout('legacy assessment retry', remainingMs, key, lease, () => {
+      assertCurrent();
+      if (Date.now() >= Date.parse(retry.deadlineAt)) throw new Error('assessment-retry-deadline-before-dispatch');
+      return scoreSkillBody({ name, description: draft.frontmatter.description ?? null }, draft.body, deps.scorer, owner);
+    });
+    retiredHarvestAttempts.add(key);
+    if (judged.status === 'retired' || judged.status === 'busy') return judged.status;
+    assertCurrent();
+    const known = judged.status === 'complete' && !judged.value.unknown &&
+      Number.isFinite(judged.value.score) && judged.value.score >= 0 && judged.value.score <= 100 ? judged.value : null;
+    const status = known ? 'complete' : judged.status === 'complete' ? 'unknown' : judged.status;
+    update({ ...initial, initialOutcome: initial, status, score: known?.score ?? null,
+      reason: known?.reason ?? 'Assessment retry did not produce usable evidence', evaluatedAt: now(),
+      recommendation: known ? known.score >= KEEP_SCORE_BAR ? 'review-promotion' : 'review-rewrite-or-disable' : 'human-review-required',
+      retry: { ...retry, status } });
+    return known ? 'complete' : 'unknown';
+  } catch {
+    // Preserve any spent reservation and independent source/target edit. This
+    // path owns only evidence, never a target restore or a new retry grant.
+    retireReviewLease(lease); return 'retired';
   }
 }
 
@@ -302,6 +341,8 @@ export type HarvestStatus = 'active' | 'disabled' | 'rewrite-needed';
 const BAD_OUTCOMES = new Set<HarvestStatus>(['disabled', 'rewrite-needed']);
 
 export interface EvaluateDeps {
+  /** Explicit owner context for a private quarantined body evaluation. */
+  ownerUserId?: number;
   /** Injectable judge (defaults to the real opencode-backed impl). Tests inject a fake to lift the isTestEnv guard. */
   scorer?: ScoreCall;
   /**
@@ -355,6 +396,8 @@ const EMPTY_SUMMARY: EvaluateSummary = {
 };
 
 interface HarvestOutcomeRecord {
+  ownerUserId: number;
+  sourceSessionId: string;
   name: string;
   outcome: HarvestStatus;
   evaluatedAt: string;
@@ -394,27 +437,34 @@ function collectDependedOnSkillNames(repo: AgentConfigsRepository): Set<string> 
   }
 }
 
-/** Newest-first history of every draft/disabled skill that has been evaluated at least once. */
-function collectRecentHarvestOutcomes(): HarvestOutcomeRecord[] {
-  const records: HarvestOutcomeRecord[] = [];
-
-  for (const name of listDraftSkillNames()) {
-    const draft = readDraftSkill(name);
-    const status = draft?.frontmatter.status;
-    const evaluatedAt = draft?.frontmatter.evaluatedAt;
-    if (!evaluatedAt || (status !== 'active' && status !== 'rewrite-needed')) continue;
-    records.push({ name, outcome: status, evaluatedAt });
+/** Latest scored harvested review per owned skill. Evidence comes from the
+ * durable human queue because automatic judging may no longer mutate the live
+ * draft's status/frontmatter merely to record an evaluation outcome. */
+function collectRecentHarvestOutcomes(db: ReturnType<typeof getDb>, ownerUserId?: number): HarvestOutcomeRecord[] {
+  if (ownerUserId !== undefined && (!Number.isSafeInteger(ownerUserId) || ownerUserId <= 0)) return [];
+  const rows = db.prepare('SELECT owner_user_id,target_ref,provenance_json FROM agent_org_proposals WHERE owner_user_id IS NOT NULL AND provenance_json IS NOT NULL').all() as
+    Array<{ owner_user_id: number; target_ref: string | null; provenance_json: string }>;
+  const latest = new Map<string, HarvestOutcomeRecord>();
+  for (const row of rows) {
+    if (ownerUserId !== undefined && row.owner_user_id !== ownerUserId || !Number.isSafeInteger(row.owner_user_id) || row.owner_user_id <= 0 || !row.target_ref?.startsWith('skill:')) continue;
+    try {
+      const provenance = JSON.parse(row.provenance_json), review = provenance?.review;
+      if (provenance?.source !== 'automatic-skill-review' || provenance.generatedBy !== 'bounded-harvest-review' ||
+          provenance.humanReviewRequired !== true || typeof provenance.sourceSessionId !== 'string' ||
+          sourceOwner(provenance.sourceSessionId) !== row.owner_user_id ||
+          !review || !['legacy-draft-review', 'harvest-review'].includes(review.kind) ||
+          !['complete', 'not-improved'].includes(review.status) || typeof review.score !== 'number' ||
+          !Number.isFinite(review.score) || review.score < 0 || review.score > 100 ||
+          typeof review.evaluatedAt !== 'string' || !Number.isFinite(Date.parse(review.evaluatedAt))) continue;
+      const name = row.target_ref.slice('skill:'.length); if (!name) continue;
+      const outcome: HarvestStatus = review.score >= KEEP_SCORE_BAR ? 'active' : review.score < DISABLE_SCORE_BAR ? 'disabled' : 'rewrite-needed';
+      const record = { ownerUserId: row.owner_user_id, sourceSessionId: provenance.sourceSessionId,
+        name, outcome, evaluatedAt: review.evaluatedAt };
+      const key = `${row.owner_user_id}\0${name}`, previous = latest.get(key);
+      if (!previous || Date.parse(record.evaluatedAt) > Date.parse(previous.evaluatedAt)) latest.set(key, record);
+    } catch { /* Unreadable/unknown evidence is not a bad-quality outcome. */ }
   }
-
-  for (const name of listDisabledSkillNames()) {
-    const disabled = readDisabledSkill(name);
-    const evaluatedAt = disabled?.frontmatter.evaluatedAt;
-    if (!evaluatedAt) continue;
-    records.push({ name, outcome: 'disabled', evaluatedAt });
-  }
-
-  records.sort((a, b) => (a.evaluatedAt < b.evaluatedAt ? 1 : a.evaluatedAt > b.evaluatedAt ? -1 : 0));
-  return records;
+  return [...latest.values()].sort((a,b) => Date.parse(b.evaluatedAt) - Date.parse(a.evaluatedAt) || a.name.localeCompare(b.name));
 }
 
 /**
@@ -422,35 +472,33 @@ function collectRecentHarvestOutcomes(): HarvestOutcomeRecord[] {
  * matches the issue's own bad-rate example. Returns true iff a proposal was
  * (newly or previously) recorded for this exact tripping window. NEVER throws.
  */
-async function maybeSignalHarvesterQuality(repoOverride?: AgentOrgProposalsRepository): Promise<boolean> {
+async function maybeSignalHarvesterQuality(lease: ReviewLease, ownerUserId: number | undefined, repoOverride?: AgentOrgProposalsRepository): Promise<boolean> {
   try {
-    const history = collectRecentHarvestOutcomes();
-    const last3 = history.slice(0, BAD_STREAK_LEN);
-    const last10 = history.slice(0, BAD_WINDOW_LEN);
-
-    const streakTrip = last3.length === BAD_STREAK_LEN && last3.every((r) => BAD_OUTCOMES.has(r.outcome));
-    const windowTrip = last10.filter((r) => BAD_OUTCOMES.has(r.outcome)).length >= BAD_WINDOW_TRIP;
-    if (!streakTrip && !windowTrip) return false;
-
-    const window = windowTrip ? last10 : last3;
-    const badNames = Array.from(new Set(window.filter((r) => BAD_OUTCOMES.has(r.outcome)).map((r) => r.name))).sort();
-    if (badNames.length === 0) return false;
-
+    if (!reviewContextCurrent(lease) || lease.retired) return false;
+    const db = lease.database, history = collectRecentHarvestOutcomes(db, ownerUserId);
+    const owners = [...new Set(history.map(record => record.ownerUserId))];
     const repo = repoOverride ?? new AgentOrgProposalsRepository();
-    const risk = classifyProposalRisk({ kind: 'harvester-quality' });
-    await repo.createAsync({
-      kind: 'harvester-quality',
-      risk,
-      title: 'Skill harvester producing repeated low-quality drafts',
-      rationale:
-        `${badNames.length} of the last ${window.length} evaluated harvested skills were disabled or ` +
-        `flagged rewrite-needed: ${badNames.join(', ')}. Likely a harvester-quality bug — review ` +
-        `skill_extractor.ts's distill prompt / confidence gate rather than any single skill.`,
-      targetRef: 'services/skill_extractor.ts',
-      signalRef: JSON.stringify({ badNames, streakTrip, windowTrip }),
-      dedupKey: `harvester-quality:${badNames.join(',')}`,
-    });
-    return true;
+    let signalled = false;
+    for (const ownerUserId of owners) {
+      if (!reviewContextCurrent(lease) || lease.retired) return false;
+      const owned = history.filter(record => record.ownerUserId === ownerUserId);
+      const last3 = owned.slice(0, BAD_STREAK_LEN), last10 = owned.slice(0, BAD_WINDOW_LEN);
+      const streakTrip = last3.length === BAD_STREAK_LEN && last3.every(record => BAD_OUTCOMES.has(record.outcome));
+      const windowTrip = last10.filter(record => BAD_OUTCOMES.has(record.outcome)).length >= BAD_WINDOW_TRIP;
+      if (!streakTrip && !windowTrip) continue;
+      const window = windowTrip ? last10 : last3;
+      if (window.some(record => sourceOwner(record.sourceSessionId) !== ownerUserId)) continue;
+      const badNames = [...new Set(window.filter(record => BAD_OUTCOMES.has(record.outcome)).map(record => record.name))].sort();
+      if (!badNames.length) continue;
+      repo.createHarvesterQualityDiagnostic({ ownerUserId, sourceSessionIds: [...new Set(window.map(record => record.sourceSessionId))],
+        rationale: `${badNames.length} of the last ${window.length} scored harvested reviews recommended rewriting or disabling: ${badNames.join(', ')}. Review the harvester; no live skill was changed.`,
+        signalRef: JSON.stringify({ badNames, streakTrip, windowTrip }), dedupKey: `harvester-quality:${ownerUserId}:${badNames.join(',')}`,
+      }, () => {
+        if (!reviewContextCurrent(lease) || lease.retired) throw new Error('Harvester diagnostic lease retired');
+      });
+      signalled = true;
+    }
+    return signalled;
   } catch (err) {
     logger.warn(`[harvest-eval] harvester-quality signal FAILED (non-fatal): ${String(err)}`);
     return false;
@@ -470,103 +518,46 @@ async function maybeSignalHarvesterQuality(repoOverride?: AgentOrgProposalsRepos
  * A test that wants this branch injects `deps.rewriter` AND clears
  * VITEST/NODE_ENV, same discipline as `refineExistingSkill`'s judge guard.
  */
-async function rewriteFlaggedDrafts(
-  deps: EvaluateDeps,
-  now: () => string,
-): Promise<{ rewriteAttempted: number; rewritten: number }> {
+async function rewriteFlaggedDrafts(deps: EvaluateDeps, now: () => string,
+  lease: ReviewLease): Promise<{ rewriteAttempted: number; rewritten: number }> {
   const result = { rewriteAttempted: 0, rewritten: 0 };
-  if (isTestEnv() && !deps.rewriter) return result;
-  if (!isSkillRefinementEnabled()) return result;
-  const judgeTimeoutMs = deps.judgeTimeoutMs ?? harvestJudgeTimeoutMs();
-
+  if ((isTestEnv() && !deps.rewriter) || !isSkillRefinementEnabled()) return result;
   for (const name of listDraftSkillNames()) {
-    try {
-      const draft = readDraftSkill(name);
-      if (!draft || draft.frontmatter.status !== 'rewrite-needed') continue;
-
-      // Loop-safety cap: already attempted, and nothing has re-evaluated this
-      // draft since (or there's nothing to compare against) -> never retry.
-      const attemptedAt = draft.frontmatter.rewriteAttemptedAt;
-      const evaluatedAt = draft.frontmatter.evaluatedAt;
-      const alreadyAttempted = attemptedAt !== undefined && (!evaluatedAt || attemptedAt >= evaluatedAt);
-      if (alreadyAttempted) continue;
-
-      result.rewriteAttempted++;
-      const purpose: SkillPurpose = { name, description: draft.frontmatter.description ?? null };
-      const reason = draft.frontmatter.measureReason ?? 'flagged rewrite-needed';
-      const candidateBody = await rewriteSkillBody(purpose, draft.body, reason, deps.rewriter);
-      const candidateScore = await withHarvestJudgeTimeout(
-        `rewrite judge for '${name}'`,
-        judgeTimeoutMs,
-        () => scoreSkillBody(purpose, candidateBody, deps.scorer),
-      );
-      if (!candidateScore) continue;
-
-      // 2026-07-11 incident — an unreadable score cannot justify writing anything, including
-      // the `rewriteAttemptedAt` cap marker: stamping it would burn this
-      // draft's ONE lifetime attempt on a judge outage. Leave the file exactly
-      // as it is and let a later pass retry.
-      // ponytail: ceiling — a permanently broken judge re-runs the
-      // generate+score pair once per idle sweep for this draft. Bound it with a
-      // separate unknown-attempt counter in frontmatter only if that shows up
-      // in the cost logs.
-      if (candidateScore.unknown) {
-        logger.warn(
-          `[harvest-eval] rewrite judge for '${name}' returned no readable score ` +
-            `(${candidateScore.reason}) — leaving the draft untouched and NOT consuming its rewrite attempt`,
-        );
-        continue;
-      }
-
-      const baselineScore = draft.frontmatter.postScore ?? 0;
-      const attemptedAtNow = now();
-
-      const baseInput = {
-        name,
-        description: draft.frontmatter.description,
-        sourceSessionId: draft.frontmatter.sourceSession ?? '',
-        confidence: draft.frontmatter.confidence ?? 0,
-        provenance: draft.frontmatter.provenance,
-        extractedAt: draft.frontmatter.extractedAt,
-        rewriteAttemptedAt: attemptedAtNow,
-      };
-
-      // Non-destructive quality bar: apply only a MEASURABLE improvement that
-      // ALSO clears the SAME absolute bar Unit 3 uses to decide 'active' — a
-      // worse/equal/still-mediocre candidate never touches the live body.
-      if (candidateScore.score > baselineScore && candidateScore.score >= KEEP_SCORE_BAR) {
-        writeDraftManagedSkill({
-          ...baseInput,
-          body: candidateBody,
-          status: 'active',
-          evaluatedAt: attemptedAtNow,
-          postScore: candidateScore.score,
-          measureReason: candidateScore.reason,
-        });
-        result.rewritten++;
-        logger.info(
-          `[harvest-eval] rewrote '${name}' in place (${baselineScore} -> ${candidateScore.score}) — status: active`,
-        );
-      } else {
-        // Not an improvement — leave the body untouched, just stamp the
-        // attempt marker so this draft is never re-tried.
-        writeDraftManagedSkill({
-          ...baseInput,
-          body: draft.body,
-          status: 'rewrite-needed',
-          evaluatedAt: draft.frontmatter.evaluatedAt,
-          postScore: draft.frontmatter.postScore,
-          measureReason: draft.frontmatter.measureReason,
-        });
-        logger.info(
-          `[harvest-eval] rewrite attempt for '${name}' did not improve it (${baselineScore} -> ${candidateScore.score}) — capped, staying rewrite-needed`,
-        );
-      }
-    } catch (err) {
-      logger.warn(`[harvest-eval] rewrite attempt for '${name}' failed (non-fatal): ${String(err)}`);
+    if (!reviewContextCurrent(lease) || lease.retired) break;
+    const draft = readDraftSkill(name);
+    if (!draft || draft.frontmatter.status !== 'rewrite-needed') continue;
+    const owner = sourceOwner(draft.frontmatter.sourceSession);
+    if (owner === null || deps.ownerUserId !== undefined && owner !== deps.ownerUserId) continue;
+    const key = reviewAttemptKey({ owner, source: draft.frontmatter.sourceSession, name, draft, stage: 'rewrite' });
+    if (reviewAttemptRecorded(lease, owner, key) || retiredHarvestAttempts.has(key)) continue;
+    const purpose = { name, description: draft.frontmatter.description ?? null };
+    const generated = await withHarvestJudgeTimeout('rewrite generation', deps.judgeTimeoutMs ?? harvestJudgeTimeoutMs(), key,
+      lease, () => { result.rewriteAttempted++; return rewriteSkillBody(purpose, draft.body, draft.frontmatter.measureReason ?? 'review needed', deps.rewriter); });
+    if (generated.status === 'retired' || generated.status === 'busy') break;
+    if (generated.status !== 'complete') {
+      await queueLegacyReview(lease, name, draft, owner, failureReview(key, 'rewrite-generation', generated.status, now)); break;
     }
+    if (generated.value === draft.body || !generated.value.trim()) {
+      retiredHarvestAttempts.add(key);
+      await queueLegacyReview(lease, name, draft, owner, failureReview(key, 'rewrite-generation', 'unchanged', now)); continue;
+    }
+    if (!reviewContextCurrent(lease) || lease.retired) break;
+    if (!legacyReviewImageCurrent(lease, name, draft, owner)) { retiredHarvestAttempts.add(key); continue; }
+    const judged = await withHarvestJudgeTimeout('rewrite scoring', deps.judgeTimeoutMs ?? harvestJudgeTimeoutMs(), key,
+      lease, () => scoreSkillBody(purpose, generated.value, deps.scorer, owner));
+    if (judged.status === 'retired' || judged.status === 'busy') break;
+    if (judged.status !== 'complete') {
+      await queueLegacyReview(lease, name, draft, owner, failureReview(key, 'rewrite-score', judged.status, now)); break;
+    }
+    const score = judged.value; retiredHarvestAttempts.add(key);
+    if (score.unknown) {
+      await queueLegacyReview(lease, name, draft, owner, failureReview(key, 'rewrite-score', 'unknown', now)); continue;
+    }
+    const qualified = score.score > (draft.frontmatter.postScore ?? 0) && score.score >= KEEP_SCORE_BAR;
+    await queueLegacyReview(lease, name, draft, owner, { kind: 'harvest-review', attemptKey: key, stage: 'rewrite-score', status: qualified ? 'complete' : 'not-improved',
+      score: score.score, reason: score.reason, evaluatedAt: now(), recommendation: qualified ? 'review-candidate' : 'human-review-required' },
+      qualified ? generated.value : draft.body);
   }
-
   return result;
 }
 
@@ -584,140 +575,91 @@ let _evaluationInFlight: Promise<EvaluateSummary> | null = null;
 let _evaluationGeneration = 0;
 
 export function evaluateHarvestedDrafts(deps: EvaluateDeps = {}): Promise<EvaluateSummary> {
-  if (_evaluationInFlight) return _evaluationInFlight;
-
-  const generation = _evaluationGeneration;
-  const run = Promise.resolve().then(() => evaluateHarvestedDraftsOnce(deps));
+  if (_evaluationInFlight) return activeHarvestLease?.ownerUserId === deps.ownerUserId
+    ? _evaluationInFlight : Promise.resolve({ ...EMPTY_SUMMARY });
+  if (env.dbClient === 'postgres' || (isTestEnv() && !deps.scorer)) return Promise.resolve({ ...EMPTY_SUMMARY });
+  const lease: ReviewLease = { generation: _evaluationGeneration, ownerUserId: deps.ownerUserId, database: getDb(), retired: false };
+  activeHarvestLease = lease;
+  const run = Promise.resolve().then(() => evaluateHarvestedDraftsOnce(deps, lease));
   _evaluationInFlight = run;
-  const release = (): void => {
-    if (generation === _evaluationGeneration && _evaluationInFlight === run) {
-      _evaluationInFlight = null;
-    }
+  const release = () => {
+    if (lease.generation === _evaluationGeneration && _evaluationInFlight === run) _evaluationInFlight = null;
+    if (activeHarvestLease === lease) activeHarvestLease = null;
   };
-  run.then(release, release);
-  return run;
+  run.then(release, release); return run;
 }
 
-async function evaluateHarvestedDraftsOnce(deps: EvaluateDeps): Promise<EvaluateSummary> {
+async function evaluateHarvestedDraftsOnce(deps: EvaluateDeps, lease: ReviewLease): Promise<EvaluateSummary> {
+  const summary = { ...EMPTY_SUMMARY }; const now = deps.now ?? (() => new Date().toISOString());
   try {
-    // Hard guard: the real judge must never run under test. A test that wants
-    // to exercise this path injects deps.scorer AND clears VITEST/NODE_ENV.
-    if (isTestEnv() && !deps.scorer) return { ...EMPTY_SUMMARY };
-    if (env.dbClient === 'postgres') return { ...EMPTY_SUMMARY };
-
-    const countUses = deps.countUses ?? countSkillToolUses;
-    const now = deps.now ?? (() => new Date().toISOString());
-    const reload = deps.reload ?? (() => opencodeClient.reloadSkills());
-    const agentConfigsRepo = deps.agentConfigsRepo ?? new AgentConfigsRepository();
-    const judgeTimeoutMs = deps.judgeTimeoutMs ?? harvestJudgeTimeoutMs();
-
-    const dependedOnSkillNames = collectDependedOnSkillNames(agentConfigsRepo);
-    const summary: EvaluateSummary = { ...EMPTY_SUMMARY };
+    const proposals = deps.proposalsRepo ?? new AgentOrgProposalsRepository();
+    const pending = await proposals.listProposedAsync();
+    for (const proposal of pending) {
+      if (!reviewContextCurrent(lease) || lease.retired) return summary;
+      if (deps.ownerUserId === undefined || proposal.ownerUserId !== deps.ownerUserId || !proposal.provenanceJson) continue;
+      let provenance: Record<string, unknown>; let change: Record<string, unknown>;
+      try { provenance = JSON.parse(proposal.provenanceJson); change = JSON.parse(proposal.changeJson ?? '{}'); } catch { continue; }
+      if (provenance.source !== 'automatic-skill-review' || provenance.review) continue;
+      const candidateSource = provenance.sourceSessionId;
+      if (typeof candidateSource !== 'string' || sourceOwner(candidateSource) !== deps.ownerUserId) continue;
+      const body = typeof change.revisedBody === 'string' ? change.revisedBody : change.concreteFix; const name = change.skillName;
+      if (typeof body !== 'string' || typeof name !== 'string') continue;
+      const key = reviewAttemptKey({ owner: proposal.ownerUserId, proposal: proposal.id, body, stage: 'candidate-score' });
+      if (reviewAttemptRecorded(lease, deps.ownerUserId, key) || retiredHarvestAttempts.has(key)) continue;
+      const judged = await withHarvestJudgeTimeout('candidate scoring', deps.judgeTimeoutMs ?? harvestJudgeTimeoutMs(), key,
+        lease, () => {
+          if (sourceOwner(candidateSource) !== deps.ownerUserId) {
+            retireReviewLease(lease); throw new Error('candidate-source-retired-before-judge');
+          }
+          return scoreSkillBody({ name }, body, deps.scorer, deps.ownerUserId);
+        });
+      if (judged.status === 'retired' || judged.status === 'busy') return summary;
+      if (!reviewContextCurrent(lease)) return summary;
+      if (sourceOwner(candidateSource) !== deps.ownerUserId) { retireReviewLease(lease); return summary; }
+      const complete = judged.status === 'complete' ? judged.value : null;
+      const review = complete && !complete.unknown
+        ? { kind: 'candidate-body-score', attemptKey: key, status: 'complete', score: complete.score, reason: complete.reason, evaluatedAt: now() }
+        : { ...failureReview(key, 'candidate-score', judged.status === 'complete' ? 'unknown' : judged.status, now), kind: 'candidate-body-score' };
+      retiredHarvestAttempts.add(key);
+      const recorded = recordSkillReviewScore(proposal.id, proposal.revision, deps.ownerUserId, review, candidateSource);
+      if (!recorded) { retireReviewLease(lease); return summary; }
+      if (complete && !complete.unknown && recorded) summary.evaluated++; else if (!complete || complete.unknown) summary.scoreUnknown++;
+      if (lease.retired) return summary;
+    }
     let uses: Map<string, number> | null = null;
-    let usageScanFailed = false;
-
     for (const name of listDraftSkillNames()) {
-      try {
-        const draft = readDraftSkill(name);
-        if (!draft || draft.frontmatter.status !== 'draft') continue; // already evaluated or unknown shape
-
-        if (!uses && !usageScanFailed) {
-          try {
-            uses = await countUses();
-          } catch (err) {
-            usageScanFailed = true;
-            logger.warn(`[harvest-eval] usage count failed (non-fatal): ${String(err)}`);
-          }
-        }
-        if (!uses) continue;
-
-        const count = uses.get(name) ?? 0;
-        if (count < evalThreshold()) continue;
-
-        const purpose: SkillPurpose = {
-          name,
-          description: draft.frontmatter.description ?? null,
-        };
-        const result = await withHarvestJudgeTimeout(
-          `judge for '${name}'`,
-          judgeTimeoutMs,
-          () => scoreSkillBody(purpose, draft.body, deps.scorer),
-        );
-        if (!result) continue;
-
-        // 2026-07-11 incident — UNKNOWN IS NOT ZERO. A judge response we could not read tells
-        // us NOTHING about this skill, so do nothing at all: no status change,
-        // no file write, no disable, no rewrite flag. The draft stays
-        // `status: draft`, which is exactly the condition this loop selects on,
-        // so the next pass retries it for free. Treating unknown as 0 is what
-        // emptied four hand-written skills on 2026-07-11.
-        if (result.unknown) {
-          summary.scoreUnknown++;
-          logger.warn(
-            `[harvest-eval] could NOT read a score for '${name}' (${result.reason}) — ` +
-              `leaving the draft untouched; a later pass will retry`,
-          );
-          continue;
-        }
-
-        summary.evaluated++;
-        const evaluatedAt = now();
-
-        const baseInput = {
-          name,
-          description: draft.frontmatter.description,
-          body: draft.body,
-          sourceSessionId: draft.frontmatter.sourceSession ?? '',
-          confidence: draft.frontmatter.confidence ?? 0,
-          provenance: draft.frontmatter.provenance,
-          extractedAt: draft.frontmatter.extractedAt,
-          evaluatedAt,
-          postScore: result.score,
-          measureReason: result.reason,
-        };
-
-        if (result.score >= KEEP_SCORE_BAR) {
-          writeDraftManagedSkill({ ...baseInput, status: 'active' });
-          summary.kept++;
-        } else if (result.score <= DISABLE_SCORE_BAR && !dependedOnSkillNames.has(draft.frontmatter.name ?? name)) {
-          moveDraftToDisabled(name, { evaluatedAt, postScore: result.score, measureReason: result.reason });
-          try {
-            await reload();
-          } catch (err) {
-            logger.warn(`[harvest-eval] reload after disabling '${name}' failed (non-fatal): ${String(err)}`);
-          }
-          summary.disabled++;
-        } else if (result.score <= DISABLE_SCORE_BAR) {
-          // #959 — a depended-on skill is NEVER auto-disabled, even at a
-          // disable-tier score. Route to rewrite-needed instead (still live,
-          // still flagged, still counted toward the Unit 4 bad-outcome streak).
-          logger.info(
-            `[harvest-eval] '${name}' scored ${result.score} (disable-tier) but is referenced by an agent's ` +
-              `allowed_skills_json — routing to rewrite-needed instead of disabling`,
-          );
-          writeDraftManagedSkill({ ...baseInput, status: 'rewrite-needed' });
-          summary.rewriteNeeded++;
-        } else {
-          writeDraftManagedSkill({ ...baseInput, status: 'rewrite-needed' });
-          summary.rewriteNeeded++;
-        }
-      } catch (err) {
-        logger.warn(`[harvest-eval] evaluating '${name}' failed (non-fatal): ${String(err)}`);
-      }
+      if (!reviewContextCurrent(lease) || lease.retired) return summary;
+      const draft = readDraftSkill(name); if (!draft || draft.frontmatter.status !== 'draft') continue;
+      const owner = sourceOwner(draft.frontmatter.sourceSession);
+    if (owner === null || deps.ownerUserId !== undefined && owner !== deps.ownerUserId) continue;
+      const key = reviewAttemptKey({ owner, source: draft.frontmatter.sourceSession, name, draft, stage: 'legacy-score' });
+      const retried = await retryUnknownHarvestReview(lease, owner, name, draft, key, deps, now);
+      if (retried === 'retired' || retried === 'busy') return summary;
+      if (retried === 'complete') { summary.evaluated++; continue; }
+      if (retried === 'unknown') { summary.scoreUnknown++; if (lease.retired) return summary; continue; }
+      if (reviewAttemptRecorded(lease, owner, key) || retiredHarvestAttempts.has(key)) continue;
+      uses ??= await (deps.countUses ?? countSkillToolUses)();
+      if (!reviewContextCurrent(lease) || lease.retired) return summary;
+      if ((uses.get(name) ?? 0) < evalThreshold()) continue;
+      if (!legacyReviewImageCurrent(lease, name, draft, owner)) { retiredHarvestAttempts.add(key); continue; }
+      const judged = await withHarvestJudgeTimeout('legacy scoring', deps.judgeTimeoutMs ?? harvestJudgeTimeoutMs(), key,
+        lease, () => scoreSkillBody({ name, description: draft.frontmatter.description ?? null }, draft.body, deps.scorer, owner));
+      if (judged.status === 'retired' || judged.status === 'busy') return summary;
+      const complete = judged.status === 'complete' ? judged.value : null;
+      const review = complete && !complete.unknown ? { kind: 'legacy-draft-review', attemptKey: key, status: 'complete', score: complete.score,
+        reason: complete.reason, evaluatedAt: now(), recommendation: complete.score >= KEEP_SCORE_BAR ? 'review-promotion' : 'review-rewrite-or-disable' }
+        : { ...failureReview(key, 'legacy-score', judged.status === 'complete' ? 'unknown' : judged.status, now),
+            ...(judged.status === 'complete' && judged.value.unknown && !judged.value.assessmentError ? { retryEligible: true } : {}) };
+      retiredHarvestAttempts.add(key);
+      const queued = await queueLegacyReview(lease, name, draft, owner, review);
+      if (complete && !complete.unknown && queued) summary.evaluated++; else if (!complete || complete.unknown) summary.scoreUnknown++;
+      if (lease.retired) return summary;
     }
-
-    // #969 (Unit 5) — one-shot refiner attempt for every LIVE rewrite-needed
-    // draft, INCLUDING any just flagged by Unit 3 above in this same pass.
-    const rewriteResult = await rewriteFlaggedDrafts(deps, now);
-    summary.rewriteAttempted = rewriteResult.rewriteAttempted;
-    summary.rewritten = rewriteResult.rewritten;
-
-    if (summary.disabled > 0 || summary.rewriteNeeded > 0) {
-      summary.harvesterSignalCreated = await maybeSignalHarvesterQuality(deps.proposalsRepo);
+    const rewritten = await rewriteFlaggedDrafts(deps, now, lease); summary.rewriteAttempted = rewritten.rewriteAttempted;
+    if (reviewContextCurrent(lease) && !lease.retired) {
+      const signalled = await maybeSignalHarvesterQuality(lease, deps.ownerUserId, proposals);
+      if (reviewContextCurrent(lease) && !lease.retired) summary.harvesterSignalCreated = signalled;
     }
-    return summary;
-  } catch (err) {
-    logger.warn(`[harvest-eval] FAILED (non-fatal): ${String(err)}`);
-    return { ...EMPTY_SUMMARY };
-  }
+  } catch { logger.warn('[harvest-eval] review evidence deferred; no application authority was granted'); }
+  return summary;
 }

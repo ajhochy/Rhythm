@@ -7,8 +7,9 @@
  * always saw `undefined` → "No event stream available" → the agent transcript
  * never streamed. The old test stubbed the bridge/service, so it never noticed.
  *
- * This test wires the REAL pieces together and fakes ONLY the SDK client, with
- * the REAL SDK shape (`event.subscribe` -> `{ stream: AsyncIterable<Event> }`):
+ * This test wires the REAL event path together with a fake SDK event source
+ * and empty, unrelated connect-time recovery. The source uses the REAL SDK
+ * shape (`event.subscribe` -> `{ stream: AsyncIterable<Event> }`):
  *
  *   streamBridge.streamSession (REAL)
  *     -> opencodeClient.subscribeToEvents (REAL service, consumes { stream })
@@ -65,7 +66,8 @@ vi.mock('../services/ws_gateway', () => ({
 }));
 
 // opencode_engine exports the REAL service instance (with a fake SDK client
-// injected below) and a REAL session map — NOT a mock of the service methods.
+// injected below) and a REAL session map. subscribeToEvents stays real; only
+// unrelated recovery/global transport methods are sealed by fixture setup.
 vi.mock('../services/opencode_engine', () => ({
   get opencodeClient() {
     return service.ref;
@@ -98,6 +100,19 @@ function injectClient(svc: OpencodeClientService, client: unknown) {
   (svc as unknown as Record<string, unknown>)['client'] = client;
 }
 
+/** These suites exercise real event parsing, not connect-time recovery.
+ * A v1 SDK event double does not intercept these raw-fetch/v2 side channels. */
+function inertRecoveryTransport(svc: OpencodeClientService) {
+  return {
+    questions: vi.spyOn(svc, 'listQuestions').mockResolvedValue([]),
+    permissions: vi.spyOn(svc, 'listPermissions').mockResolvedValue([]),
+    statuses: vi.spyOn(svc, 'getSessionStatuses').mockResolvedValue({}),
+    // Seal the unused global path as well; the assertions still require the
+    // REAL per-directory subscribeToEvents service and real bridge handlers.
+    global: vi.spyOn(svc, 'subscribeToGlobalEvents').mockResolvedValue(null),
+  };
+}
+
 /** Let the fire-and-forget _listen loop drain the async generator. */
 async function flush(): Promise<void> {
   for (let i = 0; i < 10; i++) {
@@ -110,12 +125,14 @@ const CWD = '/Users/ajhochhalter/work';
 describe('event-stream bridge: real SSE { stream } reaches the WS gateway', () => {
   let repo: AgentSessionsRepository;
   let db: Database.Database;
+  let previousDb: Database.Database | null;
+  let recovery: ReturnType<typeof inertRecoveryTransport>;
 
   beforeEach(() => {
     // OCU-29 (#1070) — this suite asserts the LEGACY per-directory subscribe
     // path (subscribeSpy checks the ?directory= filter). Pin the fallback flag
     // so streamSession uses per-directory /event, not the new /global/event.
-    process.env.RHYTHM_SSE_GLOBAL = '0';
+    vi.stubEnv('RHYTHM_SSE_GLOBAL', '0');
     broadcasts.length = 0;
     sessionUpdated.length = 0;
     sessionMap.clear();
@@ -123,18 +140,28 @@ describe('event-stream bridge: real SSE { stream } reaches the WS gateway', () =
     db = new Database(':memory:');
     db.pragma('foreign_keys = ON');
     runMigrations(db);
-    setDb(db);
+    previousDb = setDb(db);
     repo = new AgentSessionsRepository();
     service.ref = new OpencodeClientService();
+    recovery = inertRecoveryTransport(service.ref);
     // Reset bridge state between tests (clears stoppedSessions / pendingText /
     // any directory subscription left from a prior test).
     streamBridge.dispose();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    // Abort/clear the real bridge's poll before draining finite fixture streams
+    // and restoring methods; no recovery callback may outlive this DB.
     streamBridge.dispose();
-    db.close();
-    delete process.env.RHYTHM_SSE_GLOBAL;
+    await flush();
+    try {
+      expect(recovery.global, 'legacy event fixture unexpectedly selected global transport').not.toHaveBeenCalled();
+    } finally {
+      setDb(previousDb);
+      db.close();
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    }
   });
 
   it('subscribes with the directory filter and bridges a session A delta to the gateway as id=localA', async () => {

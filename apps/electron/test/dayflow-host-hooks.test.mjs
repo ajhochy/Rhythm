@@ -167,7 +167,8 @@ async function hostRuntime({
         shell: { openExternal: async () => {} },
         dialog: { showErrorBox() {}, showMessageBox: async () => ({ response: 1 }) },
       };
-    } else if (name === 'node:child_process') values = { execFile: fakeExecFile };
+    } else if (name === './smoke-network-isolation.mjs') values = { ...await import(new URL('../src/smoke-network-isolation.mjs', import.meta.url).href) };
+    else if (name === 'node:child_process') values = { execFile: fakeExecFile };
     else if (name === 'node:module') values = { ...await import('node:module') };
     else if (name === './native-dayflow-production-host.mjs') values = { ...await import(new URL('../src/native-dayflow-production-host.mjs', import.meta.url).href) };
     else if (name === 'node:util') values = { promisify: fakePromisify };

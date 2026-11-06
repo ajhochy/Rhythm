@@ -1,13 +1,21 @@
 /** Real receiving repository + SQLite. Engine frame and workflow authority are disclosed stand-ins. */
 import Database from 'better-sqlite3';
 import { describe, expect, it, onTestFinished } from 'vitest';
+import { setDb } from '../database/db';
+import { runMigrations } from '../database/migrations';
 import type { AuthContext } from '../middleware/auth_middleware';
 import { DayflowReceivingContextRepository } from '../repositories/dayflow_receiving_context_repository';
 import { DayflowProviderAdmissionService } from '../services/dayflow_receiving_history_guard';
 
 function fixture() {
   const db = new Database(':memory:');
-  onTestFinished(() => { db.close(); });
+  const previousDb = setDb(db);
+  onTestFinished(() => { setDb(previousDb); db.close(); });
+  runMigrations(db);
+  // The original receiver-corruption controls need their permissive two tables;
+  // project ownership/membership and the global lookup use the real migrated DB.
+  db.pragma('foreign_keys = OFF');
+  db.exec('DROP TABLE agent_turn_dispatches; DROP TABLE agent_sessions;');
   db.exec(`CREATE TABLE agent_sessions (id TEXT, owner_user_id INTEGER, project_id TEXT, parent_session_id TEXT,
     cwd TEXT, is_system INTEGER, category TEXT, archived_at TEXT, profile_id TEXT, sdk_session_id TEXT,
     scheduled_task_id TEXT, dayflow_context_nonreuse_code TEXT, dayflow_context_nonreuse_at TEXT);
@@ -17,6 +25,11 @@ function fixture() {
     'workflow-orchestrator', 'sdk-manager', NULL, NULL, NULL);
     INSERT INTO agent_sessions VALUES ('root', 7, 'project-s4', NULL, '/safe/project', 0, 'chat', NULL,
     'secretary', 'sdk-root', NULL, NULL, NULL);`);
+  db.exec('ALTER TABLE agent_sessions ADD COLUMN worktree_path TEXT');
+  db.prepare('INSERT INTO users (id,name,email) VALUES (?,?,?)').run(7, 'Fixture owner', 'workflow-owner@fixture.invalid');
+  db.prepare('INSERT INTO users (id,name,email) VALUES (?,?,?)').run(8, 'Other owner', 'workflow-other@fixture.invalid');
+  db.prepare('INSERT INTO projects (id,name,cwd,created_at,owner_user_id) VALUES (?,?,?,?,?)')
+    .run('project-s4', 'Owned workflow fixture', '/safe/project', '2026-11-05T00:00:00Z', 7);
   const records = new DayflowReceivingContextRepository(db);
   const request = { schemaVersion: 1 as const, sdkSessionId: 'sdk-manager', userMessageId: 'msg-1', requestNonce: 'n'.repeat(32),
     engineGeneration: 'engine-g1', runnerGeneration: 'runner-g1', attempt: 0, purpose: 'answer' as const, inputDigest: 'a'.repeat(64) };
@@ -60,7 +73,7 @@ describe('workflow provider receiving session classification', () => {
     ['foreign root owner', "UPDATE agent_sessions SET owner_user_id=8 WHERE id='root'"],
     ['archived root', "UPDATE agent_sessions SET archived_at='2026-10-06' WHERE id='root'"],
     ['unsafe root', "UPDATE agent_sessions SET dayflow_context_nonreuse_code='dayflow_receiving_context_changed' WHERE id='root'"],
-    ['ambiguous SDK', "INSERT INTO agent_sessions SELECT 'duplicate', owner_user_id, project_id, parent_session_id, cwd, is_system, category, archived_at, profile_id, sdk_session_id, scheduled_task_id, dayflow_context_nonreuse_code, dayflow_context_nonreuse_at FROM agent_sessions WHERE id='local-manager'"],
+    ['ambiguous SDK', "INSERT INTO agent_sessions SELECT 'duplicate', owner_user_id, project_id, parent_session_id, cwd, is_system, category, archived_at, profile_id, sdk_session_id, scheduled_task_id, dayflow_context_nonreuse_code, dayflow_context_nonreuse_at, worktree_path FROM agent_sessions WHERE id='local-manager'"],
   ])('holds %s without releasing history', async (_name, mutation) => {
     const f = fixture(); f.db.exec(mutation);
     expect((await prepare(f)).finalize()).toMatchObject({ response: {

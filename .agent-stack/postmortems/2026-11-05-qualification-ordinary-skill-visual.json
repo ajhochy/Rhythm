@@ -1,0 +1,59 @@
+{
+  "run_id": "2026-11-05-qualification-ordinary-skill-visual",
+  "issue": 1152,
+  "date": "2026-11-05",
+  "smoke_result": "pass",
+  "verification_claimed": "PASS",
+  "divergence": false,
+  "criteria_results": [
+    {
+      "criterion_id": "OC-U01",
+      "text": "creation and profile access require two visible separate held decisions, preparation never signs or grants",
+      "contract_status": "pass",
+      "smoke_status": "pass",
+      "category": "none",
+      "notes": "Controlled desktop and mobile actual renderer; exact original assertions retained; six screenshots inspected. Formal docs/ai/contracts/issue-1152.json absent; executable contract is org-ordinary-skill-creation-rendered.spec.ts. Native and real engine not checked."
+    }
+  ],
+  "process_issues": [],
+  "workflow_adherence": {
+    "overall_score": "partial",
+    "expected_chain": [
+      "workflow-orchestrator",
+      "failure-triage",
+      "smoke-test-writer",
+      "impeccable",
+      "verification-gate",
+      "project-state-updater",
+      "failure-postmortem"
+    ],
+    "observed_chain": [
+      "workflow-orchestrator",
+      "failure-triage",
+      "smoke-test-writer",
+      "impeccable",
+      "verification-gate",
+      "project-state-updater",
+      "failure-postmortem"
+    ],
+    "skipped_skills": [],
+    "issues": [],
+    "notes": "Continuation recovered invoked skills from summary. TodoWrite tool unavailable; checklist recorded in this artifact. This is an ongoing whole-job verification checkpoint."
+  },
+  "implementation_files": [
+    "apps/web/src/components/ToolWorkspace.tsx",
+    "apps/web/src/gateway/org-proposals.ts"
+  ],
+  "failure_output": "",
+  "overall_category": "none",
+  "suggested_follow_up": "Complete fresh signed sandbox real-engine/native evidence before claiming full qualification.",
+  "evidenceRoot": "/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/final-web-human-review-composed-ui-1qwrricr",
+  "completion_checklist": {
+    "contract_absence_recorded": true,
+    "criteria_compared": true,
+    "categories_recorded": true,
+    "process_and_workflow_reviewed": true,
+    "postmortem_written": true,
+    "followup_issue_required": false
+  }
+}

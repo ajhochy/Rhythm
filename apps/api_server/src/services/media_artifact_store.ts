@@ -1,3 +1,4 @@
+import { workspaceArtifactAccess, workspaceArtifactProducerSession } from '../security/workspace_artifact_access';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   createReadStream,
@@ -153,6 +154,11 @@ export class MediaArtifactStore {
     createdAt?: string;
     pinned?: boolean;
   }): Promise<MediaArtifact> {
+    if(this.db){
+      const session=workspaceArtifactProducerSession(this.db,{projectId:input.project,sessionId:input.session,filePath:input.filePath});
+      if(session===null)throw new Error('Private generated media origin is unavailable');
+      input={...input,session};
+    }
     const stat = statSync(input.filePath);
     if (!stat.isFile()) throw new Error('Generated media must be a file');
     const mime = input.mime ?? mediaMimeForPath(input.filePath);
@@ -199,6 +205,46 @@ export class MediaArtifactStore {
     }
   }
 
+  /** Discover agent projects only through images whose canonical session belongs to this user. */
+  listImageProjects(userId: number): Array<{ id: string; name: string }> {
+    if (this.pool || !this.db) throw new Error('Project image Gallery requires local SQLite workspaces');
+    if (!Number.isSafeInteger(userId) || userId <= 0) return [];
+    const from = `FROM media_artifacts a
+      JOIN agent_sessions s ON s.id = a.session AND s.project_id = a.project
+      JOIN projects p ON p.id = a.project`;
+    const projects = this.db!.prepare(
+      `SELECT DISTINCT p.id, p.name ${from}
+       WHERE s.owner_user_id = ? AND a.mime LIKE 'image/%'
+       ORDER BY p.name, p.id`,
+    ).all(userId) as Array<{ id: string; name: string }>;
+    return projects.filter(project=>this.listProjectImages(project.id,userId).length>0);
+  }
+
+  /** Read-only Gallery projection; NULL owners, orphans and mismatched session projects fail closed. */
+  listProjectImages(projectId: string, userId: number): MediaArtifact[] {
+    if (this.pool || !this.db) throw new Error('Project image Gallery requires local SQLite workspaces');
+    if (!projectId.trim() || !Number.isSafeInteger(userId) || userId <= 0) return [];
+    const from = `FROM media_artifacts a
+      JOIN agent_sessions s ON s.id = a.session AND s.project_id = a.project
+      JOIN projects p ON p.id = a.project`;
+    const rows = this.db!.prepare(
+      `SELECT a.* ${from}
+       WHERE a.project = ? AND s.owner_user_id = ? AND a.mime LIKE 'image/%'
+       ORDER BY a.created_at DESC, a.id`,
+    ).all(projectId, userId) as MediaArtifactRow[];
+    return rows.map(rowToArtifact).filter(artifact=>this.canAccessWorkspaceArtifactNow(artifact,userId));
+  }
+
+  /** Synchronous final private-scope fence; legacy/hosted ownership remains its existing policy. */
+  canAccessWorkspaceArtifactNow(artifact: MediaArtifact, userId: number | undefined): boolean {
+    if(!this.db)return true;
+    const decision=workspaceArtifactAccess(this.db,{projectId:artifact.project,sessionId:artifact.session},userId);
+    if(!decision.allowed)return false;
+    if(!decision.privateScope)return true;
+    const row=this.db.prepare('SELECT project,session FROM media_artifacts WHERE id=?').get(artifact.id) as {project:string;session:string}|undefined;
+    return !!row&&row.project===artifact.project&&row.session===artifact.session;
+  }
+
   async findProjectArtifact(id: string, project: string): Promise<MediaArtifact | null> {
     if (this.pool) {
       const result = await this.pool.query(
@@ -227,6 +273,7 @@ export class MediaArtifactStore {
 
   /** Apply session ownership in both database modes when that richer model is available. */
   async canUserAccessArtifact(artifact: MediaArtifact, userId: number): Promise<boolean> {
+    if(!this.canAccessWorkspaceArtifactNow(artifact,userId))return false;
     type SessionOwner = {
       owner_user_id: number | null;
       project_id: string | null;
@@ -320,6 +367,9 @@ export class MediaArtifactStore {
     bytes: Buffer; mime: string; project: string; session: string;
   }): MediaArtifact {
     if (!this.db) throw new Error('Attachment hosting requires the local SQLite store');
+    const session=workspaceArtifactProducerSession(this.db,{projectId:input.project,sessionId:input.session});
+    if(session===null)throw new Error('Private attachment origin is unavailable');
+    input={...input,session};
     const { checksum, storageKey } = this.writeBlob(input.bytes);
     this.db.prepare(
       `INSERT INTO media_artifacts

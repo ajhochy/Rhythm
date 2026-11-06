@@ -1,3 +1,7 @@
+import { assertOrgProposalRollbackProjectionAuthority, type OrgProposalRollbackAuthority } from '../security/org_proposal_rollback_authority';
+import { createHash, randomUUID } from 'node:crypto';
+import { lstatSync, realpathSync, renameSync } from 'node:fs';
+import { dirname, relative, resolve, sep } from 'node:path';
 import { loadQualificationFixtureAuthority } from './qualification_fixture_authority';
 /**
  * Opencode Agent Writer — Agent Profile → opencode `.md` (consolidation)
@@ -653,6 +657,140 @@ export type AgentProfileWriteResult = 'written' | 'skipped' | 'blocked' | 'faile
  * status never carries the scanned content — only the fact that it was
  * rejected.
  */
+export interface AgentProfileRenderInputs {
+  childMcpAllowlist: ReturnType<typeof expandProfileMcpAllowlist>;
+  childSkillAllowlist: ReturnType<typeof expandProfileSkillAllowlist>;
+}
+/** Resolve contextual expansion outside the deterministic renderer. */
+export function agentProfileRenderInputs(config: AgentConfig): AgentProfileRenderInputs {
+  return { childMcpAllowlist: expandProfileMcpAllowlist(config.allowedMcpsJson ?? null, config.id, config.label),
+    childSkillAllowlist: expandProfileSkillAllowlist(config.allowedSkillsJson ?? null) };
+}
+/** Pure byte renderer extracted verbatim from the established writer. */
+export function renderAgentProfileContents(config: AgentConfig, existingContents: string | null,
+  inputs: AgentProfileRenderInputs): string {
+  const mode = (config.schedulable ?? config.sessionSelectable) ? 'all' : 'subagent';
+  const model =
+    config.modelProvider && config.modelId
+      ? `${config.modelProvider}/${config.modelId}`
+      : null;
+
+  let fm: string;
+  let body: string;
+
+  // #1322 — force the hardline-blocklist command shapes to escalate, so
+  // Rhythm's gate actually sees them instead of the engine running them under
+  // a profile's `bash {"*": "allow"}`. Applied here, before the projection
+  // loop, so it flows through the prune/keep bookkeeping unchanged (`bash`
+  // stays a single top-level permission key).
+  const corePermissions = computeEffectivePermissionMap(config);
+
+  if (existingContents !== null) {
+    // Merge: preserve unmanaged frontmatter + keep body when no new prompt.
+    const [existingFm, existingBody] = splitFrontmatter(existingContents);
+    fm = existingFm ?? '';
+    // description: only seed when missing — preserve a richer existing one.
+    if (!/^description:.*$/m.test(fm)) {
+      fm = setFrontmatterKey(fm, 'description', yamlQuotedString(config.label));
+    }
+    fm = setFrontmatterKey(fm, 'mode', mode);
+    if (model) fm = setFrontmatterKey(fm, 'model', model);
+    body = config.systemPrompt && config.systemPrompt.trim() !== ''
+      ? config.systemPrompt
+      : existingBody;
+
+    // #1138 — the merge path used to only UPSERT permission keys, never
+    // remove ones no longer in the config, so a file once polluted with
+    // stale/garbage keys never converged even after the config was corrected.
+    // #1138 owns this entire permission block. Rebuild it in the effective
+    // map's order: the fork uses the last matching rule, so retaining old
+    // subtree positions can change authority when a wildcard is added.
+    // Non-permission frontmatter and the body remain untouched.
+    fm = pruneStalePermissionKeys(fm, new Set());
+  } else {
+    // Fresh file authored from the profile.
+    fm = `description: ${yamlQuotedString(config.label)}\nmode: ${mode}`;
+    if (model) fm += `\nmodel: ${model}`;
+    body = config.systemPrompt ?? '';
+  }
+
+  for (const [permission, action] of Object.entries(corePermissions)) {
+    fm = setPermissionValue(fm, permission, action);
+  }
+  // #1094 — OpenAI native image_generation grant. A dedicated capability
+  // flag (not an MCP allowlist entry), projected as the same permission-key
+  // mechanism every other tool uses so the existing ask/allow/deny approval
+  // flow applies uniformly. Written AFTER the corePermissionsJson loop so
+  // an explicit `image_generation` entry there (if the profile ever sets
+  // one directly) is not silently clobbered when the flag is also true —
+  // last-match-wins means this only overrides when the flag disagrees.
+  // Absence when false (never writes 'deny') keeps a profile's own explicit
+  // corePermissionsJson override authoritative.
+  if (config.imageGenerationEnabled === true) {
+    fm = setPermissionKey(fm, 'image_generation', 'allow');
+  }
+  const delegateRoster = parseDelegateRoster(config);
+  // A scalar explicit denial is an exact least-privilege boundary. Preserve
+  // it instead of replacing it with the default native explore/general
+  // grants; scheduled specialists such as Org Reviewer must not delegate.
+  // Profiles without that exact denial retain the existing native-agent
+  // roster projection.
+  fm = setPermissionValue(
+    fm,
+    'task',
+    corePermissions.task,
+  );
+  // #1123 — expose the additive async delegate tool only to manager profiles
+  // that can own an interactive chat. Runtime API validation repeats the
+  // interactive/session gate so a profile that is also schedulable cannot use
+  // this from a headless run. An explicit corePermissionsJson entry remains
+  // authoritative for eligible managers; every ineligible profile is forced
+  // deny so the schema is unavailable before dispatch.
+  if (config.isManager === true && config.sessionSelectable) {
+    if (corePermissions.rhythm_delegate_async === undefined) {
+      fm = setPermissionKey(fm, 'rhythm_delegate_async', 'allow');
+    }
+  } else {
+    fm = setPermissionKey(fm, 'rhythm_delegate_async', 'deny');
+  }
+  if (config.id === 'workflow-orchestrator') {
+    fm = setPermissionKey(fm, 'write', 'allow');
+  }
+  // #1012: project the profile's expanded MCP allowlist so the engine loads it
+  // into `agent.options.mcpAllowlist`. The `task` tool reads that to scope a
+  // subagent session spawned via delegation (that path never round-trips
+  // through the api_server expander). Scoped profiles only; an unscoped
+  // profile (allowedMcpsJson=null) omits it → child keeps the engine's
+  // back-compat "all tools" default. Single-line flow YAML (JSON is valid
+  // YAML) — assumes no pre-existing multi-line `options:` block (none today).
+  const childMcpAllowlist = inputs.childMcpAllowlist;
+  const childSkillAllowlist = inputs.childSkillAllowlist;
+  const options: Record<string, unknown> = {};
+  if (childMcpAllowlist) options.mcpAllowlist = childMcpAllowlist;
+  if (childSkillAllowlist) options.skillAllowlist = childSkillAllowlist;
+  // #1118 — per-profile reasoning effort. session/llm.ts merges
+  // `agent.options` directly into the AI SDK call options (mergeOptions
+  // chain in packages/opencode/src/session/llm.ts), which is exactly where
+  // the engine's own `variants()` table places a selected variant's
+  // `effort` key for Anthropic adaptive models — so `options.effort` here
+  // reaches the request the same way, without requiring a session-level
+  // variant pick. rhythm-anthropic-accounts' transforms.js strips it again
+  // for models that reject it (haiku).
+  if (config.reasoningEffort) options.effort = config.reasoningEffort;
+  if (Object.keys(options).length > 0) {
+    fm = setFrontmatterKey(fm, 'options', JSON.stringify(options));
+  }
+  body = injectManagerPreamble(
+    body,
+    config.isManager === true,
+    delegateRoster,
+    config.id,
+  );
+
+  const out = `---\n${fm}\n---\n${body.startsWith('\n') ? body.slice(1) : body}`;
+  return out.endsWith('\n') ? out : `${out}\n`;
+}
+
 export function writeAgentProfileFile(config: AgentConfig): AgentProfileWriteResult {
   if (!shouldWriteAgentFile(config)) return 'skipped';
   if (config.systemPrompt && config.systemPrompt.trim() !== '') {
@@ -665,156 +803,11 @@ export function writeAgentProfileFile(config: AgentConfig): AgentProfileWriteRes
   try {
     const dir = agentsDir();
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-
     const path = agentFilePath(config.id);
-    // #1039/#1088: a SCHEDULABLE profile is written `all` (not `primary`).
-    // opencode's mode enum is ["subagent","primary","all"] (agent/agent.ts) and
-    // `all` makes the agent usable BOTH as a top-level primary — so AgentRunner
-    // can run it headless via `agent: <id>` (a scheduled/background run) — AND as
-    // a delegation target for the `task` tool. Writing `primary` would make a
-    // schedulable specialist top-level-runnable but is the wrong idiom for one
-    // that is ALSO a delegate; `all` covers both roles so promoting a profile to
-    // schedulable never removes it as a delegation target. `subagent` (delegation
-    // only) is kept for non-schedulable profiles — and scheduling one of those is
-    // now blocked at config time (agentSchedulesController), because opencode
-    // won't resolve a subagent-mode agent as a top-level `agent:` target (throws
-    // "Agent not found") → the old silent "model produced no output".
-    //
-    // #1088: `config.schedulable` is picker-INDEPENDENT — it falls back to
-    // `sessionSelectable` when no explicit override is stored (see
-    // agent_configs_repository's rowToModel), so a hidden specialist
-    // (sessionSelectable=false) with an explicit schedulable=true override is
-    // written `all` — top-level-runnable AND delegatable — while remaining
-    // absent from the Flutter picker, which reads sessionSelectable only.
-    const mode = (config.schedulable ?? config.sessionSelectable) ? 'all' : 'subagent';
-    const model =
-      config.modelProvider && config.modelId
-        ? `${config.modelProvider}/${config.modelId}`
-        : null;
-
-    let fm: string;
-    let body: string;
-
-    // #1322 — force the hardline-blocklist command shapes to escalate, so
-    // Rhythm's gate actually sees them instead of the engine running them under
-    // a profile's `bash {"*": "allow"}`. Applied here, before the projection
-    // loop, so it flows through the prune/keep bookkeeping unchanged (`bash`
-    // stays a single top-level permission key).
-    const corePermissions = computeEffectivePermissionMap(config);
-
-    if (existsSync(path)) {
-      // Merge: preserve unmanaged frontmatter + keep body when no new prompt.
-      const [existingFm, existingBody] = splitFrontmatter(readFileSync(path, 'utf8'));
-      fm = existingFm ?? '';
-      // description: only seed when missing — preserve a richer existing one.
-      if (!/^description:.*$/m.test(fm)) {
-        fm = setFrontmatterKey(fm, 'description', yamlQuotedString(config.label));
-      }
-      fm = setFrontmatterKey(fm, 'mode', mode);
-      if (model) fm = setFrontmatterKey(fm, 'model', model);
-      body = config.systemPrompt && config.systemPrompt.trim() !== ''
-        ? config.systemPrompt
-        : existingBody;
-
-      // #1138 — the merge path used to only UPSERT permission keys, never
-      // remove ones no longer in the config, so a file once polluted with
-      // stale/garbage keys never converged even after the config was corrected.
-      // #1138 owns this entire permission block. Rebuild it in the effective
-      // map's order: the fork uses the last matching rule, so retaining old
-      // subtree positions can change authority when a wildcard is added.
-      // Non-permission frontmatter and the body remain untouched.
-      fm = pruneStalePermissionKeys(fm, new Set());
-    } else {
-      // Fresh file authored from the profile.
-      fm = `description: ${yamlQuotedString(config.label)}\nmode: ${mode}`;
-      if (model) fm += `\nmodel: ${model}`;
-      body = config.systemPrompt ?? '';
-    }
-
-    for (const [permission, action] of Object.entries(corePermissions)) {
-      fm = setPermissionValue(fm, permission, action);
-    }
-    // #1094 — OpenAI native image_generation grant. A dedicated capability
-    // flag (not an MCP allowlist entry), projected as the same permission-key
-    // mechanism every other tool uses so the existing ask/allow/deny approval
-    // flow applies uniformly. Written AFTER the corePermissionsJson loop so
-    // an explicit `image_generation` entry there (if the profile ever sets
-    // one directly) is not silently clobbered when the flag is also true —
-    // last-match-wins means this only overrides when the flag disagrees.
-    // Absence when false (never writes 'deny') keeps a profile's own explicit
-    // corePermissionsJson override authoritative.
-    if (config.imageGenerationEnabled === true) {
-      fm = setPermissionKey(fm, 'image_generation', 'allow');
-    }
-    const delegateRoster = parseDelegateRoster(config);
-    warnUnresolvableDelegates(config, delegateRoster);
-    // A scalar explicit denial is an exact least-privilege boundary. Preserve
-    // it instead of replacing it with the default native explore/general
-    // grants; scheduled specialists such as Org Reviewer must not delegate.
-    // Profiles without that exact denial retain the existing native-agent
-    // roster projection.
-    fm = setPermissionValue(
-      fm,
-      'task',
-      corePermissions.task,
-    );
-    // #1123 — expose the additive async delegate tool only to manager profiles
-    // that can own an interactive chat. Runtime API validation repeats the
-    // interactive/session gate so a profile that is also schedulable cannot use
-    // this from a headless run. An explicit corePermissionsJson entry remains
-    // authoritative for eligible managers; every ineligible profile is forced
-    // deny so the schema is unavailable before dispatch.
-    if (config.isManager === true && config.sessionSelectable) {
-      if (corePermissions.rhythm_delegate_async === undefined) {
-        fm = setPermissionKey(fm, 'rhythm_delegate_async', 'allow');
-      }
-    } else {
-      fm = setPermissionKey(fm, 'rhythm_delegate_async', 'deny');
-    }
-    if (config.id === 'workflow-orchestrator') {
-      fm = setPermissionKey(fm, 'write', 'allow');
-    }
-    // #1012: project the profile's expanded MCP allowlist so the engine loads it
-    // into `agent.options.mcpAllowlist`. The `task` tool reads that to scope a
-    // subagent session spawned via delegation (that path never round-trips
-    // through the api_server expander). Scoped profiles only; an unscoped
-    // profile (allowedMcpsJson=null) omits it → child keeps the engine's
-    // back-compat "all tools" default. Single-line flow YAML (JSON is valid
-    // YAML) — assumes no pre-existing multi-line `options:` block (none today).
-    const childMcpAllowlist = expandProfileMcpAllowlist(
-      config.allowedMcpsJson ?? null,
-      config.id,
-      config.label,
-    );
-    // Mirror #1012 for skills: project the profile's expanded skill allowlist so
-    // task.ts reads options.skillAllowlist onto delegated child sessions (that
-    // path never round-trips through ws_gateway's per-turn PATCH). Unscoped
-    // profile (allowedSkillsJson=null) → undefined → key omitted.
-    const childSkillAllowlist = expandProfileSkillAllowlist(config.allowedSkillsJson ?? null);
-    const options: Record<string, unknown> = {};
-    if (childMcpAllowlist) options.mcpAllowlist = childMcpAllowlist;
-    if (childSkillAllowlist) options.skillAllowlist = childSkillAllowlist;
-    // #1118 — per-profile reasoning effort. session/llm.ts merges
-    // `agent.options` directly into the AI SDK call options (mergeOptions
-    // chain in packages/opencode/src/session/llm.ts), which is exactly where
-    // the engine's own `variants()` table places a selected variant's
-    // `effort` key for Anthropic adaptive models — so `options.effort` here
-    // reaches the request the same way, without requiring a session-level
-    // variant pick. rhythm-anthropic-accounts' transforms.js strips it again
-    // for models that reject it (haiku).
-    if (config.reasoningEffort) options.effort = config.reasoningEffort;
-    if (Object.keys(options).length > 0) {
-      fm = setFrontmatterKey(fm, 'options', JSON.stringify(options));
-    }
-    body = injectManagerPreamble(
-      body,
-      config.isManager === true,
-      delegateRoster,
-      config.id,
-    );
-
-    const out = `---\n${fm}\n---\n${body.startsWith('\n') ? body.slice(1) : body}`;
-    writeFileSync(path, out.endsWith('\n') ? out : `${out}\n`, 'utf8');
+    warnUnresolvableDelegates(config, parseDelegateRoster(config));
+    const out = renderAgentProfileContents(config, existsSync(path) ? readFileSync(path, 'utf8') : null,
+      agentProfileRenderInputs(config));
+    writeFileSync(path, out, 'utf8');
     logger.info(`[OpencodeAgentWriter] wrote agent file for profile "${config.id}"`);
     reloadEngineConfigAfterWrite();
     return 'written';
@@ -882,4 +875,108 @@ export function syncAgentProfileFileForState(config: AgentConfig): void {
     return;
   }
   writeAgentProfileFile(config);
+}
+
+
+export interface AgentProfileProjectionSnapshot {
+  profileId: string; path: string; custody: unknown[];
+  file: { dev: number; ino: number; mode: number; uid: number; nlink: number; mtimeMs: number; ctimeMs: number; bytesBase64: string; sha256: string } | null;
+}
+/** Internal byte/custody snapshot. Never serialize this private DTO to clients. */
+export function readAgentProfileProjectionSnapshot(profileId: string): AgentProfileProjectionSnapshot {
+  if (profileId.length > 128 || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(profileId)) throw new Error('profile-cas-invalid-id');
+  const fixture = loadQualificationFixtureAuthority(); const base = fixture ? fixture.fixtureRoot : homedir();
+  const path = agentFilePath(profileId);
+  if (resolve(base) !== base || realpathSync(base) !== base) throw new Error('profile-cas-root-not-canonical');
+  const parts = relative(base, path).split(sep);
+  if (parts.some(part => !part || part === '..')) throw new Error('profile-cas-path-escape');
+  const custody: unknown[] = []; let current = base;
+  let file: AgentProfileProjectionSnapshot['file'] = null;
+  for (const part of ['', ...parts]) {
+    if (part) current = join(current, part);
+    let stat;
+    try { stat = lstatSync(current); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      custody.push([current, 'absent']); break;
+    }
+    const isFile = current === path;
+    if (stat.isSymbolicLink() || realpathSync(current) !== current || stat.uid !== process.getuid?.() ||
+      (isFile ? !stat.isFile() || stat.nlink !== 1 : !stat.isDirectory())) throw new Error('profile-cas-custody');
+    custody.push([current, stat.dev, stat.ino, stat.uid, stat.mode]);
+    if (isFile) {
+      if (stat.size > 1024 * 1024) throw new Error('profile-cas-file-too-large');
+      const bytes = readFileSync(current);
+      file = { dev: stat.dev, ino: stat.ino, mode: stat.mode, uid: stat.uid, nlink: stat.nlink, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs,
+        bytesBase64: bytes.toString('base64'), sha256: createHash('sha256').update(bytes).digest('hex') };
+    }
+  }
+  return { profileId, path, custody, file };
+}
+export type AgentProfileCasResult = { status: 'written'; snapshot: AgentProfileProjectionSnapshot }
+  | { status: 'conflict' | 'blocked' | 'failed' | 'skipped' };
+/** Synchronous local CAS. Authority stays at the caller; this privileged internal
+ * writer enforces exact observed bytes/custody and exact canonical desired bytes.
+ * Like the existing writer, it does not claim an OS-wide same-UID process lock. */
+export function compareAndSetAgentProfileProjection(config: AgentConfig, expected: AgentProfileProjectionSnapshot,
+  desiredContents: string, authority?: OrgProposalRollbackAuthority): AgentProfileCasResult {
+  try { assertOrgProposalRollbackProjectionAuthority(authority, config.id, expected, desiredContents); }
+  catch { return { status: 'conflict' }; }
+  if (!shouldWriteAgentFile(config)) return { status: 'skipped' };
+  if (Buffer.byteLength(desiredContents, 'utf8') > 1024 * 1024) return { status: 'conflict' };
+  if (expected.profileId !== config.id || expected.path !== agentFilePath(config.id)) return { status: 'conflict' };
+  if (config.systemPrompt && scanContextContent(config.systemPrompt, `agent profile "${config.id}"`).blocked) return { status: 'blocked' };
+  let staged: string | null = null; let stagedIdentity: { dev: number; ino: number } | null = null;
+  try {
+    const current = readAgentProfileProjectionSnapshot(config.id);
+    if (JSON.stringify(current) !== JSON.stringify(expected)) return { status: 'conflict' };
+    const prior = current.file ? Buffer.from(current.file.bytesBase64, 'base64').toString('utf8') : null;
+    if (renderAgentProfileContents(config, prior, agentProfileRenderInputs(config)) !== desiredContents) return { status: 'conflict' };
+    const dir = dirname(current.path);
+    // Admitted rollback adapters require a current canonical file; absent-file
+    // installs need their own exact versioned snapshot/authority adapter.
+    if (!current.file) return { status: 'conflict' };
+    staged = join(dir, `.${config.id}.${randomUUID()}.rollback-stage`);
+    writeFileSync(staged, desiredContents, { flag: 'wx', mode: current.file.mode & 0o777 });
+    const stage = lstatSync(staged); stagedIdentity = { dev: stage.dev, ino: stage.ino };
+    if (JSON.stringify(readAgentProfileProjectionSnapshot(config.id)) !== JSON.stringify(expected)) return { status: 'conflict' };
+    assertOrgProposalRollbackProjectionAuthority(authority, config.id, expected, desiredContents);
+    renameSync(staged, current.path); staged = null;
+    const result = readAgentProfileProjectionSnapshot(config.id);
+    if (result.file?.bytesBase64 !== Buffer.from(desiredContents).toString('base64')) return { status: 'failed' };
+    assertOrgProposalRollbackProjectionAuthority(authority, config.id, expected, desiredContents);
+    reloadEngineConfigAfterWrite();
+    return { status: 'written', snapshot: result };
+  } catch { return { status: 'failed' }; }
+  finally {
+    if (staged && stagedIdentity) {
+      try { const stat = lstatSync(staged); if (!stat.isSymbolicLink() && stat.isFile() && stat.dev === stagedIdentity.dev && stat.ino === stagedIdentity.ino) rmSync(staged); }
+      catch { /* Never remove an unverified replacement. */ }
+    }
+  }
+}
+
+
+/** Canonical-health compatibility only. Signed snapshots and byte CAS remain
+ * exact. The old writer relocates one complete top-level JSON options line
+ * when a permission block is pruned/re-appended; every other byte must agree. */
+export function agentProfileProjectionBytesEquivalent(left: string, right: string): boolean {
+  if (left === right) return true;
+  const split = (contents: string): { line: string; remainder: string } | null => {
+    const parts = /^---\n([\s\S]*?)\n---(\n[\s\S]*|$)$/.exec(contents);
+    if (!parts) return null;
+    const lines = parts[1].split('\n');
+    const indices = lines.map((line, index) => /^options[ \t]*:/.test(line) ? index : -1).filter(index => index >= 0);
+    if (indices.length !== 1) return null;
+    const index = indices[0]; const line = lines[index]; const json = /^options: (\{[^\r\n]*\})$/.exec(line);
+    if (!json) return null;
+    try { const value: unknown = JSON.parse(json[1]); if (!value || typeof value !== 'object' || Array.isArray(value)) return null; }
+    catch { return null; }
+    // Never move a top-level line into the middle of an indented YAML value.
+    // Comments/blank lines remain byte-for-byte in the remainder, never dropped.
+    const following = lines.slice(index + 1).find(value => value.trim() && !value.trimStart().startsWith('#'));
+    if (following !== undefined && /^[ \t]/.test(following)) return null;
+    return { line, remainder: `---\n${lines.filter((_line, at) => at !== index).join('\n')}\n---${parts[2]}` };
+  };
+  const a = split(left); const b = split(right);
+  return !!a && !!b && a.line === b.line && a.remainder === b.remainder;
 }

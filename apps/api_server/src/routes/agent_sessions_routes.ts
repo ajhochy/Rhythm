@@ -8,6 +8,7 @@ import { AppError } from '../errors/app_error';
 import { AgentSessionsRepository } from '../repositories/agent_sessions_repository';
 import { env } from '../config/env';
 import { appEvents } from '../utils/app_events';
+import { canReadWorkspaceSession, workspaceProjectActorId } from '../security/workspace_project_access';
 import type { AppEvent } from '../utils/app_events';
 
 const controller = new AgentSessionsController();
@@ -25,6 +26,10 @@ function requireAgentSessionOwner(
   id: string,
 ): void {
   const session = sessionsRepository.findById(id);
+  if (session && !canReadWorkspaceSession(session, workspaceProjectActorId(req))) {
+    next(AppError.notFound('AgentSession'));
+    return;
+  }
   if (
     req.auth &&
     session?.ownerUserId != null &&
@@ -32,6 +37,30 @@ function requireAgentSessionOwner(
   ) {
     next(AppError.notFound('AgentSession'));
     return;
+  }
+  if (session) {
+    const actor = workspaceProjectActorId(req);
+    const current = () => {
+      const latest = sessionsRepository.findById(id);
+      return canReadWorkspaceSession(latest ?? session, actor);
+    };
+    const json = _res.json.bind(_res);
+    _res.json = ((body: unknown) => {
+      if (!_res.locals.workspaceDenied && !current()) {
+        _res.locals.workspaceDenied = true; throw AppError.notFound('AgentSession');
+      }
+      return json(body);
+    }) as typeof _res.json;
+    const send = _res.send.bind(_res);
+    _res.send = ((body: unknown) => {
+      if (!_res.locals.workspaceDenied && !current()) { _res.locals.workspaceDenied = true; throw AppError.notFound('AgentSession'); }
+      return send(body);
+    }) as typeof _res.send;
+    const write = _res.write.bind(_res);
+    _res.write = ((...args: Parameters<typeof _res.write>) => {
+      if (!current()) { if (!_res.writableEnded) _res.end(); return false; }
+      return write(...args);
+    }) as typeof _res.write;
   }
   next();
 }
@@ -219,13 +248,19 @@ agentSessionsRouter.get('/:id/events', (req, res) => {
     res.end();
   };
 
+  const onRevoked = ({ userId }: { projectId: string; userId: number }) => {
+    const current = sessionsRepository.findById(sessionId);
+    if (userId === workspaceProjectActorId(req) && current && !canReadWorkspaceSession(current, userId)) { cleanup(); res.end(); }
+  };
   const cleanup = () => {
     clearInterval(heartbeat);
+    appEvents.removeListener('workspace.project_access_revoked', onRevoked);
     appEvents.removeListener('agent.session_output', onOutput);
     appEvents.removeListener('agent.session_status', onStatus);
     appEvents.removeListener('agent.session_closed', onClosed);
   };
 
+  appEvents.on('workspace.project_access_revoked', onRevoked);
   appEvents.on('agent.session_output', onOutput);
   appEvents.on('agent.session_status', onStatus);
   appEvents.on('agent.session_closed', onClosed);

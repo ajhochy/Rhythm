@@ -1,6 +1,8 @@
 /** Real SQLite/repository/guard; only native frames and workflow authority are stand-ins. No server. */
 import Database from 'better-sqlite3';
 import { describe, expect, it, onTestFinished } from 'vitest';
+import { setDb } from '../database/db';
+import { runMigrations } from '../database/migrations';
 import type { AuthContext } from '../middleware/auth_middleware';
 import { DayflowReceivingContextRepository } from '../repositories/dayflow_receiving_context_repository';
 import { DayflowProviderAdmissionService } from '../services/dayflow_receiving_history_guard';
@@ -11,16 +13,30 @@ const ordinary = { decision: 'ordinary', rawHistoryReusable: true, overlay: null
 
 function fixture() {
   const db = new Database(':memory:');
-  onTestFinished(() => { db.close(); });
+  const previousDb = setDb(db);
+  onTestFinished(() => { setDb(previousDb); db.close(); });
+  runMigrations(db);
+  // Keep the real project/user/member schema and the actual global privacy lookup.
+  // Only these two receiver tables stay permissive: the existing corruption matrix
+  // deliberately stores duplicate IDs, malformed owners and partial dispatches.
+  db.pragma('foreign_keys = OFF');
+  db.exec('DROP TABLE agent_turn_dispatches; DROP TABLE agent_sessions;');
   db.exec(`CREATE TABLE agent_sessions (id TEXT, sdk_session_id TEXT, owner_user_id INTEGER, project_id TEXT,
     parent_session_id TEXT, cwd TEXT, is_system INTEGER, category TEXT, archived_at TEXT, profile_id TEXT,
-    scheduled_task_id TEXT, dayflow_context_nonreuse_code TEXT, dayflow_context_nonreuse_at TEXT);
+    scheduled_task_id TEXT, dayflow_context_nonreuse_code TEXT, dayflow_context_nonreuse_at TEXT, worktree_path TEXT);
     CREATE TABLE agent_turn_dispatches (id TEXT, session_id TEXT, sdk_session_id TEXT, sdk_user_message_id TEXT,
     route_authed INTEGER, outcome TEXT, dayflow_context_schema_version INTEGER, dayflow_context_owner_user_id INTEGER,
     dayflow_context_project_id TEXT, dayflow_context_sdk_session_id TEXT, dayflow_context_sdk_turn_id TEXT,
     dayflow_context_manifest_json TEXT, dayflow_context_manifest_revision INTEGER, dayflow_context_recorded_at TEXT);`);
   db.prepare(`INSERT INTO agent_sessions (id, sdk_session_id, cwd, is_system, category, scheduled_task_id)
     VALUES (?, ?, '/safe/project', 1, 'scheduled', 'task-1')`).run(ROOT, SDK);
+  db.prepare('INSERT INTO users (id,name,email) VALUES (?,?,?)').run(OWNER, 'Fixture owner', 'dayflow-owner@fixture.invalid');
+  db.prepare('INSERT INTO users (id,name,email) VALUES (?,?,?)').run(8, 'Other owner', 'dayflow-other@fixture.invalid');
+  // Existing globally shared projects stay shared; this is not new HTTP creation.
+  db.prepare('INSERT INTO projects (id,name,cwd,created_at,owner_user_id) VALUES (?,?,?,?,NULL)')
+    .run(PROJECT, 'Legacy shared fixture', '/safe/project', '2026-11-05T00:00:00Z');
+  db.prepare('INSERT INTO projects (id,name,cwd,created_at,owner_user_id) VALUES (?,?,?,?,?)')
+    .run('private-project', 'Private fixture', '/safe/private', '2026-11-05T00:00:00Z', OWNER);
   const records = new DayflowReceivingContextRepository(db);
   const req = request();
   const engine = new FrameEngine();
@@ -64,6 +80,27 @@ describe('Slice A: structurally unbound Dayflow sessions', () => {
     f.db.exec('DELETE FROM agent_sessions');
     const absent = await prepare(f);
     expect(result.response.basisDigest).toBe(absent.response.basisDigest);
+  });
+
+  it.each(['private-project', null])('holds an ownerless private-root receiver (%s) without changing its row', async projectId => {
+    const f = fixture();
+    f.db.prepare("UPDATE agent_sessions SET cwd='/safe/private', project_id=?").run(projectId);
+    const before = f.db.prepare('SELECT * FROM agent_sessions').all();
+    expect(f.records.lookupProviderSession(SDK)).toEqual({ kind: 'ambiguous' });
+    const result = await prepare(f);
+    expect(result.response).toMatchObject({ decision: 'hold', reason: 'history_ambiguous', rawHistoryReusable: false, overlay: null, projection: null });
+    expect(result.finalize()).toMatchObject({ decision: 'hold', rawHistoryReusable: false, overlay: null, projection: null });
+    expect(f.db.prepare('SELECT * FROM agent_sessions').all()).toEqual(before);
+  });
+
+  it('preserves an actual owned private-project zero-history receiver', async () => {
+    const f = fixture();
+    f.db.prepare("UPDATE agent_sessions SET cwd='/safe/private', project_id='private-project', owner_user_id=?, is_system=0, category='chat', scheduled_task_id=NULL").run(OWNER);
+    expect(f.db.prepare("SELECT owner_user_id FROM projects WHERE id='private-project'").get()).toEqual({ owner_user_id: OWNER });
+    expect(f.records.lookupProviderSession(SDK)).toMatchObject({ kind: 'found', scope: { ownerUserId: OWNER, projectId: 'private-project' } });
+    const result = await prepare(f);
+    expect(result.response).toMatchObject(ordinary);
+    expect(result.finalize()).toMatchObject(ordinary);
   });
 
   it.each([

@@ -811,3 +811,38 @@ The complete 4d2967fe41 sweep and these targeted follow-ups remain
 separate results. The inventory stays at 30 open feature rows plus two
 audit boundaries. The [final run report](../runs/2026-11-04-sandbox-final-validation.md#remaining-boundaries)
 classifies every remaining row and the pending decisions.
+
+## Nov5 ordinary creation: controlled source and separate human grant
+
+This focused follow-up is source/controlled evidence at HEAD `eff87ce95ba` plus
+exact receipt-pinned working-source bytes. It is not a signed build or paid
+closure and does not supersede historical signed/paid/custody failures.
+
+Closed creation-final-xmopypzg passed **157/157 across20files** (ordinary15,
+original1152three and HTTPsix are subsets); composed-ui-k5hbeyuw passed
+**32/32** (ordinaryfive subset); gateway6q81zr63 passed **27/27** (new13 plus
+existing11rollback/3body). API and web types exited0. All five receipts have
+stable inputs/revision, closed children and zero remaining owned group members.
+Their log hashes match, and selected current creator/API/UI/gateway inputs join.
+
+| Clause / ledger ID | Earned exact controlled assertions | Remaining tier |
+|---|---|---|
+| workflow-prompt-fix / ordinary missing skill | OC01–15, original1152: actual absence; exact rendered/header/DB bytes; first real P256 decision changes no profile scope; existing-target edit/nonskill refusal; terminal-abort compensation and retained human replacement/custody. | Fresh signed create/catalog/use. No automatic creation/delete inverse; autonomous Reviewer new-skill or executable-test generation is not established. |
+| broaden-scope / reviewed allowedSkillsJson | OCH02: preparation writes only proposed child; old creation signature409; separate current P256 decision updates real roster and canonical file options, preserving entries; replay409. | Actual engine advertised/use/denial after owned refresh; other scope kinds retain separate receipts. |
+| O3/O7/O9 narrow human path | OCH03–06, CS-G01–13: real account/capability/revision, source/file drift, marked-receipt quarantine before fallback, malformed/oversize/mixed-domain refusal, no prep signing, NULL-unrestricted/no-profile noops. | Policy is decided. Current signed cadence/injection and other unattended writer paths are separate; no automatic target write earns credit. |
+| O2 / visible deployment state | Five OC-U cases: literal full text, pending availability, no creation revert, one prep request/capability delta, two held signatures/three writes, stale visible failure and no redundant grant. | Routed API/native-signing fixture, not native P256/engine proof; real P256 is separately proven by HTTP tier. |
+| compensation / recovery | OC14/15 V2 actual terminal SQL faults, reached counters, exact full rows/published bytes, clean failed versus durable reconciliation, distinct human inode and spent-token refusal. | V1 callback busy failure retained; no native restart or unsupported creation inverse inferred. |
+
+`self-improvement-proposals-promotion` stays open for canonical loan custody,
+positive current Reviewer chain, unattended weekly cadence/injection controls,
+generated approval/promotion and ordinary real-engine use. Older all-kind paid
+comparisons do not establish this newly changed application path.
+`agent-skill-allowlists-and-discovery` receives incremental source composition
+evidence only; old signed use is not reattributed to this new creator. Generic
+native notification/approval-banner clauses are untouched. Current JSON remains
+30 open user-feature rows plus2 audit boundaries; this count is not the complete
+list of new Nov5 runtime clauses.
+
+[API157 receipt](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/final-api-completion-creation-final-xmopypzg/receipt.json) · [Rendered32 receipt](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/final-web-human-review-composed-ui-k5hbeyuw/receipt.json) · [Gateway27 receipt](/Users/ajhochhalter/Documents/Codex/rhythm-qualification/handoff-2026-11-02/final-web-ordinary-creation-gateway-6q81zr63/receipt.json)
+
+The ordinary two-decision packaged case is now implemented at `apps/web/tests/packaged/packaged-ai-ordinary-created-skill-two-decisions.spec.ts` and passes the whole-packaged typecheck. Its inventory `newTests` entry means implemented only: actual signed creation/catalog/grant remains unrun. The thirteen existing approval/auth call sites are migrated to held exact review and actual native transport; the original sixteen packaged and eight initial live evaluation cases retain their execution gates. No new signed/model coverage is claimed.

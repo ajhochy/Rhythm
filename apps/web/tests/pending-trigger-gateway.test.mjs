@@ -49,9 +49,10 @@ test('T1-G2: protected trigger auth does not alter ordinary local bearer strippi
   const gateway = createLiveGateway({ ...config, productionApiBase: 'https://api.example.invalid', qualificationLocalProductionApiBase: undefined },
     async (input, init) => { calls.push({ url: String(input), auth: new Headers(init?.headers).get('authorization') }); return Response.json([]); });
   assert.ok(gateway.domains.pendingTriggers, 'actual factory must compose the protected pendingTriggers domain');
-  await gateway.domains.pendingTriggers.list(); await gateway.domains.sessions.list();
+  await gateway.domains.pendingTriggers.list(); await gateway.domains.sessions.list(); await gateway.domains.sessions.profiles();
   assert.deepEqual(calls, [{ url: `${API}/claude-triggers`, auth: 'Bearer synthetic-contract-bearer' },
-    { url: `${API}/agent-sessions?scope=chats`, auth: null }]);
+    { url: `${API}/agent-sessions?scope=chats`, auth: 'Bearer synthetic-contract-bearer' },
+    { url: `${API}/agent-configs`, auth: null }]);
 });
 
 test('T1-G3: actual gateway propagates unavailable reads and uncertain Open without retry or empty success', async t => {

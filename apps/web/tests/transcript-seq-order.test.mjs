@@ -7,7 +7,9 @@ const compile = (url) => ts.transpileModule(readFileSync(url, 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 }).outputText;
 const dataModule = (source) => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
-const sessionsUrl = dataModule(compile(new URL('../src/gateway/sessions.ts', import.meta.url)));
+const workspaceAccessUrl = dataModule(compile(new URL('../src/gateway/workspace-access.ts', import.meta.url)));
+const sessionsUrl = dataModule(compile(new URL('../src/gateway/sessions.ts', import.meta.url))
+  .replace("from './workspace-access'", `from '${workspaceAccessUrl}'`));
 const mapper = await import(sessionsUrl);
 const reducer = await import(dataModule(compile(new URL('../src/gateway/transcript-reducer.ts', import.meta.url))
   .replace("from './sessions'", `from '${sessionsUrl}'`)));

@@ -1,8 +1,10 @@
+import { holdOrgDecision, assertHeldOrgRequest } from './helpers/org-human-review';
+import { observeOrgReviewOwner } from './helpers/org-human-review';
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { test as unverified } from '@playwright/test';
-import { test, expect, API, ENGINE, ObservedApi, expectedRevision, localRows,
+import { test, expect, API, ENGINE, expectedRevision, localRows,
   responseFor, assertResponse, OwnedRecords } from './feature-test';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
 import { createDeterministicOrgEvaluationFixture } from './helpers/org-evaluation-deterministic-fixture';
@@ -58,8 +60,8 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
   expect(loan && loan.issuedAt <= Date.now() && loan.stopAt - Date.now() >= 300_000 &&
     loan.stopAt <= loan.expires - 1_200_000 && loan.stopAt - loan.issuedAt <= 600_000,
   'UNVERIFIED: a fresh bounded real-model loan is required before any writes').toBe(true);
-  const token = readFileSync(manifest.syntheticActor.tokenPath, 'utf8');
-  const api = new ObservedApi(API, { authorization: `Bearer ${token}` });
+  const observedOwner = await observeOrgReviewOwner(page, manifest);
+  const api = observedOwner.api;
   expect(await api.json<{ user: { id: number } }>('/auth/me')).toMatchObject({ user: { id: manifest.ownerUserId } });
   const Database = requireApi('better-sqlite3') as new (path: string) => WritableDb;
   expect(realpathSync(manifest.dbPath)).toBe(manifest.dbPath);
@@ -419,12 +421,15 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
       await expect(guidance.locator('a,button,script,iframe')).toHaveCount(0);
       await expect(page.getByTestId(`proposal-approve-${proposalId}`)).toBeEnabled();
     }
+    if (proposalId === null) throw new Error('The selected evaluated proposal is unavailable');
     const approved = responseFor(page, 'POST', `/agent-org-proposals/${proposalId}/approve`);
-    await page.getByTestId(`proposal-approve-${proposalId}`).click();
-    await page.getByTestId('proposal-confirm').click();
+    const heldApproval = await holdOrgDecision(page, manifest, proposalId, 'approve');
+    await heldApproval.dialog.getByTestId('proposal-confirm').click();
     const approval = await approved;
+    assertHeldOrgRequest(approval, heldApproval);
     expect(approval.status()).toBe(200);
-    expect(approval.request().postDataJSON()).toMatchObject({ expectedEvaluationId: child!.id,
+    const signedProof = approval.request().postDataJSON();
+    expect({expectedEvaluationId:signedProof.expectedEvaluationId,finalCandidateHash:signedProof.finalCandidateHash,originalHash:signedProof.originalHash}).toEqual({ expectedEvaluationId: child!.id,
       finalCandidateHash: final!.configHash, originalHash: proposal!.preReviewEvaluation!.originalHash });
     const changedProfile = await api.json<Profile>(`/agent-configs/${profileId}`);
     expect(changedProfile.systemPrompt).not.toBe(oldPrompt);

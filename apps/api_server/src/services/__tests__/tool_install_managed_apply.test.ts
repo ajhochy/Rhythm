@@ -1,25 +1,19 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createToolInstallHumanFixture, type ToolInstallHumanFixture } from '../../__tests__/helpers/tool_install_human_fixture';
 
-import { applyVettedToolInstallAsync } from '../tool_install_apply';
 import { inspectImmutableLocalTarball, parseImmutableLocalTarballSource } from '../tool_install_artifact';
-import type { AgentOrgProposal } from '../../models/agent_org_proposal';
-import { runMigrations } from '../../database/migrations';
-import { setDb } from '../../database/db';
-import Database from 'better-sqlite3';
-import { AgentConfigsRepository } from '../../repositories/agent_configs_repository';
-import { createAndVetToolInstallProposalAsync } from '../tool_install_proposal_lifecycle';
-import { buildProfileRevisionFingerprint, toProfileTargetRef } from '../org_proposal_experiment_service';
-import { PROPOSAL_EVIDENCE_BUNDLE_VERSION } from '../../models/proposal_evidence_bundle';
-import { GUARDRAIL_NAMES } from '../../models/guardrail_registry';
 import { DockerSandboxRuntime, vetToolInSandboxAsync } from '../tool_sandbox_vetter';
 import { buildToolInstallProposalFingerprint } from '../tool_install_safety_policy';
-import { applyApprovedProposalAsync } from '../org_proposal_apply_service';
 import { PostApplyEventsRepository } from '../../repositories/post_apply_events_repository';
+
+vi.mock('../managed_npm_runtime', () => ({ resolvePrivateEvaluationNpmCli: () => '/inert/npm-cli.js' }));
+let h: ToolInstallHumanFixture;
+beforeEach(async () => { h = await createToolInstallHumanFixture(); });
+afterEach(() => h.dispose());
 
 function tarEntry(name: string, body: string): Buffer {
   const header = Buffer.alloc(512);
@@ -50,7 +44,7 @@ function tarballWithEntries(entries: Array<[string, string]>): Buffer {
 }
 
 function setup(name = 'fixture-tool', scripts?: Record<string, string>) {
-  const root = mkdtempSync(join(tmpdir(), 'rhythm-managed-apply-'));
+  const root = mkdtempSync(join(h.root, 'rhythm-managed-apply-'));
   const artifacts = join(root, 'artifacts');
   const managed = join(root, 'managed');
   mkdirSync(artifacts);
@@ -60,25 +54,14 @@ function setup(name = 'fixture-tool', scripts?: Record<string, string>) {
   return { root, artifacts, managed, digest, tarball };
 }
 
-function proposal(source: string): AgentOrgProposal {
-  return {
-    id: 'managed-apply-proposal', auditRunId: null, kind: 'tool-install', risk: 'high', external: 0,
-    status: 'approved', title: 'fixture', rationale: null, signalRef: null, targetRef: null,
-    changeJson: JSON.stringify({ toolName: 'fixture-tool', agentConfigId: 'managed-apply-profile', packageSource: source, installMethod: 'local-tarball', testPrompts: ['version-check', 'help-check'] }),
-    beforeSnapshotJson: null, provenanceJson: null, dedupKey: null, baselineScore: null, postScore: null,
-    measureReason: null, decidedByUserId: 1, ownerUserId: null, diagnosisConfidence: null,
-    diagnosisConfidenceVersion: null, createdAt: '', updatedAt: '',
-  };
-}
-
 describe('D1 managed tool-install apply', () => {
   it('installs a safe approved immutable local artifact only beneath the managed root', async () => {
     const { artifacts, managed, digest } = setup();
     expect(inspectImmutableLocalTarball(artifacts, digest, 'fixture-tool')).not.toBeNull();
     expect(parseImmutableLocalTarballSource(`local-tarball:sha256:${digest}`)).toBe(digest);
 
-    const result = await applyVettedToolInstallAsync(proposal(`local-tarball:sha256:${digest}`), undefined, {
-      artifactRoot: artifacts, managedRoot: managed, skipSafetyRecheck: true,
+    const result = await h.install(await h.review(`local-tarball:sha256:${digest}`), undefined, {
+      artifactRoot: artifacts, managedRoot: managed,
     });
 
     expect(result).toEqual({ applied: true, reason: null });
@@ -92,8 +75,8 @@ describe('D1 managed tool-install apply', () => {
     const { artifacts, managed, digest } = setup();
     writeFileSync(join(artifacts, `${digest}.tgz`), 'changed');
     let spawned = false;
-    const result = await applyVettedToolInstallAsync(proposal(`local-tarball:sha256:${digest}`), undefined, {
-      artifactRoot: artifacts, managedRoot: managed, skipSafetyRecheck: true,
+    const result = await h.install(await h.review(`local-tarball:sha256:${digest}`), undefined, {
+      artifactRoot: artifacts, managedRoot: managed,
       runner: async () => { spawned = true; },
     });
     expect(result.reason).toBe('tool_install_apply_immutable_artifact_refused');
@@ -103,29 +86,35 @@ describe('D1 managed tool-install apply', () => {
 
   it('refuses mutable registry sources and package lifecycle scripts', async () => {
     const mutable = setup();
-    expect((await applyVettedToolInstallAsync(proposal('npm:fixture-tool'), undefined, {
-      artifactRoot: mutable.artifacts, managedRoot: mutable.managed, skipSafetyRecheck: true,
-    })).reason).toBe('tool_install_apply_immutable_artifact_refused');
+    expect((await h.install(await h.review('npm:fixture-tool'), undefined, {
+      artifactRoot: mutable.artifacts, managedRoot: mutable.managed,
+    })).reason).toBe('tool_install_apply_unsupported_method');
+    expect(h.calls).toHaveLength(0);
     const scripted = setup('fixture-tool', { install: 'touch owned-by-script' });
-    expect((await applyVettedToolInstallAsync(proposal(`local-tarball:sha256:${scripted.digest}`), undefined, {
-      artifactRoot: scripted.artifacts, managedRoot: scripted.managed, skipSafetyRecheck: true,
+    expect((await h.install(await h.review(`local-tarball:sha256:${scripted.digest}`), undefined, {
+      artifactRoot: scripted.artifacts, managedRoot: scripted.managed,
     })).reason).toBe('tool_install_apply_immutable_artifact_refused');
     expect(existsSync(join(scripted.root, 'owned-by-script'))).toBe(false);
   });
 
   it('is receipt-idempotent, but refuses another proposal at the same destination', async () => {
     const { artifacts, managed, digest } = setup();
-    const first = proposal(`local-tarball:sha256:${digest}`);
-    expect((await applyVettedToolInstallAsync(first, undefined, { artifactRoot: artifacts, managedRoot: managed, skipSafetyRecheck: true })).applied).toBe(true);
-    expect((await applyVettedToolInstallAsync(first, undefined, { artifactRoot: artifacts, managedRoot: managed, skipSafetyRecheck: true })).applied).toBe(true);
-    const conflict = { ...first, id: 'other-proposal' };
-    expect((await applyVettedToolInstallAsync(conflict, undefined, { artifactRoot: artifacts, managedRoot: managed, skipSafetyRecheck: true })).reason).toBe('tool_install_apply_conflict');
+    const first = await h.review(`local-tarball:sha256:${digest}`);
+    expect((await h.install(first, undefined, { artifactRoot: artifacts, managedRoot: managed })).applied).toBe(true);
+    const installed = join(managed, 'tools', `fixture-tool-${digest.slice(0, 16)}`);
+    const receipt = readFileSync(join(installed, '.rhythm-managed-install.json'), 'utf8');
+    const runnerCount = h.calls.length;
+    await expect(h.replay(first)).rejects.toThrow('not sandbox-vetted');
+    expect(h.calls).toHaveLength(runnerCount);
+    expect(readFileSync(join(installed, '.rhythm-managed-install.json'), 'utf8')).toBe(receipt);
+    const conflict = await h.review(`local-tarball:sha256:${digest}`);
+    expect((await h.install(conflict, undefined, { artifactRoot: artifacts, managedRoot: managed })).reason).toBe('tool_install_apply_conflict');
   });
 
   it('cleans its exact staging directory after runner failure', async () => {
     const { artifacts, managed, digest } = setup();
-    const result = await applyVettedToolInstallAsync(proposal(`local-tarball:sha256:${digest}`), undefined, {
-      artifactRoot: artifacts, managedRoot: managed, skipSafetyRecheck: true,
+    const result = await h.install(await h.review(`local-tarball:sha256:${digest}`), undefined, {
+      artifactRoot: artifacts, managedRoot: managed,
       runner: async () => { throw new Error('fixture runner failure'); },
     });
     expect(result.reason).toBe('tool_install_apply_failed');
@@ -141,8 +130,8 @@ describe('D1 managed tool-install apply', () => {
     // Replace only the test-owned artifact leaf; the source digest itself is never a path input.
     require('node:fs').rmSync(join(artifacts, `${digest}.tgz`));
     symlinkSync(outside, join(artifacts, `${digest}.tgz`));
-    expect((await applyVettedToolInstallAsync(proposal(`local-tarball:sha256:${digest}`), undefined, {
-      artifactRoot: artifacts, managedRoot: managed, skipSafetyRecheck: true,
+    expect((await h.install(await h.review(`local-tarball:sha256:${digest}`), undefined, {
+      artifactRoot: artifacts, managedRoot: managed,
     })).reason).toBe('tool_install_apply_immutable_artifact_refused');
   });
 
@@ -156,8 +145,8 @@ describe('D1 managed tool-install apply', () => {
     symlinkSync(outside, join(managed, child));
     let spawned = false;
 
-    const result = await applyVettedToolInstallAsync(proposal(`local-tarball:sha256:${digest}`), undefined, {
-      artifactRoot: artifacts, managedRoot: managed, skipSafetyRecheck: true,
+    const result = await h.install(await h.review(`local-tarball:sha256:${digest}`), undefined, {
+      artifactRoot: artifacts, managedRoot: managed,
       runner: async () => { spawned = true; },
     });
 
@@ -169,7 +158,7 @@ describe('D1 managed tool-install apply', () => {
 
   it('refuses an exact destination symlink even when its outside receipt matches', async () => {
     const { root, artifacts, managed, digest, tarball } = setup();
-    const first = proposal(`local-tarball:sha256:${digest}`);
+    const first = await h.review(`local-tarball:sha256:${digest}`);
     const fingerprint = buildToolInstallProposalFingerprint(first)!;
     const destination = `fixture-tool-${digest.slice(0, 16)}`;
     const outside = join(root, 'outside-destination');
@@ -178,14 +167,15 @@ describe('D1 managed tool-install apply', () => {
     writeFileSync(join(outside, 'node_modules', 'fixture-tool', 'package.json'), JSON.stringify({ name: 'fixture-tool' }));
     writeFileSync(join(outside, '.rhythm-managed-install.json'), JSON.stringify({
       version: 1, proposalId: first.id, proposalFingerprint: fingerprint, installMethod: 'local-tarball', artifactDigest: digest,
+      agentConfigId: JSON.parse(first.changeJson!).agentConfigId,
       managedRelativePath: join('tools', destination), status: 'active', installedAt: '', verifiedAt: '',
     }));
     writeFileSync(join(outside, 'sentinel'), 'untouched');
     mkdirSync(join(managed, 'tools'), { recursive: true });
     symlinkSync(outside, join(managed, 'tools', destination));
 
-    const result = await applyVettedToolInstallAsync(first, undefined, {
-      artifactRoot: artifacts, managedRoot: managed, skipSafetyRecheck: true,
+    const result = await h.install(first, undefined, {
+      artifactRoot: artifacts, managedRoot: managed,
     });
 
     expect(result.applied).toBe(false);
@@ -195,8 +185,8 @@ describe('D1 managed tool-install apply', () => {
   it('rejects a source mutation after inspection before invoking npm', async () => {
     const { artifacts, managed, digest } = setup();
     let spawned = false;
-    const result = await applyVettedToolInstallAsync(proposal(`local-tarball:sha256:${digest}`), undefined, {
-      artifactRoot: artifacts, managedRoot: managed, skipSafetyRecheck: true,
+    const result = await h.install(await h.review(`local-tarball:sha256:${digest}`), undefined, {
+      artifactRoot: artifacts, managedRoot: managed,
       afterArtifactInspection: async () => writeFileSync(join(artifacts, `${digest}.tgz`), fixtureTarball('fixture-tool', { install: 'changed-after-inspection' })),
       runner: async () => { spawned = true; },
     });
@@ -219,7 +209,7 @@ describe('D1 managed tool-install apply', () => {
       ['package/package.json', JSON.stringify({ name: 'fixture-tool', version: '1.0.0', bundleDependencies: ['uninspected'] })],
     ])],
   ])('refuses tarball ambiguity: %s before process spawn', async (_label, tarball) => {
-    const root = mkdtempSync(join(tmpdir(), 'rhythm-managed-apply-ambiguous-'));
+    const root = mkdtempSync(join(h.root, 'rhythm-managed-apply-ambiguous-'));
     const artifacts = join(root, 'artifacts');
     const managed = join(root, 'managed');
     mkdirSync(artifacts);
@@ -227,8 +217,8 @@ describe('D1 managed tool-install apply', () => {
     writeFileSync(join(artifacts, `${digest}.tgz`), tarball);
     let spawned = false;
 
-    const result = await applyVettedToolInstallAsync(proposal(`local-tarball:sha256:${digest}`), undefined, {
-      artifactRoot: artifacts, managedRoot: managed, skipSafetyRecheck: true,
+    const result = await h.install(await h.review(`local-tarball:sha256:${digest}`), undefined, {
+      artifactRoot: artifacts, managedRoot: managed,
       runner: async () => { spawned = true; },
     });
 
@@ -238,36 +228,16 @@ describe('D1 managed tool-install apply', () => {
   });
 
   it('drives the managed immutable installer through shared approval and creates one D2 event', async () => {
-    const { root, artifacts, managed, digest } = setup();
-    const priorArtifacts = process.env.RHYTHM_TOOL_ARTIFACT_ROOT;
-    const priorManaged = process.env.RHYTHM_MANAGED_TOOL_ROOT;
-    process.env.RHYTHM_TOOL_ARTIFACT_ROOT = artifacts;
-    process.env.RHYTHM_MANAGED_TOOL_ROOT = managed;
-    try {
-      const db = new Database(':memory:'); db.pragma('foreign_keys = ON'); runMigrations(db); setDb(db);
-      const config = new AgentConfigsRepository().insert({ label: 'managed fixture', icon: 'shield' });
-      const evidenceBundle = {
-        version: PROPOSAL_EVIDENCE_BUNDLE_VERSION, sourceEvidence: { sessionIds: ['fixture'], eventIds: [] },
-        counterEvidenceSearch: { query: 'fixture', searchedAt: '2026-08-21T00:00:00.000Z', contradictingCount: 0 },
-        target: { ref: toProfileTargetRef(config.id), hash: buildProfileRevisionFingerprint(config) },
-        expectedOutcome: 'fixture', primaryMetric: { name: 'objective-success-rate', direction: 'increase' },
-        guardrails: [...GUARDRAIL_NAMES], experimentAdapter: 'usage-count', rollbackRule: 'revoke', generatorVersion: 'fixture', confidenceCalibrationVersion: 'uncalibrated',
-      };
-      const created = await createAndVetToolInstallProposalAsync({ title: 'install fixture', change: {
-        toolName: 'fixture-tool', packageSource: `local-tarball:sha256:${digest}`, installMethod: 'local-tarball',
-        agentConfigId: config.id, testPrompts: ['version-check', 'help-check'], evidenceBundle,
-      } }, { vet: async () => ({ verdict: 'safe', reason: null, sandboxDurationMs: 1, testPromptsRunCount: 2, forbiddenPathViolationsJson: '[]', networkCallsObservedJson: '[]', fileSystemWritesObservedJson: '[]', credentialAccessAttemptsCount: 0, evidenceJson: '{}' }) });
-      expect(created.status).toBe('sandbox-vetted');
-      const outcome = await applyApprovedProposalAsync({ proposal: created, decidedByUserId: 7 });
-      expect(outcome.kind).toBe('applied');
-      expect((await new PostApplyEventsRepository().findByProposalIdAsync(created.id))?.profileId).toBe(config.id);
-      expect((db.prepare('SELECT COUNT(*) AS count FROM agent_org_post_apply_events WHERE proposal_id = ?').get(created.id) as { count: number }).count).toBe(1);
-      expect(existsSync(join(managed, 'tools'))).toBe(true);
-    } finally {
-      if (priorArtifacts === undefined) delete process.env.RHYTHM_TOOL_ARTIFACT_ROOT; else process.env.RHYTHM_TOOL_ARTIFACT_ROOT = priorArtifacts;
-      if (priorManaged === undefined) delete process.env.RHYTHM_MANAGED_TOOL_ROOT; else process.env.RHYTHM_MANAGED_TOOL_ROOT = priorManaged;
-      rmSync(root, { recursive: true, force: true });
-    }
+    const { artifacts, managed, digest } = setup();
+    const created = await h.review(`local-tarball:sha256:${digest}`);
+    expect(created.status).toBe('sandbox-vetted');
+    const outcome = await h.central(created, { artifactRoot: artifacts, managedRoot: managed });
+    expect(outcome.kind).toBe('applied');
+    const configId = JSON.parse(created.changeJson!).agentConfigId;
+    expect((await new PostApplyEventsRepository().findByProposalIdAsync(created.id))?.profileId).toBe(configId);
+    expect((h.db.prepare('SELECT COUNT(*) AS count FROM agent_org_post_apply_events WHERE proposal_id = ?').get(created.id) as { count: number }).count).toBe(1);
+    expect(existsSync(join(managed, 'tools'))).toBe(true);
+    expect(h.actualResults).toEqual([{ applied: true, reason: null }]);
   });
 
   const dockerIt = process.env.RHYTHM_DOCKER_E2E === '1' ? it : it.skip;

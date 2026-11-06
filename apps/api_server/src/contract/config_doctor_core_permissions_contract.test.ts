@@ -1,3 +1,7 @@
+import { createHumanApplierFixture, type HumanApplierFixture } from '../__tests__/helpers/org_proposal_human_applier_fixture';
+import { prepareW1Scope } from '../__tests__/helpers/w1_signed_scope_fixture';
+import { mkdirSync } from 'node:fs';
+let humanFixture: HumanApplierFixture;
 /**
  * Acceptance contract for config-doctor-core-permissions.
  *
@@ -16,9 +20,8 @@ const run = vi.hoisted(() => vi.fn());
 const originalNodeEnv = process.env.NODE_ENV;
 const originalVitest = process.env.VITEST;
 
-vi.mock('os', () => ({ homedir: () => state.home, default: { homedir: () => state.home } }));
 vi.mock('../services/opencode_engine', () => ({
-  opencodeClient: { reloadConfig: vi.fn(), ensureCuratedMcps: vi.fn() },
+  opencodeClient: { isReady:true,hasOwnedEngine:false,reloadConfig: vi.fn(async()=>true), ensureCuratedMcps: vi.fn(), listMcp:vi.fn(async()=>({'rhythm':{},'gmail-work':{}})),listMcpToolIds:vi.fn(async()=>[]),listSkills:vi.fn(async()=>[{name:'triage',location:'inert'},{name:'follow-up',location:'inert'}]) },
 }));
 vi.mock('../services/agent_runner', () => ({
   resolveRunModel: () => ({ providerID: 'anthropic', modelID: 'claude-sonnet-4-6' }),
@@ -60,9 +63,11 @@ function signal(agentConfigId: string, evidence = 'profile needs local tools'): 
   };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   setDb(makeDb());
-  state.home = join('/tmp', `rhythm-config-doctor-contract-${randomUUID()}`);
+  humanFixture=await createHumanApplierFixture();state.home=humanFixture.home;
+  const roles=join(humanFixture.root,'roles');mkdirSync(roles,{mode:0o700});vi.stubEnv('MCP_ROLES_DIR',roles);
+  await humanFixture.registerAll();
   process.env.NODE_ENV = 'development';
   process.env.VITEST = 'false';
   run.mockReset();
@@ -71,7 +76,7 @@ beforeEach(() => {
 afterEach(() => {
   process.env.NODE_ENV = originalNodeEnv;
   process.env.VITEST = originalVitest;
-  if (state.home) rmSync(state.home, { recursive: true, force: true });
+  humanFixture.dispose();vi.unstubAllEnvs();
   state.home = '';
 });
 
@@ -81,6 +86,7 @@ describe('config-doctor core-permissions acceptance contract', () => {
     // legitimate read/glob/bash diagnosis is persisted prose-only or replaces bash's pattern map.
     const configs = new AgentConfigsRepository();
     const profile = configs.insert({
+      systemPrompt:'Operate this exact isolated permission fixture.',
       label: 'Verification Gate', icon: 'verified',
       corePermissionsJson: JSON.stringify({ bash: { '*': 'ask', 'git push*': 'ask' }, webfetch: 'allow' }),
     });
@@ -111,6 +117,7 @@ describe('config-doctor core-permissions acceptance contract', () => {
     // unusable representation, so the .md projection or revert loses permissions.
     const configs = new AgentConfigsRepository();
     const profile = configs.insert({
+      systemPrompt:'Operate this exact isolated permission fixture.',
       label: 'Verification Gate', icon: 'verified',
       corePermissionsJson: JSON.stringify({ bash: { '*': 'ask', 'git push*': 'ask' }, webfetch: 'allow' }),
     });
@@ -127,20 +134,15 @@ describe('config-doctor core-permissions acceptance contract', () => {
     const { registerAllProposalAppliers } = await import('../services/org_proposal_appliers_wiring');
     const { applyProposal } = await import('../services/org_proposal_apply_service');
     const { revertProposal } = await import('../services/org_proposal_apply');
-    registerAllProposalAppliers();
+    await humanFixture.registerAll();
 
     const { applyApprovedScopeProposal } = await import('../services/org_proposal_scope_lifecycle');
-    const applyResult = await applyProposal(proposal);
+    const applyResult = await prepareW1Scope(proposal);
     // Preparation alone must not touch the target.
     expect(configs.getById(profile.id)?.corePermissionsJson).toBe(profile.corePermissionsJson);
-    const lifecycle = await applyApprovedScopeProposal({
-      proposal,
-      decidedByUserId: 1,
-      changeJson: (applyResult.changeJson ?? proposal.changeJson)!,
-      beforeSnapshotJson: applyResult.beforeSnapshotJson!,
-      pair: applyResult.scopePair!,
-    });
-    expect(lifecycle.kind).toBe('measuring');
+    await humanFixture.apply(proposal);
+    const measuring=(await proposals.findByIdAsync(proposal.id))!;
+    expect(measuring.status).toBe('measuring');
     const after = configs.getById(profile.id)!;
     expect(JSON.parse(after.corePermissionsJson!)).toEqual({
       bash: { '*': 'allow', 'git push*': 'ask' }, webfetch: 'allow', read: 'allow', glob: 'allow',
@@ -151,10 +153,9 @@ describe('config-doctor core-permissions acceptance contract', () => {
     expect(readFileSync(file, 'utf8')).toContain('  read: allow');
 
     expect(applyResult.beforeSnapshotJson).toBeTruthy();
-    const measuring = lifecycle.kind === 'measuring' ? lifecycle.proposal : null;
     const active = await proposals.updateStatusAsync(proposal.id, 'active');
     expect(measuring).not.toBeNull();
-    await revertProposal(active!);
+    expect(await revertProposal(active!,{rollbackAuthority:await humanFixture.human.rollbackAuthority(active!)})).toBe('reverted');
     expect(configs.getById(profile.id)?.corePermissionsJson).toBe(profile.corePermissionsJson);
   });
 
@@ -166,7 +167,7 @@ describe('config-doctor core-permissions acceptance contract', () => {
     const proposals = new AgentOrgProposalsRepository();
     const { registerAllProposalAppliers } = await import('../services/org_proposal_appliers_wiring');
     const { validateProposalChange } = await import('../services/org_proposal_apply_service');
-    registerAllProposalAppliers();
+    await humanFixture.registerAll();
     const mcpMisuse = await proposals.createAsync({ kind: 'refine-scope', risk: 'high', title: 'bad mcp', dedupKey: 'bad-mcp', changeJson: JSON.stringify({ scopePatch: { agentConfigId: profile.id, field: 'allowedMcpsJson', add: ['bash', 'read', 'edit'] } }) });
     const permissionMisuse = await proposals.createAsync({ kind: 'refine-scope', risk: 'high', title: 'bad permission', dedupKey: 'bad-permission', changeJson: JSON.stringify({ scopePatch: { agentConfigId: profile.id, field: 'corePermissionsJson', set: { rhythm: 'allow' } } }) });
 
@@ -247,24 +248,18 @@ describe('config-doctor core-permissions acceptance contract', () => {
     // Falsifies regression: broadening ScopePatch for maps accidentally routes
     // legacy array patches through object-merge semantics or rejects them.
     const configs = new AgentConfigsRepository();
-    const profile = configs.insert({ label: 'Secretary', icon: 'mail', allowedMcpsJson: JSON.stringify(['rhythm']), allowedSkillsJson: JSON.stringify(['triage']) });
+    const profile = configs.insert({ systemPrompt:'Operate this exact isolated permission fixture.', label: 'Secretary', icon: 'mail', allowedMcpsJson: JSON.stringify(['rhythm']), allowedSkillsJson: JSON.stringify(['triage']) });
     const proposals = new AgentOrgProposalsRepository();
     const { registerAllProposalAppliers } = await import('../services/org_proposal_appliers_wiring');
     const { applyProposal } = await import('../services/org_proposal_apply_service');
     const { applyApprovedScopeProposal } = await import('../services/org_proposal_scope_lifecycle');
-    registerAllProposalAppliers();
+    await humanFixture.registerAll();
     for (const [field, add] of [['allowedMcpsJson', ['gmail-work']], ['allowedSkillsJson', ['follow-up']]] as const) {
       const proposal = await proposals.createAsync({ kind: 'refine-scope', risk: 'high', title: `add ${add[0]}`, dedupKey: `${field}-${add[0]}`, changeJson: JSON.stringify({ scopePatch: { agentConfigId: profile.id, field, add } }) });
-      const prepared = await applyProposal(proposal);
+      const prepared = await prepareW1Scope(proposal);
       expect(prepared).toMatchObject({ measurable: true, changeJson: proposal.changeJson });
-      const outcome = await applyApprovedScopeProposal({
-        proposal,
-        decidedByUserId: 1,
-        changeJson: prepared.changeJson!,
-        beforeSnapshotJson: prepared.beforeSnapshotJson!,
-        pair: prepared.scopePair!,
-      });
-      expect(outcome.kind).toBe('measuring');
+      await humanFixture.apply(proposal);
+      expect((await proposals.findByIdAsync(proposal.id))?.status).toBe('measuring');
     }
     const updated = configs.getById(profile.id)!;
     expect(JSON.parse(updated.allowedMcpsJson!)).toEqual(['rhythm', 'gmail-work']);

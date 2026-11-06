@@ -13,8 +13,9 @@ import { AuthenticatedDayflowMemoryClient } from '../integrations/dayflow/authen
 import { DayflowPersistedQualificationAuthority } from '../integrations/dayflow/persisted_qualification_authority';
 import { deriveDayflowQualificationBinding } from '../integrations/dayflow/qualification_binding';
 import { DayflowIntegrationService } from '../integrations/dayflow/service';
-import { installManagedWorkstreamContextSchema } from '../database/managed_workstream_context_schema';
 import { setDb } from '../database/db';
+import { AgentSessionsRepository } from '../repositories/agent_sessions_repository';
+import { ProjectsRepository } from '../repositories/projects_repository';
 import { runMigrations } from '../database/migrations';
 import { AgentMemoryRepository } from '../repositories/agent_memory_repository';
 import { DayflowReceivingContextRepository } from '../repositories/dayflow_receiving_context_repository';
@@ -31,9 +32,11 @@ import { env } from '../config/env';
 import { createApp } from '../app';
 
 const roots: string[] = [];
+const receivingDatabases: Array<{db:Database.Database;previous:ReturnType<typeof setDb>}> = [];
 const CROSS_NOW = Date.parse('2026-10-05T00:01:00.000Z');
 afterEach(() => {
   vi.useRealTimers();
+  for(const owned of receivingDatabases.splice(0).reverse()){setDb(owned.previous?.open===false?null:owned.previous);if(owned.db.open)owned.db.close();}
   while (roots.length > 0) rmSync(roots.pop()!, { recursive: true, force: true });
 });
 
@@ -84,22 +87,21 @@ function consentedAuthority(): { store: DayflowConfigStore; ledger: MemoryLedger
 }
 
 function receivingDb(): Database.Database {
-  const db = new Database(':memory:');
-  db.exec(`CREATE TABLE agent_sessions (
-    id TEXT PRIMARY KEY, owner_user_id INTEGER, project_id TEXT, sdk_session_id TEXT,
-    parent_session_id TEXT, cwd TEXT, is_system INTEGER, category TEXT
-  );
-  CREATE TABLE agent_turn_dispatches (
-    id TEXT PRIMARY KEY, session_id TEXT, sdk_session_id TEXT, sdk_user_message_id TEXT,
-    route_authed INTEGER, outcome TEXT
-  );`);
-  installManagedWorkstreamContextSchema(db);
+  // The private-core final guard reads the real current local project catalog,
+  // not just the candidate manifest tables. Own that exact registered context.
+  const db = new Database(':memory:');db.pragma('foreign_keys=ON');runMigrations(db);
+  const cwd=mkdtempSync(join(tmpdir(),'dayflow-private-recipient-'));roots.push(cwd);
+  db.prepare("INSERT INTO users(id,name,email) VALUES(7,'Dayflow receiver','receiver@fixture.invalid')").run();
+  db.prepare(`INSERT INTO projects(id,name,cwd,owner_user_id,created_at)
+    VALUES('project:1','Actual private receiving workspace',?,7,?)`).run(cwd,new Date(CROSS_NOW).toISOString());
   db.prepare(`INSERT INTO agent_sessions
-    (id, owner_user_id, project_id, sdk_session_id, parent_session_id, cwd, is_system, category)
-    VALUES ('session:1', 7, 'project:1', 'sdk:1', NULL, '/safe/project', 0, 'chat')`).run();
+    (id,agent_kind,status,name,owner_user_id,project_id,sdk_session_id,parent_session_id,cwd,is_system,category)
+    VALUES('session:1','build','pending','Actual private receiver',7,'project:1','sdk:1',NULL,?,0,'chat')`).run(cwd);
   db.prepare(`INSERT INTO agent_turn_dispatches
-    (id, session_id, sdk_session_id, sdk_user_message_id, route_authed, outcome)
-    VALUES ('dispatch:1', 'session:1', 'sdk:1', 'user:1', 1, 'accepted')`).run();
+    (id,session_id,sdk_session_id,sdk_user_message_id,origin,requested_source,route_authed,outcome,created_at,updated_at)
+    VALUES('dispatch:1','session:1','sdk:1','user:1','ws_input','session',1,'accepted',?,?)`)
+    .run(new Date(CROSS_NOW).toISOString(),new Date(CROSS_NOW).toISOString());
+  receivingDatabases.push({db,previous:setDb(db)});
   return db;
 }
 
@@ -132,6 +134,9 @@ async function qualifiedProducerForCrossAuthority(records = [
     }),
     hasVerifiedBinding: () => true,
   };
+  // This helper preserves legacy account-scoped producer controls; current device grant is covered with the real canonical writer separately.
+  const legacyBinding = deriveDayflowQualificationBinding(config)!;
+  store.write({ ...config, sourceConsent: { schemaVersion: 1, ownerUserId: 7, projectId: 'project:1', authorizingSessionId: 'session:1', ...legacyBinding, consentGeneration: 'legacy:cross-authority', grantedAt: new Date(CROSS_NOW).toISOString() } });
   const authority = new DayflowPersistedQualificationAuthority(store, ledger, () => CROSS_NOW);
   const producer = new DayflowIntegrationService({
     source: fixtureSource as never,
@@ -152,7 +157,6 @@ async function qualifiedProducerForCrossAuthority(records = [
     journalVerifier: { verify: () => journal } as never,
     sourceForJournal: () => fixtureSource as never,
   });
-  producer.grantAuthenticatedSourceConsent({ ownerUserId: 7, projectId: 'project:1', authorizingSessionId: 'session:1' });
   const preview = await producer.previewDate('2026-10-05');
   await producer.commit(preview.token, preview.candidates.map((candidate) => candidate.candidateId));
   return { producer, store, ledger, authority };
@@ -497,18 +501,15 @@ describe('Dayflow authenticated shared composition', () => {
   });
 
   it('resolves consent only from the authenticated owner root chat and server project', () => {
-    const session = { id: 'session:1', ownerUserId: 7, projectId: 'project:1', parentSessionId: null, isSystem: false, category: 'chat' };
-    const project = { id: 'project:1', archivedAt: null };
+    const db=receivingDb(),sessions=new AgentSessionsRepository(),projects=new ProjectsRepository();
     const body = { schemaVersion: 1, action: 'grant', sessionId: 'session:1', projectId: 'project:1' };
-    expect(resolveAuthenticatedDayflowConsentScope(7, body,
-      { findById: () => session } as never, { findById: () => project } as never,
-    )).toMatchObject({ scope: { ownerUserId: 7, projectId: 'project:1', authorizingSessionId: 'session:1' } });
-    expect(resolveAuthenticatedDayflowConsentScope(8, body,
-      { findById: () => session } as never, { findById: () => project } as never,
-    )).toBeNull();
-    expect(resolveAuthenticatedDayflowConsentScope(7, { ...body, ownerUserId: 7 },
-      { findById: () => session } as never, { findById: () => project } as never,
-    )).toBeNull();
+    expect(sessions.findById('session:1')).toMatchObject({ownerUserId:7,projectId:'project:1',category:'chat'});
+    expect(projects.findById('project:1')).toMatchObject({ownerUserId:7,archivedAt:null});
+    try{
+      expect(resolveAuthenticatedDayflowConsentScope(7,body,sessions,projects)).toMatchObject({scope:{ownerUserId:7,projectId:'project:1',authorizingSessionId:'session:1'}});
+      expect(resolveAuthenticatedDayflowConsentScope(8,body,sessions,projects)).toBeNull();
+      expect(resolveAuthenticatedDayflowConsentScope(7,{...body,ownerUserId:7},sessions,projects)).toBeNull();
+    }finally{db.close();}
   });
 
   it('restores the scoped canonical projection after generic index rebuild without trusting null owner', async () => {
@@ -590,7 +591,7 @@ describe('Dayflow authenticated shared composition', () => {
       const verified = { context: { sdkSessionId: 'sdk:1', turnId: 'turn:1', agentName: 'agent:1', toolCallId: 'tool:1' }, arguments: { q: 'synthetic' } };
       const context = await receiver.resolve(auth, verified, 'rhythm_search_dayflow_activity');
       expect(context?.dispatchId).toBe('dispatch:1');
-      expect(requestedDirectory).toBe('/safe/project');
+      expect(requestedDirectory).toBe((db.prepare("SELECT cwd FROM agent_sessions WHERE id='session:1'").get() as {cwd:string}).cwd);
 
       const guard = new DayflowReceivingHistoryGuard({
         records,
@@ -693,7 +694,12 @@ describe('Dayflow authenticated shared composition', () => {
       }),
     });
     const result = service.search({ sessionToken: 'signed', user: { id: 7 } } as never, { trustedCall: {} });
+    // Observe early refusal rather than timing out before the intended final
+    // await. Every suspended attempt is released and joined before DB close.
+    void result.catch(()=>undefined);
     return {
+      reachFinalEngine:()=>Promise.race([finalEngineEntered.promise,result.then(()=>{throw new Error('Fixture settled before the actual final engine await');})]),
+      dispose:async()=>{finalEngineGate.resolve();await result.catch(()=>undefined);producer.dispose();if(db.open)db.close();},
       producer,
       db,
       result,
@@ -742,7 +748,7 @@ describe('Dayflow authenticated shared composition', () => {
   it('holds a real qualified producer admission when the live receiving tool is revoked during its final await', async () => {
     const stage = await beginCrossAuthorityRead();
     try {
-      await stage.finalEngineEntered.promise;
+      await stage.reachFinalEngine();
       stage.setEngineActive(false);
       stage.finalEngineGate.resolve();
 
@@ -757,15 +763,14 @@ describe('Dayflow authenticated shared composition', () => {
       expect(stage.db.prepare(`SELECT dayflow_context_nonreuse_code AS code FROM agent_sessions WHERE id='session:1'`).get())
         .toEqual({ code: 'dayflow_receiving_context_changed' });
     } finally {
-      stage.producer.dispose();
-      stage.db.close();
+      await stage.dispose();
     }
   });
 
   it('holds when authenticated source consent changes during the final live receiving await', async () => {
     const stage = await beginCrossAuthorityRead();
     try {
-      await stage.finalEngineEntered.promise;
+      await stage.reachFinalEngine();
       stage.producer.revokeAuthenticatedSourceConsent({ ownerUserId: 7, projectId: 'project:1', authorizingSessionId: 'session:2' });
       stage.finalEngineGate.resolve();
 
@@ -778,15 +783,14 @@ describe('Dayflow authenticated shared composition', () => {
       expect(stage.db.prepare(`SELECT dayflow_context_nonreuse_code AS code FROM agent_sessions WHERE id='session:1'`).get())
         .toEqual({ code: 'dayflow_receiving_context_changed' });
     } finally {
-      stage.producer.dispose();
-      stage.db.close();
+      await stage.dispose();
     }
   });
 
   it('admits useful fenced content when both actual current authorities remain unchanged', async () => {
     const stage = await beginCrossAuthorityRead();
     try {
-      await stage.finalEngineEntered.promise;
+      await stage.reachFinalEngine();
       stage.finalEngineGate.resolve();
 
       await expect(stage.result).resolves.toMatchObject({
@@ -805,8 +809,7 @@ describe('Dayflow authenticated shared composition', () => {
       expect(stage.db.prepare(`SELECT dayflow_context_nonreuse_code AS code FROM agent_sessions WHERE id='session:1'`).get())
         .toEqual({ code: null });
     } finally {
-      stage.producer.dispose();
-      stage.db.close();
+      await stage.dispose();
     }
   });
 
@@ -822,7 +825,7 @@ describe('Dayflow authenticated shared composition', () => {
           stage.events.push('queued-receiver-revoke');
         });
       });
-      await stage.finalEngineEntered.promise;
+      await stage.reachFinalEngine();
       stage.finalEngineGate.resolve();
 
       await expect(stage.result).resolves.toEqual({ schemaVersion: 1, status: 'unavailable', text: '', blocked: false });
@@ -833,8 +836,7 @@ describe('Dayflow authenticated shared composition', () => {
       expect(stage.db.prepare(`SELECT dayflow_context_nonreuse_code AS code FROM agent_sessions WHERE id='session:1'`).get())
         .toEqual({ code: 'dayflow_receiving_context_changed' });
     } finally {
-      stage.producer.dispose();
-      stage.db.close();
+      await stage.dispose();
     }
   });
 
@@ -854,7 +856,7 @@ describe('Dayflow authenticated shared composition', () => {
           stage.events.push('queued-source-revoke');
         });
       });
-      await stage.finalEngineEntered.promise;
+      await stage.reachFinalEngine();
       stage.finalEngineGate.resolve();
 
       await expect(stage.result).resolves.toEqual({ schemaVersion: 1, status: 'unavailable', text: '', blocked: false });
@@ -865,8 +867,7 @@ describe('Dayflow authenticated shared composition', () => {
       expect(stage.db.prepare(`SELECT dayflow_context_nonreuse_code AS code FROM agent_sessions WHERE id='session:1'`).get())
         .toEqual({ code: 'dayflow_receiving_context_changed' });
     } finally {
-      stage.producer.dispose();
-      stage.db.close();
+      await stage.dispose();
     }
   });
 });

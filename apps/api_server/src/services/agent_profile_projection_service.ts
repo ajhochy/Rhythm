@@ -31,6 +31,11 @@ import {
 } from '../repositories/agent_configs_repository';
 import {
   agentProfileFileExists,
+  readAgentProfileProjectionSnapshot,
+  renderAgentProfileContents,
+  agentProfileRenderInputs,
+  agentProfileProjectionBytesEquivalent,
+  type AgentProfileProjectionSnapshot,
   deleteAgentProfileFile,
   isProjectableAgentConfigIgnoringEnabled,
   writeAgentProfileFile,
@@ -238,4 +243,21 @@ export function projectAgentProfileAfterWrite(
     expectedRevision: config.revision ?? 0,
     cause,
   });
+}
+
+
+/** Observe an already completed exact CAS without starting a second file write. */
+export function recordAgentProfileCasProjection(profileId: string, expectedRevision: number,
+  exactFile: AgentProfileProjectionSnapshot): boolean {
+  if (env.dbClient === 'postgres') return false;
+  const current = new AgentConfigsRepository().getById(profileId);
+  if (!current || current.revision !== expectedRevision || exactFile.profileId !== profileId ||
+      JSON.stringify(readAgentProfileProjectionSnapshot(profileId)) !== JSON.stringify(exactFile)) return false;
+  if (!exactFile.file) return false;
+  const contents = Buffer.from(exactFile.file.bytesBase64, 'base64').toString('utf8');
+  if (!agentProfileProjectionBytesEquivalent(renderAgentProfileContents(current, contents, agentProfileRenderInputs(current)), contents)) return false;
+  recordProjection(profileId, { kind: 'projected', revision: expectedRevision, write: 'written' });
+  const row = getDb().prepare('SELECT file_projected_revision,projection_state FROM agent_profile_projections WHERE profile_id=?')
+    .get(profileId) as { file_projected_revision: number | null; projection_state: string } | undefined;
+  return row?.file_projected_revision === expectedRevision && row.projection_state === 'projected';
 }

@@ -1,96 +1,26 @@
-/**
- * D2.4 (#1434) — auto-revert with alert after all 3 repair attempts fail.
- *
- * Fires once D2.3's `runAutoRepairAsync` exhausts `MAX_REPAIR_ATTEMPTS` with
- * the guardrail still tripped. Restores the profile to its state BEFORE the
- * originally-applied proposal (`event.proposalId`) — undoing that change AND
- * every repair attempt on top of it — and records the full trail as an alert.
- *
- * ROOT-CAUSE FIX (#1434, second pass): restoration now routes through
- * `org_proposal_apply.ts`'s own `revertProposal` instead of hand-rolling the
- * `agentConfigFieldPatch` / `readAgentConfigField` / `projectAgentProfileAfterWrite`
- * sequence directly. The earlier design avoided `revertProposal` because its
- * `containsScopeBearingPayload` gate mis-detected EVERY refine-config
- * `changeJson` (`{configPatch:{agentConfigId,field,value}}`) as scope-bearing
- * — a bare `{agentConfigId, field, value}` object is itself detected as
- * scope-bearing regardless of its parent key — and refused every revert as
- * `'unsafe-legacy-scope'` before it could ever reach the real config-field
- * restore branch. That was a genuine bug IN `revertProposal`, not a reason to
- * bypass it: `revertProposal` now narrows past a genuinely validated
- * `configPatch` (`extractValidatedConfigPatch`, shared with
- * `org_proposal_apply_service.ts`'s apply-time preflight) before running the
- * scope-bearing check, so a real refine-config revert is no longer
- * misclassified. This service now reuses `revertProposal` directly, so both
- * the human `/revert` path (#857, `org_proposals_controller.ts`) and this
- * unattended auto-revert path share ONE config-field restore and ONE
- * whole-field-scope refusal (`UNSAFE_WHOLE_FIELD_SCOPE_FIELDS`) and can never
- * drift apart on either.
- *
- * `PostApplyEvent.preChangeSnapshotJson` — see its own doc comment — is
- * deliberately NOT the restoration source: it is documented as an opaque CAS
- * pointer, and `post_apply_events_repository.ts` runs it through
- * `redactSecrets` on write, same as `alert_payload_json`. `AgentOrgProposal.
- * beforeSnapshotJson` (what `revertProposal` actually restores from) is never
- * redacted (only `post_apply_events_repository.ts` calls `redactSecrets`;
- * `agent_org_proposals_repository.ts` does not), so it is the safe,
- * byte-exact restoration source. Using the (redacted) `preChangeSnapshotJson`
- * to restore a field would risk writing the literal string "[redacted]" into
- * a live agent_config if that field's prior value had ever looked
- * secret-shaped — a real hazard, just not one this service hits, because it
- * never restores from that column.
- *
- * CAS / drift detection: the proposal state machine only allows
- * `applied -> measuring` (never `applied -> reverted` directly — see
- * `ALLOWED_TRANSITIONS` in agent_org_proposals_repository.ts), and
- * `revertProposal` itself does not perform that hop (it expects a proposal
- * already sitting at a revertable status). This service therefore still
- * transitions `applied -> measuring` itself, with `expectedRevision` set to
- * the proposal's own revision (the SAME optimistic-concurrency primitive
- * `OrgProposalsController.approve()` and D2.3's `claimAppliedWithSnapshotAsync`
- * use) — the CAS drift check for issue-1434-c2. If the original proposal is
- * no longer sitting at `applied` (e.g. a human already reverted it via
- * org_proposals_controller, or the unrelated org-optimizer measure sweep
- * picked it up first) the pre-check below refuses, or the CAS transition
- * itself throws, and this records `revert_failed` with conflict details
- * instead of silently clobbering whatever state it is actually in. Only once
- * that hop commits does `revertProposal` run the actual restore (or refusal)
- * and the final `measuring -> reverted` transition.
- *
- * SECURITY (#1434 fix, still enforced): a whole-field revert of
- * `allowedMcpsJson` / `allowedSkillsJson` / `corePermissionsJson` — a
- * whole-field `ConfigFieldSnapshot` for one of those fields can't tell a safe
- * rollback apart from clobbering a LATER operator edit to that same
- * allowlist — is refused. This is no longer a separate check duplicated in
- * this file: `revertProposal` itself now returns `'unsafe-legacy-scope'` for
- * exactly this case (via its own `UNSAFE_WHOLE_FIELD_SCOPE_FIELDS` branch),
- * so the guarantee is enforced once, at the shared source, not re-implemented
- * here.
- *
- * ROOT-CAUSE FIX (second pass, independent review): `revertProposal`'s
- * `isConfigFieldSnapshot` branch now ALSO does config-VALUE-level CAS
- * (`compareAndSetConfigField`, org_proposal_apply.ts) whenever the snapshot
- * carries `expectedAppliedValue` — every snapshot this service's repair
- * proposals write does. The live `agent_configs` field is restored to
- * `priorValue` ONLY if it still equals the exact value the repair/apply
- * landed; a later operator (or another automation) edit to the SAME field
- * during monitoring is detected and refused (`'conflict'` from
- * `revertProposal`, surfaced here as `revert_failed`) rather than silently
- * overwritten. Legacy snapshots written before this field existed fall back
- * to the prior unconditional restore — there is no safe CAS target for them.
- */
+import { orgProposalRollbackAvailability } from '../security/org_proposal_rollback_authority';
+/** D2 passive regression feedback. Diagnosis may queue a repair; neither a
+ * historical apply nor exhausted repairs authorize an automatic restore.
+ * Human-held observed failures retain the original fingerprint trail and
+ * feed the same durable, deduplicated trust/notification ledgers. */
 
 import { createHash } from 'node:crypto';
+import { env } from '../config/env';
+import { getDb } from '../database/db';
+import { agentOrgProposalFromJson, agentOrgProposalToJson } from '../models/agent_org_proposal';
+import { AgentOrgExperimentsRepository } from '../repositories/agent_org_experiments_repository';
+import { PromotionTrustStateRepository } from '../repositories/promotion_trust_state_repository';
+import { redactSecrets } from './run_outcome_service';
 import { logger } from '../utils/logger';
 import { AgentConfigsRepository } from '../repositories/agent_configs_repository';
 import { AgentOrgProposalsRepository } from '../repositories/agent_org_proposals_repository';
 import { NotificationsRepository } from '../repositories/notifications_repository';
 import { PostApplyEventsRepository } from '../repositories/post_apply_events_repository';
 import { UsersRepository } from '../repositories/users_repository';
-import { parseRepairProposalIds, type PostApplyEvent, type PostApplyRevertStatus } from '../models/post_apply_event';
+import { isHeldPostApplyRegression, parseRepairProposalIds, type PostApplyEvent, type PostApplyRevertStatus } from '../models/post_apply_event';
 import type { AgentOrgProposal } from '../models/agent_org_proposal';
 import {
   isConfigFieldSnapshot,
-  revertProposal,
   type ConfigFieldSnapshot,
   type RevertConfigFieldOverride,
   type RevertOutcome,
@@ -109,7 +39,7 @@ export interface RunAutoRevertAsyncOptions {
   };
 }
 
-export type AutoRevertOutcome = 'reverted' | 'revert_failed' | 'not-tripped';
+export type AutoRevertOutcome = 'awaiting-human' | 'reverted' | 'revert_failed' | 'not-tripped';
 
 export interface RunAutoRevertAsyncResult {
   outcome: AutoRevertOutcome;
@@ -274,19 +204,41 @@ function buildAlertPayload(
     repairAttempts: repairTrail,
     revert,
     generatedAt: new Date().toISOString(),
+    observedRegression: { version: 1, source: 'post-apply-guardrail', eventId: event.id, proposalId: event.proposalId, profileId: event.profileId },
   });
 }
 
-async function recordOutcome(
-  eventsRepo: PostApplyEventsRepository,
-  event: PostApplyEvent,
-  revertStatus: PostApplyRevertStatus,
-  alertPayloadJson: string,
-): Promise<PostApplyEvent> {
-  return (await eventsRepo.updateStatusAsync(event.proposalId, { revertStatus, alertPayloadJson })) ?? {
-    ...event,
-    revertStatus,
-    alertPayloadJson,
+/** Captured before the first asynchronous lookup. All writes below bind the
+ * same SQLite connection and exact durable material, never a latest-ID rebase. */
+function capturePostApplyFeedbackContext(event: PostApplyEvent) {
+  if (env.dbClient !== 'sqlite') throw new Error('post-apply-feedback-local-only');
+  const db = getDb();
+  const read = (table: string, id: string) => db.prepare(`SELECT * FROM ${table} WHERE id=?`).get(id) as Record<string, unknown> | undefined;
+  let eventRaw = read('agent_org_post_apply_events', event.id);
+  const proposalRaw = read('agent_org_proposals', event.proposalId);
+  const targetRaw = read('agent_configs', event.profileId);
+  const repairs = parseRepairProposalIds(event.repairProposalIdsJson).map(id => [id, read('agent_org_proposals', id)] as const);
+  const stable = (value: unknown) => JSON.stringify(value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value);
+  const same = (a: unknown, b: unknown) => stable(a) === stable(b);
+  const camel = (row: Record<string, unknown>) => Object.fromEntries(Object.entries(row).map(([key,value]) => [key.replace(/_([a-z])/g, (_all, c: string) => c.toUpperCase()), value]));
+  if (!eventRaw || !proposalRaw || !targetRaw || !same(camel(eventRaw), event)) throw new Error('post-apply-feedback-stale-input');
+  const original = agentOrgProposalFromJson(camel(proposalRaw));
+  const assertCurrent = () => {
+    if (env.dbClient !== 'sqlite' || getDb() !== db || !same(read('agent_org_post_apply_events', event.id), eventRaw) ||
+      !same(read('agent_org_proposals', event.proposalId), proposalRaw) || !same(read('agent_configs', event.profileId), targetRaw) ||
+      repairs.some(([id,row]) => !same(read('agent_org_proposals', id), row))) throw new Error('post-apply-feedback-context-retired');
+  };
+  return { db, original, assertCurrent,
+    recordHeld(alert: string) {
+      const next = { ...eventRaw!, revert_status: 'revert_failed', alert_payload_json: redactSecrets(alert), updated_at: new Date().toISOString() };
+      db.transaction(() => {
+        assertCurrent();
+        db.prepare('UPDATE agent_org_post_apply_events SET revert_status=?,alert_payload_json=?,updated_at=? WHERE id=?')
+          .run(next.revert_status, next.alert_payload_json, next.updated_at, event.id);
+        const before = eventRaw; eventRaw = next;
+        try { assertCurrent(); } catch (error) { eventRaw = before; throw error; }
+      })();
+    },
   };
 }
 
@@ -323,10 +275,15 @@ async function reconcileFeedbackAfterSuccessfulAutoRevert(
   proposal: AgentOrgProposal | null,
   proposalId: string,
   options: RunAutoRevertAsyncOptions,
+  context: ReturnType<typeof capturePostApplyFeedbackContext>,
 ): Promise<void> {
   let trustState;
   try {
-    trustState = await (options.postCommit?.recordTrustCountersAsync ?? recordTrustCountersAsync)();
+    context.assertCurrent();
+    trustState = await (options.postCommit?.recordTrustCountersAsync ?? recordTrustCountersAsync)({
+      experimentsRepo: new AgentOrgExperimentsRepository(context.db), trustStateRepo: new PromotionTrustStateRepository(context.db),
+      assertCurrent: context.assertCurrent });
+    context.assertCurrent();
   } catch {
     logger.warn(`[auto-revert] trust refresh failed for proposal '${proposalId}'`);
     return;
@@ -340,7 +297,9 @@ async function reconcileFeedbackAfterSuccessfulAutoRevert(
     logger.warn(`[auto-revert] regression alert deferred for proposal '${proposalId}' outcome=proposal-missing`);
     return;
   }
+  context.assertCurrent();
   const recipientUserId = await resolveRegressionRecipientAsync(proposal);
+  context.assertCurrent();
   if (recipientUserId === null) {
     logger.warn(`[auto-revert] regression alert deferred for proposal '${proposalId}' outcome=no-recipient`);
     return;
@@ -353,8 +312,11 @@ async function reconcileFeedbackAfterSuccessfulAutoRevert(
         new NotificationService(new NotificationsRepository()).notifyAutoPromotionDisabledDueToRegressionAsync(
           proposalId,
           userId,
+          context.assertCurrent,
         ));
+    context.assertCurrent();
     await notify(proposalId, recipientUserId);
+    context.assertCurrent();
   } catch {
     // D2 post-commit semantics: delivery is best-effort and safe to retry;
     // never include an underlying error string because it can contain data.
@@ -371,159 +333,25 @@ export async function runAutoRevertAsync(
   event: PostApplyEvent,
   options: RunAutoRevertAsyncOptions = {},
 ): Promise<RunAutoRevertAsyncResult> {
-  // A terminal revert never repeats the target mutation. It still re-enters
-  // D4.6 reconciliation so a process crash or transient trust/notification
-  // failure cannot leave a known regression fail-open forever.
-  if (event.revertStatus === 'reverted') {
-    const proposals = options.proposalsRepo ?? new AgentOrgProposalsRepository();
-    let proposal: AgentOrgProposal | null = null;
-    try {
-      proposal = await proposals.findByIdAsync(event.proposalId);
-    } catch {
-      logger.warn(`[auto-revert] feedback proposal lookup failed for proposal '${event.proposalId}'`);
-    }
-    await reconcileFeedbackAfterSuccessfulAutoRevert(proposal, event.proposalId, options);
-    return { outcome: 'not-tripped', event };
-  }
-
-  // `revert_failed` is deliberately retryable: D2 resumes a blocked
-  // profile-file projection without repeating the value write.
-  if (
-    event.guardrailStatus !== 'tripped' ||
-    event.revertStatus === 'not_needed'
-  ) {
-    return { outcome: 'not-tripped', event };
-  }
-
-  const proposals = options.proposalsRepo ?? new AgentOrgProposalsRepository();
-  const configs = options.configsRepo ?? new AgentConfigsRepository();
-  const events = options.eventsRepo ?? new PostApplyEventsRepository();
-
+  if (event.guardrailStatus !== 'tripped' || event.revertStatus === 'not_needed') return { outcome: 'not-tripped', event };
+  const context = capturePostApplyFeedbackContext(event);
+  const proposals = options.proposalsRepo ?? new AgentOrgProposalsRepository(context.db);
   const originalProposal = await proposals.findByIdAsync(event.proposalId);
-  const repairTrail = await buildRepairTrail(event, proposals);
-
-  const fail = async (conflict: Record<string, unknown>): Promise<RunAutoRevertAsyncResult> => {
-    const alertPayloadJson = buildAlertPayload(event, originalProposal, repairTrail, {
-      outcome: 'revert_failed',
-      conflict,
-    });
-    const updated = await recordOutcome(events, event, 'revert_failed', alertPayloadJson);
-    logger.warn(`[auto-revert] revert_failed for proposal '${event.proposalId}'`);
-    return { outcome: 'revert_failed', event: updated, conflict };
-  };
-
-  if (!originalProposal) {
-    return await fail({ reason: 'original-proposal-missing', proposalId: event.proposalId });
+  context.assertCurrent();
+  if (!originalProposal || JSON.stringify(agentOrgProposalToJson(originalProposal)) !== JSON.stringify(agentOrgProposalToJson(context.original)))
+    throw new Error('post-apply-feedback-proposal-mismatch');
+  if (event.revertStatus === 'reverted' || isHeldPostApplyRegression(event)) {
+    await reconcileFeedbackAfterSuccessfulAutoRevert(originalProposal, event.proposalId, options, context);
+    return { outcome: 'not-tripped', event };
   }
-  if (!originalProposal.beforeSnapshotJson) {
-    return await fail({ reason: 'no-before-snapshot', proposalId: event.proposalId });
-  }
-  if (originalProposal.status !== 'applied' && originalProposal.status !== 'measuring') {
-    // The only status this proposal should be in for the whole monitor ->
-    // repair -> revert lifecycle. Anything else means it drifted away
-    // (human revert, an unrelated measure sweep, etc.) while repairs ran.
-    return await fail({
-      reason: 'proposal-status-drifted',
-      expectedStatus: 'applied-or-measuring',
-      actualStatus: originalProposal.status,
-      proposalId: event.proposalId,
-    });
-  }
-
-  // The state machine only allows applied -> measuring (never applied ->
-  // reverted directly) — this transition IS the CAS drift check: any
-  // concurrent status/revision change on this exact row throws here.
-  let measuring = originalProposal.status === 'measuring' ? originalProposal : null;
-  if (!measuring) {
-    try {
-      measuring = await proposals.updateStatusAsync(
-        originalProposal.id,
-        'measuring',
-        undefined,
-        originalProposal.revision,
-      );
-    } catch {
-      return await fail({
-        reason: 'proposal-cas-conflict',
-        proposalId: event.proposalId,
-      });
-    }
-  }
-  if (!measuring) {
-    return await fail({ reason: 'original-proposal-vanished', proposalId: event.proposalId });
-  }
-
-  // Delegate the actual restore (or refusal) + the final
-  // measuring -> reverted transition to the codebase's own generic revert
-  // primitive — the SAME config-field restore and SAME whole-field-scope
-  // refusal (UNSAFE_WHOLE_FIELD_SCOPE_FIELDS) the human /revert path (#857)
-  // uses, so the two paths can never drift apart on either.
-  let configFieldOverride: RevertConfigFieldOverride | undefined;
-  try {
-    const originalSnapshot = JSON.parse(originalProposal.beforeSnapshotJson);
-    if (isConfigFieldSnapshot(originalSnapshot)) {
-      const effective = await resolveEffectiveAppliedValue(event, originalSnapshot, proposals);
-      if (effective !== undefined) configFieldOverride = { expectedCurrentValue: effective };
-    }
-  } catch {
-    // best-effort only — revertProposal falls back to the original
-    // snapshot's own expectedAppliedValue (or the legacy unconditional
-    // restore) if this can't be computed.
-  }
-  const outcome: RevertOutcome = await revertProposal(
-    measuring,
-    { proposalsRepo: proposals, configsRepo: configs },
-    undefined,
-    configFieldOverride,
-  );
-
-  if (outcome === 'unsafe-legacy-scope') {
-    // #1434 security fix, still enforced — now inside revertProposal itself
-    // (UNSAFE_WHOLE_FIELD_SCOPE_FIELDS): a whole-field revert of
-    // allowedMcpsJson/allowedSkillsJson/corePermissionsJson can't tell a
-    // safe rollback apart from clobbering a LATER operator edit, so it's
-    // refused before any write. Best-effort field name for the conflict
-    // detail; the refusal itself already happened inside revertProposal.
-    let field: string | undefined;
-    try {
-      const snapshot = JSON.parse(originalProposal.beforeSnapshotJson);
-      if (isConfigFieldSnapshot(snapshot)) field = snapshot.field;
-    } catch {
-      // best-effort detail only — the outcome itself doesn't depend on this.
-    }
-    return await fail({ reason: 'unsafe-legacy-scope', field, proposalId: event.proposalId });
-  }
-  if (outcome !== 'reverted') {
-    // 'skipped' (unparseable/unsupported snapshot or change_json) or
-    // 'conflict' — either a genuine CAS mismatch (the plain ConfigFieldSnapshot
-    // path, or the scope-delta-v2 path) OR, since the D2 post-apply lifecycle
-    // repair fix, a config-field restore that landed in the database but
-    // whose profile-file projection is not yet settled
-    // (landConfigFieldWithProjection, org_proposal_apply.ts) — either way,
-    // nothing durable was terminalized; record it and stop. The proposal is
-    // still sitting at `measuring` (revertProposal never reached its own
-    // terminal `reverted` transition), so this is always consistent with
-    // `revert_failed` here — never `reverted` + `revert_failed`.
-    return await fail({ reason: `revert-${outcome}`, proposalId: event.proposalId });
-  }
-
-  // ROOT-CAUSE FIX (D2 post-apply lifecycle repair, finding #3): this used to
-  // ALSO re-read the live field here and fail independently if it didn't
-  // match — a SEPARATE verification running AFTER revertProposal had already
-  // committed its own `measuring -> reverted` transition. That left a window
-  // (revertProposal's internal awaits) where a genuine concurrent edit could
-  // land between revertProposal's own write and this external check, which
-  // would then report `revert_failed` for a proposal ALREADY marked
-  // `reverted` — a directly contradictory durable state. revertProposal's
-  // `isConfigFieldSnapshot` branch now performs the value CAS AND the
-  // projection-settlement check itself, BEFORE its own terminal transition
-  // (see `landConfigFieldWithProjection`), so by the time `outcome === 'reverted'`
-  // is observed here, verification has already happened, in the same
-  // synchronous span as the write. No parallel restore/verify path is
-  // hand-rolled here anymore.
-  const alertPayloadJson = buildAlertPayload(event, originalProposal, repairTrail, { outcome: 'reverted' });
-  const updated = await recordOutcome(events, event, 'reverted', alertPayloadJson);
-  await reconcileFeedbackAfterSuccessfulAutoRevert(originalProposal, event.proposalId, options);
-  logger.info(`[auto-revert] reverted proposal '${event.proposalId}' (profile '${event.profileId}')`);
-  return { outcome: 'reverted', event: updated };
+  const repairTrail = await buildRepairTrail(event, proposals); context.assertCurrent();
+  const availability = orgProposalRollbackAvailability(originalProposal);
+  const conflict = { reason: 'human-approval-required', adapterReason: availability.reason, proposalId: event.proposalId };
+  const alertPayloadJson = buildAlertPayload(event, originalProposal, repairTrail, { outcome: 'revert_failed', conflict });
+  context.recordHeld(alertPayloadJson);
+  const updated = await new PostApplyEventsRepository(context.db).findByProposalIdAsync(event.proposalId);
+  context.assertCurrent();
+  if (!updated || !isHeldPostApplyRegression(updated)) throw new Error('post-apply-feedback-record-missing');
+  await reconcileFeedbackAfterSuccessfulAutoRevert(originalProposal, event.proposalId, options, context);
+  return { outcome: 'awaiting-human', event: updated, conflict };
 }

@@ -351,7 +351,7 @@ function unavailablePort(reason: CoordinatorPortUnavailableReason): DayflowCoord
 }
 
 function sameQualificationScope(left: DayflowQualificationScope, right: DayflowQualificationScope): boolean {
-  return left.ownerUserId === right.ownerUserId && left.projectId === right.projectId &&
+  return left.deviceWide === right.deviceWide && left.ownerUserId === right.ownerUserId && left.projectId === right.projectId &&
     left.namespace === right.namespace && left.sourceInstance === right.sourceInstance &&
     left.consentGeneration === right.consentGeneration &&
     left.configurationGeneration === right.configurationGeneration;
@@ -542,7 +542,7 @@ async function readQualifiedCoordinatorEnvelope(
     return unavailablePort('source_unavailable');
   }
   if (!before) return { kind: 'not_configured' };
-  if (before.scope.ownerUserId !== input.ownerUserId || before.scope.projectId !== input.projectId) {
+  if (!before.scope.deviceWide && (before.scope.ownerUserId !== input.ownerUserId || before.scope.projectId !== input.projectId)) {
     return unavailablePort('authorization_unavailable');
   }
   let rawPage: unknown;
@@ -565,7 +565,7 @@ async function readQualifiedCoordinatorEnvelope(
     return unavailablePort('source_unavailable');
   }
   if (!after || !sameCurrentScope(before, after)) return unavailablePort('authorization_unavailable');
-  if (after.scope.ownerUserId !== input.ownerUserId || after.scope.projectId !== input.projectId) {
+  if (!after.scope.deviceWide && (after.scope.ownerUserId !== input.ownerUserId || after.scope.projectId !== input.projectId)) {
     return unavailablePort('authorization_unavailable');
   }
   const page = qualifiedReferencePage(rawPage);

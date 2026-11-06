@@ -652,7 +652,7 @@ describe('issue-853-c2: a tool used ONLY interactively is no longer wrongly prop
 });
 
 describe('issue-853-c3: the #821 functional guard still refuses to keep a prune of a now-exercised tool', () => {
-  it('measureProposal reverts a prune-scope proposal when the broadened resolver reports the removed tool as exercised via an interactive mcp_role session', async () => {
+  it('measureProposal holds a prune-scope restore for human review when the broadened resolver reports the removed tool as exercised via an interactive mcp_role session', async () => {
     // Bug this catches: if the mcp_role join were reverted (or never added),
     // org_proposal_measure's functional guard would see an EMPTY exercised
     // set for this profile (no scheduled-task sessions exist at all here),
@@ -731,15 +731,16 @@ describe('issue-853-c3: the #821 functional guard still refuses to keep a prune 
     try {
       // No `deps.exercisedTools` override: the default path must fetch the
       // catalog, resolve raw callables canonically, and fail the guard.
-      await expect(measureProposal(proposal)).resolves.toBe('reverted');
+      await expect(measureProposal(proposal)).resolves.toBe('awaiting-human');
     } finally {
       ready.mockRestore();
       listMcp.mockRestore();
     }
 
     const updated = await proposalsRepo.findByIdAsync(proposal.id);
-    expect(updated?.status).toBe('reverted');
-    expect(updated?.measureReason ?? '').toMatch(/functional guard failed/i);
+    expect(updated?.status).toBe('measuring');
+    expect(updated?.measureReason ?? '').toMatch(/^\[human-rollback-held\].*functional guard failed/i);
+    expect(configsRepo.getById(config.id)?.allowedMcpsJson).toBe(snapshot.expectedAppliedValue);
   });
 
   it('leaves a scope proposal measuring when exercised telemetry is unavailable', async () => {
@@ -1261,7 +1262,7 @@ describe('W2 P1-3: partial coverage preserves an already-proven positive at the 
   });
 
   it.each(['unreadable-before-success', 'success-before-unreadable'] as const)(
-    '%s retains the successful gitnexus call and measurement reverts the removal',
+    '%s retains the successful gitnexus call and measurement holds restoration for human review',
     async (order) => {
       // Bug this catches: returning on the first unreadable row made positive
       // evidence depend on persistence order. A defect may block negative
@@ -1366,11 +1367,16 @@ describe('W2 P1-3: partial coverage preserves an already-proven positive at the 
         dedupKey: `prune-scope:${config.id}:gitnexus:${order}`,
       });
       const outcome = await measureProposal(proposal, { exercisedTools: async () => telemetry });
-      expect(outcome).toBe('reverted');
-      expect((await proposalsRepo.findByIdAsync(proposal.id))?.status).toBe('reverted');
-      expect(JSON.parse(new AgentConfigsRepository().getById(config.id)!.allowedMcpsJson!)).toEqual([
-        'gitnexus',
-      ]);
+      expect(outcome).toBe('awaiting-human');
+      const held = await proposalsRepo.findByIdAsync(proposal.id);
+      expect(held?.status).toBe('measuring');
+      expect(held?.measureReason).toMatch(/^\[human-rollback-held\].*functional guard failed/i);
+      expect(held?.beforeSnapshotJson).toBe(JSON.stringify(snapshot));
+      expect(new AgentConfigsRepository().getById(config.id)!.allowedMcpsJson).toBe(snapshot.expectedAppliedValue);
+      // Resolver evidence survives both persistence orders; a second passive sweep is idempotent.
+      const heldRevision = held!.revision;
+      expect(await measureProposal(held!, { exercisedTools: async () => telemetry })).toBe('awaiting-human');
+      expect((await proposalsRepo.findByIdAsync(proposal.id))?.revision).toBe(heldRevision);
     },
   );
 });

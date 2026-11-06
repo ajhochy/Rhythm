@@ -4,6 +4,7 @@
  * Only post-apply measurement/finalization are no-ops: this is the source
  * approval boundary, not an engine/model or HTTP approval-card test.
  */
+import { createOrgProposalApplicationHuman, type OrgProposalApplicationHuman } from './helpers/org_proposal_application_human';
 import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -15,6 +16,7 @@ import type { AgentSkillsRepository as SkillsRepository } from '../repositories/
 import type { AgentOrgProposalsRepository as ProposalsRepository } from '../repositories/agent_org_proposals_repository';
 
 type Proposal = Awaited<ReturnType<ProposalsRepository['createAsync']>>;
+type ProposalApplier = import('../services/org_proposal_apply_service').ProposalApplier;
 
 // Registers its private-root hook first. Never resolve the real user skill dir.
 const managedRoot = useTempManagedSkillsRoot('org-refine-approval');
@@ -39,7 +41,7 @@ let registerAllProposalAppliers: typeof import('../services/org_proposal_applier
 let validateProposalChange: typeof import('../services/org_proposal_apply_service').validateProposalChange;
 let applyApprovedProposalAsync: typeof import('../services/org_proposal_apply_service').applyApprovedProposalAsync;
 let applyProposal: typeof import('../services/org_proposal_apply_service').applyProposal;
-let registerProposalValidator: typeof import('../services/org_proposal_apply_service').registerProposalValidator;
+let registerProposalApplier: typeof import('../services/org_proposal_apply_service').registerProposalApplier;
 let resetProposalPluginsForTests: typeof import('../services/org_proposal_apply_service').resetProposalPluginsForTests;
 let skills: SkillsRepository;
 let proposals: ProposalsRepository;
@@ -71,7 +73,7 @@ beforeAll(async () => {
   ({ registerAllProposalAppliers } = await import('../services/org_proposal_appliers_wiring'));
   ({
     validateProposalChange, applyApprovedProposalAsync, applyProposal,
-    registerProposalValidator, resetProposalPluginsForTests,
+    registerProposalApplier, resetProposalPluginsForTests,
   } = await import('../services/org_proposal_apply_service'));
 });
 
@@ -80,7 +82,7 @@ afterAll(() => {
   if (suiteRoot) rmSync(suiteRoot, { recursive: true, force: true });
 });
 
-beforeEach(() => {
+beforeEach(async () => {
   ownedRoot = mkdtempSync(join(tmpdir(), 'org-refine-approval-env-'));
   savedPerTestEnv = new Map(perTestEnv.map((name) => [name, process.env[name]]));
   process.env.RHYTHM_LEGACY_MANAGED_SKILLS_DIR = join(ownedRoot, 'legacy-skills');
@@ -96,10 +98,12 @@ beforeEach(() => {
   skills = new AgentSkillsRepository(db);
   proposals = new AgentOrgProposalsRepository(db);
   resetProposalPluginsForTests();
+  human = await createOrgProposalApplicationHuman(1);
   registerAllProposalAppliers();
 });
 
 afterEach(() => {
+  human?.restore();
   resetProposalPluginsForTests();
   if (db) {
     setDb(previousDb);
@@ -137,9 +141,10 @@ function current(skillId: string, name: string, file: string) {
   };
 }
 
-async function approve(proposal: Proposal) {
+async function approve(proposal: Proposal, reviewedAuthority?: Awaited<ReturnType<OrgProposalApplicationHuman['authority']>>) {
   return applyApprovedProposalAsync({
     proposal, decidedByUserId: 1, proposalsRepo: proposals,
+    authority: reviewedAuthority ?? await human.authority(proposal),
     // Keep the source approval/applier path real; avoid model/monitor dispatch.
     finalizePostApply: async () => null,
     measure: async () => 'skipped',
@@ -160,10 +165,11 @@ describe.sequential('refine-skill approval preserves the submitted skill preimag
 
   it('refuses a later file-only edit without changing DB, file, or proposal state', async () => {
     const f = await ownedProposal('file-only');
+    const reviewedAuthority = await human.authority(f.proposal);
     writeManagedSkill({ name: f.name, description: 'Owned summary fixture', body: f.concurrent });
     const before = current(f.skill.id, f.name, f.file);
     expect((await validateProposalChange(f.proposal)).valid).toBe(false);
-    expect((await approve(f.proposal)).kind).toBe('conflict');
+    await expect(approve(f.proposal, reviewedAuthority)).rejects.toMatchObject({ statusCode: 409 });
     expect(current(f.skill.id, f.name, f.file)).toEqual(before);
     expect((await proposals.findByIdAsync(f.proposal.id))?.status).toBe('proposed');
   });
@@ -183,11 +189,12 @@ describe.sequential('refine-skill approval preserves the submitted skill preimag
 
   it('refuses a later DB and managed-file edit without overwriting either', async () => {
     const f = await ownedProposal('db-and-file');
+    const reviewedAuthority = await human.authority(f.proposal);
     skills.update(f.skill.id, { body: f.concurrent });
     writeManagedSkill({ name: f.name, description: 'Owned summary fixture', body: f.concurrent });
     const before = current(f.skill.id, f.name, f.file);
     expect((await validateProposalChange(f.proposal)).valid).toBe(false);
-    expect((await approve(f.proposal)).kind).toBe('conflict');
+    await expect(approve(f.proposal, reviewedAuthority)).rejects.toMatchObject({ statusCode: 409 });
     expect(current(f.skill.id, f.name, f.file)).toEqual(before);
     expect((await proposals.findByIdAsync(f.proposal.id))?.status).toBe('proposed');
   });
@@ -195,16 +202,28 @@ describe.sequential('refine-skill approval preserves the submitted skill preimag
   it('rechecks at the applier when the target changes after a valid decision', async () => {
     const f = await ownedProposal('after-validation');
     expect((await validateProposalChange(f.proposal)).valid).toBe(true);
-    // Test seam deliberately returns a valid decision while editing the file.
-    // The registered real applier must independently refuse the later bytes.
-    registerProposalValidator('refine-skill', () => {
-      writeManagedSkill({ name: f.name, description: 'Owned summary fixture', body: f.concurrent });
-      return { valid: true };
+    // Change bytes only after the real human proof and durable approved claim,
+    // immediately before invoking the actual registered target writer.
+    const actualAppliers = new Map<string, ProposalApplier>();
+    registerAllProposalAppliers({
+      registerProposalApplier: (kind, applier) => { actualAppliers.set(kind, applier); },
+      registerProposalValidator: () => {},
     });
-    await expect(applyProposal(f.proposal)).rejects.toMatchObject({ statusCode: 409 });
+    const actual = actualAppliers.get('refine-skill');
+    if (!actual) throw new Error('Actual refine-skill applier required');
+    let reachedActualApplier = false;
+    registerProposalApplier('refine-skill', async claimed => {
+      reachedActualApplier = true;
+      writeManagedSkill({ name: f.name, description: 'Owned summary fixture', body: f.concurrent });
+      return actual(claimed);
+    });
+    await expect(approve(f.proposal)).rejects.toMatchObject({ statusCode: 409 });
+    expect(reachedActualApplier).toBe(true);
     const after = current(f.skill.id, f.name, f.file);
     expect(after.dbBody).toBe(f.original);
     expect(after.fileBytes.toString('utf8')).toContain(f.concurrent);
-    expect((await proposals.findByIdAsync(f.proposal.id))?.status).toBe('proposed');
+    expect((await proposals.findByIdAsync(f.proposal.id))?.status).toBe('failed');
   });
 });
+
+let human: OrgProposalApplicationHuman;

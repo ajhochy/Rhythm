@@ -286,9 +286,9 @@ export function createMobileGatewayRouter(dependencies: MobileGatewayRouterDepen
   router.get(
     '/projects',
     requireMobileDevice(getPairingService),
-    (_req, res, next) => {
+    (req, res, next) => {
       try {
-        res.json({ projects: listMobileProjects() });
+        res.json({ projects: listMobileProjects(undefined, req.mobileDevice!.userId) });
       } catch (error) {
         next(error instanceof AppError ? error : AppError.internal());
       }

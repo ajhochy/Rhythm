@@ -97,7 +97,7 @@ function makeReq(
   params: Record<string, string> = {},
   body: Record<string, unknown> = {},
 ): Request {
-  return { params, body, headers: {} } as unknown as Request;
+  return { params, body, headers: {}, header: () => undefined } as unknown as Request;
 }
 
 function makeRes(): {

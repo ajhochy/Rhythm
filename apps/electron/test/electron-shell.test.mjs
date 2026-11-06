@@ -21,8 +21,9 @@ let saveDialog = async () => ({ canceled: true });
 
 // Execute the real main module; replace only host boundaries, never its flag/lifecycle logic.
 // No Electron child, network, screenshot writes, or real runtime ownership in this check.
-async function interactiveRuntime(argv, userData = '/fixture/interactive-user-data', selectDirectory = async () => ({ canceled: true, filePaths: [] }), autoQuit = true, qualification = null) {
-  const calls = [], windows = [], handlers = new Map(), paths = new Map();
+async function interactiveRuntime(argv, userData = '/fixture/interactive-user-data', selectDirectory = async () => ({ canceled: true, filePaths: [] }), autoQuit = true, qualification = null, isolation = null) {
+  const calls = [], windows = [], handlers = new Map(), paths = new Map(), events = new Map();
+  let smokeNetworkFilter;
   const apiBase = qualification ? 'http://127.0.0.1:4098' : 'http://127.0.0.1:4001';
   const actor = qualification ? { fixtureRoot: qualification.fixtureRoot, ownerUserId: 7,
     token: 'a'.repeat(64), sandboxPorts: { api: 4098, engine: 4097, gateway: 4099, relay: 4100 } } : null;
@@ -37,7 +38,7 @@ async function interactiveRuntime(argv, userData = '/fixture/interactive-user-da
   });
   if (manifestPath) processBoundary.env.RHYTHM_QUALIFICATION_FIXTURE_MANIFEST = manifestPath;
   const app = Object.assign(new EventEmitter(), {
-    isPackaged: true, setPath: (key, value) => paths.set(key, value), getPath: (key) => paths.get(key) ?? '/default-user-data',
+    isPackaged: true, setPath: (key, value) => paths.set(key, value), getPath: (key) => { isolation?.calls.push(['getPath', key]); return paths.get(key) ?? '/default-user-data'; },
     requestSingleInstanceLock: () => { calls.push(['lock', paths.get('userData')]); return true; },
     isReady: () => false, whenReady: async () => {}, getVersion: () => 'test',
     quit: () => calls.push('quit'), exit: (code) => calls.push(['exit', code]),
@@ -60,7 +61,7 @@ async function interactiveRuntime(argv, userData = '/fixture/interactive-user-da
     }
     static fromWebContents(contents) { return windows.find((window) => window.webContents === contents) ?? null; }
     isDestroyed() { return false; }
-    async loadURL(url) { this.url = url; this.webContents.emit('did-finish-load'); reportWindowReady(); }
+    async loadURL(url) { isolation?.calls.push('load-window'); this.url = url; this.webContents.emit('did-finish-load'); reportWindowReady(); }
   }
   const file = new URL('../src/main.mjs', import.meta.url);
   const context = createContext({ process: processBoundary, URL, Response, console,
@@ -85,7 +86,10 @@ async function interactiveRuntime(argv, userData = '/fixture/interactive-user-da
       return target;
     }
     let values;
-    if (name === 'electron') values = { app, BrowserWindow: Window, ipcMain: { on() {}, handle: (key, fn) => handlers.set(key, fn) }, net: {}, Notification: {}, protocol: { registerSchemesAsPrivileged() {}, handle() {} }, safeStorage: { isEncryptionAvailable: () => false }, session: { defaultSession: Object.assign(new EventEmitter(), { setPermissionRequestHandler() {} }) }, shell: { openExternal: async (url) => calls.push(['openExternal', url]) }, dialog: { showOpenDialog: selectDirectory, showSaveDialog: (...args) => (qualification?.showSaveDialog ?? saveDialog)(...args), showErrorBox: () => calls.push('ownership-error'), showMessageBox: async () => { calls.push('migration'); return { response: 1 }; } } };
+    if (name === 'electron') values = { app, BrowserWindow: Window, ipcMain: { on: (key, handler) => events.set(key, handler), handle: (key, fn) => handlers.set(key, fn) }, net: { fetch: async (url) => { let response; smokeNetworkFilter?.({ url, method: 'GET' }, (value) => { response = value; }); if (response?.cancel) throw new Error('Fixture session cancelled request'); throw new Error('Unexpected Electron net request'); } }, Notification: {}, protocol: { registerSchemesAsPrivileged() {}, handle() {} }, safeStorage: { isEncryptionAvailable: () => { isolation?.calls.push('safe-storage'); return false; } }, session: { defaultSession: Object.assign(new EventEmitter(), { setPermissionRequestHandler() {}, webRequest: { onBeforeRequest: (handler) => { smokeNetworkFilter = handler; isolation?.calls.push('network-filter'); if (isolation) isolation.networkFilter = handler; } } }) }, shell: { openExternal: async (url) => calls.push(['openExternal', url]) }, dialog: { showOpenDialog: selectDirectory, showSaveDialog: (...args) => (qualification?.showSaveDialog ?? saveDialog)(...args), showErrorBox: () => calls.push('ownership-error'), showMessageBox: async () => { calls.push('migration'); return { response: 1 }; } } };
+    else if (isolation && name === './human-approval-main-signer.mjs') values = { capability: async () => { isolation.calls.push('signer'); throw new Error('unexpected signer'); }, signDecision: async () => { isolation.calls.push('signer'); throw new Error('unexpected signer'); } };
+    else if (isolation && name === './native-dayflow-production-host.mjs') values = { RHYTHM_BUNDLE_IDENTIFIER: 'com.ajhochhalter.rhythm', registerNativeDayflowProductionHost: (options) => { isolation.native = options; return { bindWindow() {}, windowReady() {}, runModal: (run) => run(), startNotifications: () => isolation.calls.push('native-notifications'), dispose() {}, disposeCurrent() {} }; } };
+    else if (isolation && name === './colony-host.mjs') values = { registerColonyHost: (options) => { isolation.colony = options; return { activateProfile: async () => isolation.calls.push('activate-colony'), dispose() {} }; } };
     else if (name === './agent-server.mjs') values = { AgentServerService: Server, AGENT_SERVER_BASE_URL: apiBase,
       AGENT_SERVER_ENGINE_PORT: actor ? 4097 : 4096, electronDbPath: () => '/fixture/electron.db',
       legacyFlutterDbPath: () => '/fixture/legacy.db', loadQualificationSyntheticActor: () => actor };
@@ -94,6 +98,7 @@ async function interactiveRuntime(argv, userData = '/fixture/interactive-user-da
     else if (actor && name === './colony-host.mjs') values = { registerColonyHost: () => ({ activateProfile: async () => {}, dispose: async () => {} }) };
     else {
       values = { ...await import(name.startsWith('.') ? new URL(name, file).href : name) };
+      if (isolation && name === 'node:os') values.userInfo = () => { isolation.calls.push('os-user-info'); return { homedir: '/forbidden/native-home' }; };
       if (name === 'node:fs') {
         values.existsSync = (path) => path !== '/fixture/electron.db';
         if (actor) values.readFileSync = (path) => {
@@ -119,7 +124,7 @@ async function interactiveRuntime(argv, userData = '/fixture/interactive-user-da
     app.emit('before-quit', { preventDefault: () => calls.push('prevent-quit') });
     await new Promise((done) => setImmediate(done));
   }
-  return { app, calls, windows, handlers, paths, processBoundary };
+  return { app, calls, windows, handlers, paths, processBoundary, events };
 }
 
 test('interactive-runtime-c1: interactive smoke keeps the visible normal route', async () => {
@@ -667,3 +672,47 @@ function spawnElectron(args, userData, overrides = {}) {
       child.on('close', (code) => resolvePromise({ code, stdout, stderr }));
     });
 }
+
+// Regression: a constructed-but-unstarted local runtime admitted the real signer in --smoke.
+test('SMI02: actual smoke main denies signer/restart/OAuth and never discovers native home or notifications', async () => {
+  const isolation = { calls: [], networkFilter: null, native: null, colony: null };
+  const r = await interactiveRuntime(['--smoke'], '/fixture/isolated-smoke-user-data', undefined, false, null, isolation);
+  const contents = r.windows[0].webContents;
+  const event = { sender: contents, senderFrame: contents.mainFrame };
+  assert.ok(!r.calls.includes('construct'), 'smoke must have no local runtime authority object');
+  assert.ok(isolation.networkFilter, 'session egress filter must be installed before load');
+  assert.ok(isolation.calls.indexOf('network-filter') < isolation.calls.indexOf('load-window'));
+  assert.ok(!isolation.calls.includes('os-user-info'));
+  assert.ok(!isolation.calls.includes('safe-storage'));
+  let denied;
+  isolation.networkFilter({ url: 'http://127.0.0.1:4001/health', method: 'GET' }, (value) => { denied = value; });
+  assert.deepEqual(denied, { cancel: true });
+  await assert.rejects(r.handlers.get('rhythm:human-approval:capability')(event), /runtime_unowned/);
+  await assert.rejects(r.handlers.get('rhythm:human-approval:sign-decision')(event, {
+    approvalId: 'p', status: 'approved', decisionNonce: 'org_0_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', payloadDigest: 'a'.repeat(64),
+  }), /runtime_unowned/);
+  assert.equal((await r.handlers.get('rhythm:agent-server:restart')(event)).reason, 'runtime_unowned');
+  assert.throws(() => r.handlers.get('rhythm:auth:google-sign-in')(event), /smoke_native_unavailable/);
+  r.app.emit('will-finish-launching');
+  assert.ok(!isolation.calls.includes('native-notifications'));
+  assert.ok(!isolation.calls.includes('signer'));
+  assert.ok(!isolation.calls.some((item) => Array.isArray(item) && item[0] === 'getPath' && item[1] === 'home'));
+  assert.equal(isolation.native.isSupported(), false);
+  assert.equal(isolation.native.dataRoot, '/fixture/isolated-smoke-user-data/df');
+  assert.equal(isolation.colony.home, '/fixture/isolated-smoke-user-data/home');
+  assert.equal(isolation.colony.ownsHost(event), false);
+  assert.equal(isolation.colony.ownsSettingsHost(event), false);
+});
+
+// Actual Electron net and Chromium still load the built application/preload in the original smoke.
+test('SMI04: actual Electron smoke proves session-level cancellation before loading renderer', async () => {
+  const result = await smoke();
+  assert.deepEqual(result.smokeIsolation, { networkProbeBlocked: true, runtimeOwned: false });
+});
+
+test('SMI03: external/native smoke flags cannot replace the closed unit-smoke admission', async () => {
+  for (const flag of ['--live-smoke', '--profile-security-smoke', '--colony-smoke']) {
+    await assert.rejects(interactiveRuntime(['--smoke', flag], '/fixture/isolated-smoke-user-data', undefined, false,
+      null, { calls: [] }), /smoke_external_runtime_unavailable/);
+  }
+});

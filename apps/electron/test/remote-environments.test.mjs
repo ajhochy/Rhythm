@@ -221,7 +221,8 @@ test('the kill switch disables every handler and makes no network call even with
 test('subscribe streams chunks to the caller and stop() ends the stream', async () => {
   const encoder = new TextEncoder();
   let aborted = false;
-  const grant = { hostId: 'host-1', deviceId: 'device-1', deviceToken: 'super-secret-device-token', gatewayBaseUrl: 'https://relay.example.invalid' };
+  const setup = makeCustody({ fetchFn: async () => jsonResponse(201, CONNECT_PAYLOAD) });
+  await setup.custody.connect('host-1');
   const streamed = [];
   const withGrant = createRemoteEnvironmentsCustody({
     fetchFn: async (_url, init) => {
@@ -229,7 +230,7 @@ test('subscribe streams chunks to the caller and stop() ends the stream', async 
       return { ok: true, status: 200, body: (async function* () { yield encoder.encode('data: {"type":"session.status"}\n\n'); })() };
     },
     getProductionApiBase: () => 'https://api.example.invalid', getSessionToken: () => 'main-session-token',
-    loadEncrypted: async () => Buffer.from(`enc:${JSON.stringify(grant)}`), saveEncrypted: async () => {}, clearEncrypted: async () => {},
+    loadEncrypted: setup.store.loadEncrypted, saveEncrypted: async () => {}, clearEncrypted: async () => {},
     safeStorage: fakeSafeStorage, env: {},
   });
   const result = await withGrant.subscribe('ses_1', (chunk) => streamed.push(chunk));
@@ -309,4 +310,147 @@ test('registerRemoteEnvironments forwards a natural stream end (not just an expl
   await subscribe({ sender: contents, senderFrame: contents.mainFrame }, 'ses_1');
   onEnd(); // the relay/uplink dropped the connection on its own, no unsubscribe was called
   assert.deepEqual(contents.sent.at(-1), ['remote-env:sse-end', { sessionId: 'ses_1' }]);
+});
+
+// Bug: the old attempt's end/unsubscribe used only sessionId and stopped its replacement.
+test('remote attempt identity fences late stop/end/chunk and preserves HTTP terminal status', async () => {
+  const contents = fakeWebContents(), ipcMain = fakeIpcMain(), attempts = [];
+  const custody = { subscribe: async (_id, chunk, end) => { const a = {chunk,end,stops:0}; attempts.push(a); return {state:'ok',stop:()=>{a.stops++;}}; } };
+  registerRemoteEnvironments({ipcMain,getWindow:()=>({webContents:contents,isDestroyed:()=>false}),custody});
+  const event={sender:contents,senderFrame:contents.mainFrame};
+  const sub=ipcMain.handlers.get('remote-env:subscribe'), unsub=ipcMain.handlers.get('remote-env:unsubscribe');
+  await sub(event,'same','attempt1'); await sub(event,'same','attempt2');
+  const count=contents.sent.length; attempts[0].end(); attempts[0].chunk('old'); await unsub(event,'same','attempt1');
+  assert.equal(contents.sent.length,count); assert.equal(attempts[1].stops,0);
+  attempts[1].chunk('new'); assert.deepEqual(contents.sent.at(-1),['remote-env:sse-chunk',{sessionId:'same',attemptId:'attempt2',chunk:'new'}]);
+  await unsub(event,'same','attempt2'); assert.equal(attempts[1].stops,1);
+  custody.subscribe=async()=>({state:'error',status:403});
+  assert.deepEqual(await sub(event,'same','attempt3'),{state:'error',status:403});
+});
+
+test('pending old same-session subscribe completion cannot replace new attempt or survive navigation', async () => {
+  const contents=fakeWebContents(), ipcMain=fakeIpcMain(); let release,oldStops=0,newStops=0;
+  const pending=new Promise(r=>{release=r;}); let calls=0;
+  const custody={subscribe:async()=>++calls===1?pending:{state:'ok',stop:()=>{newStops++;}}};
+  registerRemoteEnvironments({ipcMain,getWindow:()=>({webContents:contents,isDestroyed:()=>false}),custody});
+  const event={sender:contents,senderFrame:contents.mainFrame},sub=ipcMain.handlers.get('remote-env:subscribe');
+  const old=sub(event,'same','old'); await sub(event,'same','new'); release({state:'ok',stop:()=>{oldStops++;}}); await old;
+  assert.equal(oldStops,1); assert.equal(newStops,0);
+  await ipcMain.handlers.get('remote-env:unsubscribe')(event,'same','new'); assert.equal(newStops,1);
+  let finish; custody.subscribe=async()=>new Promise(r=>{finish=r;}); const navigating=sub(event,'same','navigating');
+  contents.mainFrame={url:'https://foreign.invalid'}; finish({state:'ok',stop:()=>{oldStops++;}}); await navigating;
+  assert.equal(oldStops,2);
+});
+
+test('late old grant HTTP 401 cannot revoke newly connected environment', async () => {
+  let finish; const pending=new Promise(r=>{finish=r;}); let connects=0;
+  const {custody}=makeCustody({fetchFn:async(url)=>String(url).endsWith('/connect')?jsonResponse(201,{...CONNECT_PAYLOAD,hostId:`host_${++connects}`}):pending});
+  await custody.connect('host_1'); const request=custody.request({method:'GET',path:'/mobile-gateway/health'});
+  await Promise.resolve(); await custody.connect('host_2'); finish(jsonResponse(401,{}));
+  assert.equal((await request).state,'not_connected');
+});
+
+test('main auth switch retires late connection grant and blocks former account request', async () => {
+  let token='synthetic_a',finish; const store=grantStore();
+  const custody=createRemoteEnvironmentsCustody({getProductionApiBase:()=> 'https://relay.invalid',getSessionToken:()=>token,
+    ...store,safeStorage:fakeSafeStorage,env:{},fetchFn:async()=>new Promise(r=>{finish=r;})});
+  const pending=custody.connect('host_1'); token='synthetic_b'; finish(jsonResponse(201,CONNECT_PAYLOAD));
+  assert.equal((await pending).state,'signed_out');
+  assert.equal((await custody.request({method:'GET',path:'/mobile-gateway/health'})).state,'not_connected');
+});
+
+test('persisted grant restores only for the exact authenticated account binding; legacy unbound grant is held', async () => {
+  const setup=makeCustody({fetchFn:async()=>jsonResponse(201,CONNECT_PAYLOAD)});await setup.custody.connect('host-1');
+  for(const [token,bytes] of [['different_synthetic_account',setup.store.raw],['main-session-token',Buffer.from(`enc:${JSON.stringify(CONNECT_PAYLOAD)}`)]]) {
+    let requests=0;const custody=createRemoteEnvironmentsCustody({fetchFn:async()=>{requests++;return jsonResponse(200,[]);},
+      getProductionApiBase:()=> 'https://api.example.invalid',getSessionToken:()=>token,
+      loadEncrypted:async()=>bytes,saveEncrypted:async()=>{},clearEncrypted:async()=>{},safeStorage:fakeSafeStorage,env:{}});
+    assert.equal((await custody.request({method:'GET',path:'/mobile-gateway/health'})).state,'not_connected');assert.equal(requests,0);
+  }
+});
+
+test('canonical response byte ceiling cancels actual reader and reports held history', async () => {
+  let cancelled=0,reads=0;
+  const setup=makeCustody({fetchFn:async(url)=>String(url).endsWith('/connect')?jsonResponse(201,CONNECT_PAYLOAD):{
+    ok:true,status:200,body:{getReader:()=>({read:async()=>({done:false,value:new Uint8Array(1024*1024)}),cancel:async()=>{cancelled++;},releaseLock(){reads++;}})},headers:{get:()=>null}}});
+  await setup.custody.connect('host-1');const result=await setup.custody.request({method:'GET',path:'/mobile-gateway/opencode/session/s1/message'});
+  assert.equal(result.state,'history_limit');assert.equal(cancelled,1);assert.equal(reads,1);
+});
+
+test('request admitted before async grant load cannot execute against a later environment', async () => {
+  let finishLoad; const loading=new Promise(r=>{finishLoad=r;}); const forwarded=[];
+  const custody=createRemoteEnvironmentsCustody({getProductionApiBase:()=> 'https://api.invalid',getSessionToken:()=> 'synthetic',
+    loadEncrypted:()=>loading,saveEncrypted:async()=>{},clearEncrypted:async()=>{},safeStorage:fakeSafeStorage,env:{},
+    fetchFn:async(url)=>{forwarded.push(String(url));return jsonResponse(201,CONNECT_PAYLOAD);}});
+  const old=custody.request({method:'POST',path:'/mobile-gateway/opencode/session/same/prompt_async',body:{messageID:'old'}});
+  await custody.connect('new_host'); finishLoad(null);
+  assert.equal((await old).state,'not_connected');assert.equal(forwarded.length,1);assert.ok(forwarded[0].endsWith('/connect'));
+});
+
+test('terminal canonical denial keeps its status without reading an error body', async () => {
+  const setup=makeCustody({fetchFn:async(url)=>String(url).endsWith('/connect')?jsonResponse(201,CONNECT_PAYLOAD):{
+    ok:false,status:403,text:async()=>{throw new Error('must not read private/error body');}}});
+  await setup.custody.connect('host-1');
+  assert.deepEqual(await setup.custody.request({method:'GET',path:'/mobile-gateway/opencode/session/s1/message'}),{state:'ok',status:403,body:''});
+});
+
+// Real custody with the same asynchronous save/clear contract used by main.mjs.
+// Only storage and HTTP are inert; generation checks, envelope load, connect, disconnect
+// and restarted request admission all execute the production implementation.
+function delayedGrantPersistenceFixture() {
+  let stored = null, saves = 0, clears = 0, release, started;
+  const firstSaveStarted = new Promise(resolve => { started = resolve; });
+  const firstSaveRelease = new Promise(resolve => { release = resolve; });
+  const forwarded = [];
+  const settings = {
+    getProductionApiBase: () => 'https://api.example.invalid',
+    getSessionToken: () => 'synthetic-stable-account',
+    loadEncrypted: async () => stored,
+    saveEncrypted: async bytes => {
+      if (++saves === 1) { started(); await firstSaveRelease; }
+      stored = bytes;
+    },
+    clearEncrypted: async () => { clears++; stored = null; },
+    safeStorage: fakeSafeStorage, env: {},
+    fetchFn: async url => {
+      const value = String(url), match = value.match(/\/mobile-environments\/([^/]+)\/connect$/);
+      if (match) return jsonResponse(201, { ...CONNECT_PAYLOAD, hostId: match[1], gatewayBaseUrl: `https://${match[1]}.relay.example.invalid` });
+      forwarded.push(value); return jsonResponse(200, []);
+    },
+  };
+  return {
+    custody: createRemoteEnvironmentsCustody(settings), firstSaveStarted, release,
+    restart: () => createRemoteEnvironmentsCustody(settings), forwarded,
+    get stored() { return stored; }, get clears() { return clears; },
+  };
+}
+const flushGrantPersistence = async () => { for (let i = 0; i < 25; i++) await Promise.resolve(); };
+
+test('completed disconnect cannot be resurrected by a delayed prior encrypted save after restart', async () => {
+  const f = delayedGrantPersistenceFixture();
+  const connecting = f.custody.connect('host-old'); await f.firstSaveStarted;
+  const disconnecting = f.custody.disconnect(); await flushGrantPersistence();
+  const clearsBeforeRelease = f.clears;
+  f.release();
+  const [oldResult] = await Promise.all([connecting, disconnecting]);
+  assert.equal(oldResult.state, 'signed_out');
+  const result = await f.restart().request({ method: 'GET', path: '/mobile-gateway/health' });
+  assert.equal(result.state, 'not_connected', 'the exact same account cannot restore the disconnected grant');
+  assert.equal(f.stored, null);
+  assert.equal(f.forwarded.length, 0, 'no retired Device grant is dispatched after restart');
+  assert.equal(clearsBeforeRelease, 0, 'clear waits for an already admitted save');
+  assert.equal(f.clears, 1);
+});
+
+test('delayed older connection save cannot replace the newer connection persisted envelope', async () => {
+  const f = delayedGrantPersistenceFixture();
+  const oldConnect = f.custody.connect('host-old'); await f.firstSaveStarted;
+  const newConnect = f.custody.connect('host-new'); await flushGrantPersistence();
+  f.release();
+  const [oldResult, newResult] = await Promise.all([oldConnect, newConnect]);
+  assert.equal(oldResult.state, 'signed_out');
+  assert.equal(newResult.state, 'connected'); assert.equal(newResult.environmentId, 'host-new');
+  const result = await f.restart().request({ method: 'GET', path: '/mobile-gateway/health' });
+  assert.equal(result.state, 'ok');
+  assert.deepEqual(f.forwarded, ['https://host-new.relay.example.invalid/relay/mobile-gateway/health']);
 });

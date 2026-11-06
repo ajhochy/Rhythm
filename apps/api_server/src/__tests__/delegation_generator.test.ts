@@ -16,7 +16,9 @@
  *    were smuggled into change_json.
  */
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { writeAgentProfileFile } from '../services/opencode_agent_writer';
+vi.mock('../services/opencode_engine', () => ({ opencodeClient: { isReady: false, hasOwnedEngine: false, reloadConfig: vi.fn(async () => true) } }));
 import Database from 'better-sqlite3';
 
 import { runMigrations } from '../database/migrations';
@@ -27,6 +29,9 @@ import { revertProposal } from '../services/org_proposal_apply';
 import { classifyProposalRisk } from '../services/org_risk_classifier';
 import type { ProposalApplier } from '../services/org_proposal_apply_service';
 
+import { createHumanApplierFixture, type HumanApplierFixture } from './helpers/org_proposal_human_applier_fixture';
+let humanFixture: HumanApplierFixture;
+
 function makeDb() {
   const db = new Database(':memory:');
   db.pragma('foreign_keys = ON');
@@ -34,9 +39,13 @@ function makeDb() {
   return db;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   setDb(makeDb());
+  humanFixture = await createHumanApplierFixture();
+  await humanFixture.registerAll();
 });
+
+afterEach(() => { humanFixture?.dispose(); vi.unstubAllEnvs(); });
 
 describe('issue-825-c1: a redo/abandon signal produces one HIGH-risk grant-delegation proposal', () => {
   it('targets the manager config and names the specialist id to add in change_json', async () => {
@@ -306,6 +315,8 @@ describe('issue-825-c4: apply-time re-validation of auth + depth (not just propo
         label: `Specialist ${kind}`,
         icon: 'code',
       });
+      vi.stubEnv('VITEST', ''); vi.stubEnv('NODE_ENV', 'development');
+      expect(writeAgentProfileFile(configsRepo.getById(manager.id)!)).toBe('written');
       const appliers: Record<string, ProposalApplier> = {};
       registerDelegationApplier(
         { registerProposalApplier: (registeredKind, applier) => (appliers[registeredKind] = applier) },
@@ -341,7 +352,9 @@ describe('issue-825-c4: apply-time re-validation of auth + depth (not just propo
         updatedAt: new Date().toISOString(),
       };
 
-      const result = await appliers[kind](proposal);
+      humanFixture.registerProposalApplier(kind, appliers[kind]);
+      const reviewed = await humanFixture.persist(proposal);
+      const result = await humanFixture.apply(reviewed);
       expect(result.postApplyTarget).toEqual({ profileId: manager.id, changeType: 'tool' });
       expect(JSON.parse(result.beforeSnapshotJson!)).toEqual({
         agentConfigId: manager.id,
@@ -351,18 +364,12 @@ describe('issue-825-c4: apply-time re-validation of auth + depth (not just propo
       expect(configsRepo.getById(manager.id)?.allowedDelegatesJson).not.toBe(priorValue);
 
       const proposalsRepo = new AgentOrgProposalsRepository();
-      const measuring = await proposalsRepo.createAsync({
-        id: proposal.id,
-        kind,
-        risk: 'high',
-        status: 'measuring',
-        title: proposal.title,
-        dedupKey: proposal.dedupKey,
-        targetRef: proposal.targetRef,
-        changeJson,
-        beforeSnapshotJson: result.beforeSnapshotJson,
-      });
-      expect(await revertProposal(measuring, { proposalsRepo, configsRepo })).toBe('reverted');
+      await proposalsRepo.updateStatusAsync(proposal.id, 'measuring');
+      const measuring = (await proposalsRepo.findByIdAsync(proposal.id))!;
+      // Intentionally remains an unmet positive until the exact delegation
+      // rollback adapter supports this snapshot (including a real NULL prior).
+      const rollbackAuthority = await humanFixture.human.rollbackAuthority(measuring);
+      expect(await revertProposal(measuring, { proposalsRepo, configsRepo, rollbackAuthority })).toBe('reverted');
       expect(configsRepo.getById(manager.id)?.allowedDelegatesJson).toBe(priorValue);
     },
   );
@@ -410,7 +417,9 @@ describe('issue-825-c4: apply-time re-validation of auth + depth (not just propo
       updatedAt: new Date().toISOString(),
     };
 
-    const result = await appliers['grant-delegation'](proposal);
+    humanFixture.registerProposalApplier('grant-delegation', appliers['grant-delegation']);
+    const reviewed = await humanFixture.persist(proposal);
+    const result = await humanFixture.apply(reviewed);
     expect((result as { beforeSnapshotJson?: string }).beforeSnapshotJson).toBeTruthy();
 
     const updated = repo.getById(manager.id);
@@ -463,7 +472,9 @@ describe('issue-825-c4: apply-time re-validation of auth + depth (not just propo
       updatedAt: new Date().toISOString(),
     };
 
-    expect(() => appliers['grant-delegation'](tamperedProposal)).toThrow();
+    humanFixture.registerProposalApplier('grant-delegation', appliers['grant-delegation']);
+    const reviewed = await humanFixture.persist(tamperedProposal);
+    await expect(humanFixture.apply(reviewed)).rejects.toThrow();
 
     const unchanged = repo.getById(manager.id);
     expect(unchanged!.allowedDelegatesJson).toBeNull();
@@ -515,7 +526,9 @@ describe('issue-825-c4: apply-time re-validation of auth + depth (not just propo
       updatedAt: new Date().toISOString(),
     };
 
-    expect(() => appliers['grant-delegation'](proposal)).toThrow();
+    humanFixture.registerProposalApplier('grant-delegation', appliers['grant-delegation']);
+    const reviewed = await humanFixture.persist(proposal);
+    await expect(humanFixture.apply(reviewed)).rejects.toThrow();
     const unchanged = repo.getById(manager.id);
     expect(unchanged!.allowedDelegatesJson).toBeNull();
   });

@@ -1,8 +1,10 @@
+import { holdOrgDecision, pauseHeldApprovalUntilRetired } from './helpers/org-human-review';
+import { observeOrgReviewOwner } from './helpers/org-human-review';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { test as unverified } from '@playwright/test';
-import { test, expect, API, ObservedApi, expectedRevision, responseFor, assertResponse, expectRetiredProposalApprovalConflict } from './feature-test';
+import { test, expect, API, expectedRevision, responseFor, assertResponse, expectRetiredProposalApprovalConflict } from './feature-test';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
 import { evaluationCanonicalJson, evaluationDigest } from '../../../api_server/src/services/org_evaluation_integrity';
 import { createDeterministicOrgEvaluationFixture } from './helpers/org-evaluation-deterministic-fixture';
@@ -75,8 +77,8 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
   expect(loan && loan.issuedAt <= Date.now() && loan.stopAt - Date.now() >= 300_000 &&
     loan.stopAt <= loan.expires - 1_200_000 && loan.stopAt - loan.issuedAt <= 600_000,
   'UNVERIFIED: a fresh bounded real-model loan is required before any writes').toBe(true);
-  const token = readFileSync(actor.tokenPath, 'utf8');
-  const api = new ObservedApi(API, { authorization: `Bearer ${token}` });
+  const observedOwner = await observeOrgReviewOwner(page, manifest);
+  const api = observedOwner.api;
   expect(await api.json<{ user: { id: number } }>('/auth/me')).toMatchObject({ user: { id: manifest.ownerUserId } });
   expect(realpathSync(manifest.dbPath)).toBe(manifest.dbPath);
   const Database = requireApi('better-sqlite3') as new (path: string) => WritableDb;
@@ -110,6 +112,7 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
   let settingsWritten = false;
   let createdProfile = false;
   let seededRows = false;
+  let pausedApproval: Awaited<ReturnType<typeof pauseHeldApprovalUntilRetired>> | undefined;
   let reviewerTaskId: string | null = null;
   let revisionRequestId: string | null = null;
   let seededProof: NonNullable<Proposal['preReviewEvaluation']> | null = null;
@@ -260,6 +263,8 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
     await assertResponse(await loaded, 'GET', '/agent-org-proposals', 200);
     await page.getByTestId(`proposal-${proposalId}`).click();
     await expect(page.getByTestId(`proposal-revise-${proposalId}`)).toBeVisible();
+    const heldBeforeRevision = await holdOrgDecision(page, manifest, proposalId, 'approve');
+    pausedApproval = await pauseHeldApprovalUntilRetired(page, heldBeforeRevision);
     await page.getByTestId(`proposal-revise-${proposalId}`).click();
     const dialog = page.getByTestId('proposal-revise-dialog');
     await dialog.getByLabel('Revision note').fill(reviewerNote);
@@ -292,12 +297,8 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
       completed_at: null, dispatched_at: null }]);
 
     expectRetiredProposalApprovalConflict(proposalId, manifest.ownerUserId);
-    const oldApproval = await api.fetch(`/agent-org-proposals/${proposalId}/approve`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ expectedEvaluationId: approvalProof.evaluationId,
-        originalHash: approvalProof.originalHash, finalCandidateHash: approvalProof.finalCandidateHash }),
-    });
-    expect(oldApproval.status, 'the retired evaluated proposal must be permanently non-approvable').toBe(409);
+    const oldApproval = await pausedApproval.finish();
+    expect(oldApproval.status(), 'the retired evaluated proposal must be permanently non-approvable').toBe(409);
 
     const schedules = await api.json<Schedule[]>('/agent-schedules');
     const seededReviewer = schedules.find(schedule => schedule.name === 'Org Reviewer' && schedule.agentConfigId === 'org-reviewer');
@@ -408,6 +409,7 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
     primaryError = error;
     throw error;
   } finally {
+    await pausedApproval?.abort();
     const cleanupErrors: string[] = [];
     try {
       const db = openFixtureDb();

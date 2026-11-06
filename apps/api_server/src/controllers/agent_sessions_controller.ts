@@ -1,4 +1,5 @@
 import os from 'os';
+import { getDb } from '../database/db';
 import path from 'path';
 import { readFileSync, existsSync } from 'fs';
 import type { NextFunction, Request, Response } from 'express';
@@ -13,9 +14,10 @@ import {
 } from '../repositories/agent_configs_repository';
 import { AgentScheduledTasksRepository } from '../repositories/agent_scheduled_tasks_repository';
 import { ProjectsRepository } from '../repositories/projects_repository';
+import { canReadWorkspaceSession, canonicalWorkspaceDirectory, privateWorkspaceProjectForDirectory, requireWorkspacePathUse, requireWorkspaceProject, workspaceProjectActorId } from '../security/workspace_project_access';
 import { TasksRepository } from '../repositories/tasks_repository';
 import { localOperatorUserId } from '../services/local_operator';
-import type { AgentKind, CreateAgentSessionDto, PermissionMode, SessionScope } from '../models/agent_session';
+import type { AgentKind, AgentSession, CreateAgentSessionDto, PermissionMode, SessionScope } from '../models/agent_session';
 import {
   asOpenCodeAgentId,
   asRhythmProfileId,
@@ -388,6 +390,35 @@ async function resolveCurrentMcpAppBinding(
   });
 }
 
+function assertWorkspaceSessionCurrent(id: string, req: Request): AgentSession {
+  const session = repo.findById(id);
+  if (!session || !canReadWorkspaceSession(session, workspaceProjectActorId(req))) throw AppError.notFound('AgentSession');
+  return session;
+}
+
+/** Raw SDK child IDs are not authority to read another root's private history. */
+async function assertWorkspaceSdkRead(sdkId: string, req: Request, expectedParentSdkId?: string): Promise<void> {
+  if (env.dbClient !== 'sqlite') return;
+  const projects = new ProjectsRepository();
+  if (!projects.list({ includeArchived: true }).some(project => project.ownerUserId != null)) return;
+  const actor = workspaceProjectActorId(req), seen = new Set<string>();
+  let current: string | undefined = sdkId;
+  let sawParent = expectedParentSdkId === undefined;
+  for (let depth = 0; current && depth < 32 && !seen.has(current); depth++) {
+    seen.add(current); if (current === expectedParentSdkId) sawParent = true;
+    const local = repo.findBySdkSessionId(current);
+    if (local) {
+      if (!sawParent || actor === undefined || local.ownerUserId !== actor || !canReadWorkspaceSession(local, actor)) throw AppError.notFound('AgentSession');
+      return;
+    }
+    const info = await opencodeClient.getSession(current);
+    if (!info || info.id !== current) throw AppError.notFound('AgentSession');
+    if (info.directory) requireWorkspacePathUse(info.directory, actor);
+    current = info.parentID;
+  }
+  throw AppError.notFound('AgentSession');
+}
+
 export class AgentSessionsController {
   /**
    * OPC-M4-4 — GET /agent-sessions/agents
@@ -616,7 +647,9 @@ export class AgentSessionsController {
         const page = parentId === undefined ? listPage(options) : listChildrenPage(parentId, options);
         // Resumables are already represented in the paged catalog. Do not append
         // the legacy unbounded/global resumable list to explicit query responses.
-        res.json({ ...page, resumable: [] });
+        const userId = workspaceProjectActorId(req);
+        res.json({ ...page, sessions: page.sessions.filter(session => canReadWorkspaceSession(session, userId)),
+          ancestors: page.ancestors.filter(session => canReadWorkspaceSession(session, userId)), resumable: [] });
         return;
       }
       const projectIdParam = req.query.projectId;
@@ -656,7 +689,9 @@ export class AgentSessionsController {
         sessions = repo.listAll(100, { ...archiveOpts, scope });
       }
       const resumable = archivedOnly ? [] : repo.listResumable(ownerUserId);
-      res.json({ sessions, resumable });
+      const userId = workspaceProjectActorId(req);
+      res.json({ sessions: sessions.filter(session => canReadWorkspaceSession(session, userId)),
+        resumable: resumable.filter(session => canReadWorkspaceSession(session, userId)) });
     } catch (err) {
       next(err);
     }
@@ -737,9 +772,36 @@ export class AgentSessionsController {
   }
 
   async create(req: Request, res: Response, next: NextFunction): Promise<void> {
+    let privateSetupSessionId: string | null = null;
     try {
       const body = req.body as Record<string, unknown>;
       const { taskId, taskTitle, cwd, name } = body;
+      const projectUserId = workspaceProjectActorId(req);
+      const requestedWorkspaceCwd = typeof cwd === 'string' && cwd.trim() ? canonicalWorkspaceDirectory(expandHome(cwd.trim())) : null;
+      if (requestedWorkspaceCwd) requireWorkspacePathUse(requestedWorkspaceCwd, projectUserId);
+      let projectId: string | null = null;
+      if (Object.prototype.hasOwnProperty.call(body, 'projectId')) {
+        const raw = body.projectId;
+        if (raw !== null && typeof raw !== 'string') throw AppError.badRequest('projectId must be a string or null');
+        projectId = (raw as string | null) ?? null;
+        if (projectId) requireWorkspaceProject(projectId, projectUserId);
+      } else {
+        const match = requestedWorkspaceCwd ? new ProjectsRepository().findByCwdPrefix(requestedWorkspaceCwd) : null;
+        projectId = match?.id ?? null;
+        if (match) requireWorkspaceProject(match.id, projectUserId);
+      }
+
+      const privateOrigin = requestedWorkspaceCwd ? privateWorkspaceProjectForDirectory(requestedWorkspaceCwd) : null;
+      if (privateOrigin) {
+        if (projectId && projectId !== privateOrigin.id) throw AppError.notFound('Project');
+        projectId = privateOrigin.id; // A caller cannot opt out of an actual private workspace origin.
+      }
+      const assertWorkspaceAccess = () => {
+        if (workspaceProjectActorId(req) !== projectUserId) throw AppError.notFound('Project');
+        if (requestedWorkspaceCwd) requireWorkspacePathUse(requestedWorkspaceCwd, projectUserId);
+        if (projectId) requireWorkspaceProject(projectId, projectUserId);
+      };
+
 
       const permissionMode = body.permissionMode === undefined
         ? 'default'
@@ -973,7 +1035,13 @@ export class AgentSessionsController {
       // "unassigned"). When the client omits the field entirely, fall back to
       // cwd-prefix lookup against the projects table (longest match wins,
       // archived projects skipped).
-      const expandedCwd = expandHome(cwd);
+      const expandedCwd = canonicalWorkspaceDirectory(expandHome(cwd));
+      assertWorkspaceAccess();
+
+      if (typeof body.branch === 'string' && body.branch.trim() && body.isolateWorktree !== true) {
+        const pathProject = new ProjectsRepository().findByCwdPrefix(expandedCwd);
+        if (pathProject?.ownerUserId != null) requireWorkspaceProject(pathProject.id, projectUserId, true);
+      }
 
       // Optional branch checkout before starting the session.
       const branchParam = body.branch;
@@ -1029,10 +1097,19 @@ export class AgentSessionsController {
             `Opencode engine is not ready (${opencodeClient.statusMessage}) — cannot create a worktree`,
           );
         }
+        assertWorkspaceAccess();
+        if (projectId && new ProjectsRepository().findById(projectId)?.ownerUserId != null) {
+          const pending = repo.insert({ agentKind: '' as AgentKind, taskId: null, name: 'Preparing isolated workspace', cwd: expandedCwd, projectId, ownerUserId: projectUserId });
+          privateSetupSessionId = pending.id;
+        }
         const created = await opencodeClient.createWorktree(expandedCwd, {
           name: typeof worktreeNameRaw === 'string' ? worktreeNameRaw : undefined,
           ...(typeof branchParam === 'string' && branchParam.trim() !== '' ? { base: branchParam.trim() } : {}),
         });
+        if (privateSetupSessionId) repo.setWorktree(privateSetupSessionId, { name: created.name, path: created.directory, branch: created.branch ?? null });
+        // The actual engine removal uses --force. Retain a closed, owned authorization
+        // anchor after revocation/error rather than deleting possibly changed workspace files.
+        assertWorkspaceAccess();
         sessionCwd = created.directory;
         worktreeMeta = {
           name: created.name,
@@ -1041,24 +1118,12 @@ export class AgentSessionsController {
         };
       }
 
-      let projectId: string | null = null;
-      if (Object.prototype.hasOwnProperty.call(body, 'projectId')) {
-        const raw = body.projectId;
-        if (raw !== null && typeof raw !== 'string') {
-          throw AppError.badRequest('projectId must be a string or null');
-        }
-        projectId = (raw as string | null) ?? null;
-      } else {
-        const match = new ProjectsRepository().findByCwdPrefix(expandedCwd);
-        projectId = match?.id ?? null;
-      }
-
       // The shipping desktop talks to its loopback API and may not have a
       // locally resolvable bearer even after this Mac has been paired. A
       // personal Mac belongs to the one user represented by its pairing
       // history, including revoked devices. If history is empty or contains
       // more than one user, keep the session unowned instead of guessing.
-      const ownerUserId = req.auth?.user.id ?? localOperatorUserId();
+      const ownerUserId = projectUserId ?? req.auth?.user.id ?? localOperatorUserId();
 
       const dto: CreateAgentSessionDto = {
         // OPC-#710: resolvedEngineAgentKind is '' for agent-less instant-create.
@@ -1098,6 +1163,7 @@ export class AgentSessionsController {
         ownerUserId,
       };
 
+      assertWorkspaceAccess();
       const session = repo.insert(dto);
       if (!requestedAccountId && !profileDefaultAnthropicAccountId) {
         markAutoAccountSession(session.id, 'anthropic');
@@ -1111,6 +1177,7 @@ export class AgentSessionsController {
       if (worktreeMeta) {
         repo.setWorktree(session.id, worktreeMeta);
       }
+      if (privateSetupSessionId) { repo.deleteById(privateSetupSessionId); privateSetupSessionId = null; }
 
       // #842 (tokens-02) — unscoped sessions are a visible deliberate
       // exception, not a silent default. Flag every unscoped (no mcpRole)
@@ -1170,6 +1237,7 @@ export class AgentSessionsController {
       // the SDK itself doesn't have a per-session tool param (documented in service).
       const tSdkCreate = Date.now();
       const sessionTitle = typeof name === 'string' ? name.trim() : '';
+      try { assertWorkspaceAccess(); } catch (error) { repo.markClosed(session.id); throw error; }
       const opencodeSession = await opencodeClient.createSession(
         sessionTitle,
         dto.cwd,
@@ -1186,6 +1254,15 @@ export class AgentSessionsController {
       if (!opencodeSession.id) {
         repo.markClosed(session.id);
         throw AppError.badRequest('Failed to create Opencode session — check your AI account is authorized');
+      }
+
+      try { assertWorkspaceAccess(); }
+      catch (error) {
+        repo.markClosed(session.id);
+        // No SDK mapping or account routing has been published yet. Cleanup addresses only
+        // the exact new SDK identity returned for this request, never a prior conversation.
+        try { await opencodeClient.deleteSession(opencodeSession.id, dto.cwd); } catch { /* Retain the closed audit row. */ }
+        throw error;
       }
 
       // Store the SDK session ID mapping so the WS gateway can route user input
@@ -1231,18 +1308,26 @@ export class AgentSessionsController {
       // with task title + notes that the user can edit before hitting Enter).
       // The server no longer fabricates "I need help with: ..." prompts.
 
+      try { assertWorkspaceAccess(); }
+      catch (error) {
+        repo.markClosed(session.id); opencodeSessionMap.delete(session.id);
+        try { await opencodeClient.abortSession(opencodeSession.id, dto.cwd); } catch { /* Retain exact closed audit. */ }
+        throw error;
+      }
+
       // Re-read so every client receives the durable SDK identity (and any
       // worktree metadata) assigned during creation.
       res.status(201).json(repo.findById(session.id) ?? session);
     } catch (err) {
+      if (privateSetupSessionId) repo.markClosed(privateSetupSessionId);
       next(err);
     }
   }
 
   async update(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const session = repo.findById(req.params.id);
-      if (!session) throw AppError.notFound('AgentSession');
+      const session = assertWorkspaceSessionCurrent(req.params.id, req);
+      const assertCurrentAccess = (): void => { assertWorkspaceSessionCurrent(session.id, req); };
       const body = (req.body ?? {}) as Record<string, unknown>;
 
       const fields: {
@@ -1282,6 +1367,7 @@ export class AgentSessionsController {
         // Validate against the authed providers list. Null clears the override.
         if (typeof body.providerId === 'string') {
           const authed = await opencodeClient.listAuthedProviders();
+          assertCurrentAccess();
           if (!authed.includes(body.providerId)) {
             throw AppError.badRequest(`provider not authenticated: '${body.providerId}'`);
           }
@@ -1388,6 +1474,7 @@ export class AgentSessionsController {
         throw AppError.badRequest('Org Reviewer cannot use bypassPermissions');
       }
 
+      assertCurrentAccess();
       // Dual-account follow-up — switch the session's Claude account from the
       // header badge. Rejects null/unknown ids (clearing is not supported);
       // updates the routing file only when the SDK session already exists.
@@ -1403,10 +1490,12 @@ export class AgentSessionsController {
           throw AppError.badRequest(`unknown anthropic account: '${accountId}'`);
         }
         // Explicit intent is durable even if the audit append fails; PATCH still returns the append error truthfully.
+        assertCurrentAccess();
         repo.setAnthropicAccountId(session.id, accountId);
         repo.setAnthropicAccountSource(session.id, 'pinned');
         unmarkAutoAccountSession(session.id, 'anthropic');
         await new RouterGridAttemptsRepository().markPinned(session.id, 'anthropic', accountId);
+        assertCurrentAccess();
         if (session.sdkSessionId) {
           anthropicAccountsService.setRouting(session.sdkSessionId, accountId, { pinned: true });
         }
@@ -1422,15 +1511,18 @@ export class AgentSessionsController {
         if (!openaiAccountsService.getAccount(accountId)) {
           throw AppError.badRequest(`unknown openai account: '${accountId}'`);
         }
+        assertCurrentAccess();
         repo.setOpenaiAccountId(session.id, accountId);
         repo.setOpenaiAccountSource(session.id, 'pinned');
         unmarkAutoAccountSession(session.id, 'openai');
         await new RouterGridAttemptsRepository().markPinned(session.id, 'openai', accountId);
+        assertCurrentAccess();
         if (session.sdkSessionId) {
           openaiAccountsService.setRouting(session.sdkSessionId, accountId, { pinned: true });
         }
       }
 
+      assertCurrentAccess();
       // Issue #601 — archive / unarchive via PATCH { archived: boolean }
       if (body.archived !== undefined) {
         if (typeof body.archived !== 'boolean') {
@@ -1450,6 +1542,7 @@ export class AgentSessionsController {
             'OpenCode rejected the session archive update',
           );
         }
+        assertCurrentAccess();
         const updated = repo.setArchived(session.id, body.archived);
         if (updated) broadcastSessionUpdated(updated);
         res.json(updated ?? repo.findById(session.id)!);
@@ -1471,6 +1564,7 @@ export class AgentSessionsController {
           'OpenCode rejected the session rename',
         );
       }
+      assertCurrentAccess();
       if (
         (fields.permissionMode !== undefined || fields.profileId !== undefined || requestedAgentKind !== undefined) &&
         session.sdkSessionId &&
@@ -1486,6 +1580,7 @@ export class AgentSessionsController {
           'OpenCode rejected the session permission-mode update',
         );
       }
+      assertCurrentAccess();
       if (requestedAgentKind !== undefined) repo.updateAgentKind(session.id, requestedAgentKind);
       repo.updateFields(session.id, fields);
       const updated = repo.findById(session.id)!;
@@ -1788,12 +1883,37 @@ export class AgentSessionsController {
     try {
       const session = repo.findById(req.params.id);
       if (!session) throw AppError.notFound('AgentSession');
-
-      streamBridge.stopStream(session.id);
+      const deletionDb = getDb();
+      const deletionMode = env.dbClient;
+      const deletionActor = workspaceProjectActorId(req);
+      // Status/title/updatedAt can legitimately advance during the SDK await.
+      // Identity, ownership and destructive path inputs cannot be rebased.
+      const deletionAnchor = (row: AgentSession): string => JSON.stringify([
+        row.id, row.sdkSessionId, row.ownerUserId, row.projectId, row.cwd,
+        row.worktreePath, row.createdAt, row.parentSessionId,
+      ]);
+      const anchors = new Map([session, ...repo.listDescendantsDeepestFirst(session.id)]
+        .map(row => [row.id, deletionAnchor(row)]));
+      const assertArtifactAnchors = (): void => {
+        if (env.dbClient !== deletionMode || getDb() !== deletionDb || workspaceProjectActorId(req) !== deletionActor) throw AppError.notFound('AgentSession');
+        const current = repo.findById(session.id);
+        if (!current || !canReadWorkspaceSession(current, deletionActor)) throw AppError.notFound('AgentSession');
+        // SDK deletion is recursive. A missing/replaced/reparented row cannot
+        // authorize another effect using its previously captured file paths.
+        const rows = [current, ...repo.listDescendantsDeepestFirst(session.id)];
+        if (rows.length !== anchors.size || rows.some(row => anchors.get(row.id) !== deletionAnchor(row))) throw AppError.notFound('AgentSession');
+        for (const row of rows) repo.assertPrivateArtifactDeletionAllowed(row.id);
+      };
+      assertArtifactAnchors();
 
       const removeWorktreeFlag =
         (req.query.removeWorktree === 'true') ||
         ((req.body as Record<string, unknown> | undefined)?.removeWorktree === true);
+      const retainsPrivateWorktree = [session, ...repo.listDescendantsDeepestFirst(session.id).filter(child => child.ownerUserId === session.ownerUserId)].some(row =>
+        row.worktreePath && row.projectId && new ProjectsRepository().findById(row.projectId)?.ownerUserId != null);
+      if (retainsPrivateWorktree && !removeWorktreeFlag) throw AppError.conflict('Remove the isolated workspace before deleting its private session');
+      streamBridge.stopStream(session.id);
+
 
       // #1048 (OCU-07) — hard delete also removes the engine-side session so
       // messages/parts/snapshots don't leak forever. Engine delete is recursive
@@ -1813,12 +1933,15 @@ export class AgentSessionsController {
         }
       }
 
+      assertArtifactAnchors();
       // OCU-17 (#1058) — destructive cleanup remains opt-in. Delete the engine
       // session while its cwd still exists, then remove the linked worktree.
       // A failed worktree removal retains the local row and metadata for retry.
       if (removeWorktreeFlag && session.worktreePath) {
         const projectDir = resolveWorktreeEngineDirectory(session)!;
+        assertArtifactAnchors();
         const ok = await opencodeClient.removeWorktree(projectDir, session.worktreePath);
+        assertArtifactAnchors();
         if (!ok) throw new AppError(502, 'WORKTREE_REMOVE_FAILED', 'engine failed to remove worktree');
       }
 
@@ -1831,10 +1954,13 @@ export class AgentSessionsController {
       if (removeWorktreeFlag) {
         for (const child of descendants) {
           if (!child.worktreePath) continue;
+          assertArtifactAnchors();
           const ok = await opencodeClient.removeWorktree(resolveWorktreeEngineDirectory(child)!, child.worktreePath);
+          assertArtifactAnchors();
           if (!ok) throw new AppError(502, 'WORKTREE_REMOVE_FAILED', 'engine failed to remove a child worktree');
         }
       }
+      assertArtifactAnchors();
       // Memory receipts/provenance have no FK to agent_sessions; remove them with each row.
       const forgetMemory = (id: string) => {
         new AgentSessionMemoryProvenanceRepository().deleteBySession(id);
@@ -1844,7 +1970,7 @@ export class AgentSessionsController {
         streamBridge.stopStream(child.id);
         opencodeSessionMap.delete(child.id);
         forgetMemory(child.id);
-        if (repo.deleteById(child.id) > 0) broadcastSessionRemoved(child.id);
+        if (repo.deleteById(child.id) > 0) broadcastSessionRemoved(child.id, child);
       }
 
       opencodeSessionMap.delete(session.id);
@@ -1853,7 +1979,7 @@ export class AgentSessionsController {
       if (changes === 0) throw AppError.notFound('AgentSession');
 
       // Issue #605 — broadcast row removal so live clients drop it from their cache.
-      broadcastSessionRemoved(session.id);
+      broadcastSessionRemoved(session.id, session);
 
       res.status(204).end();
     } catch (err) {
@@ -2005,7 +2131,7 @@ export class AgentSessionsController {
         ...(!isMcp && body.modelOverride ? { modelOverride: body.modelOverride } : {}),
         ...(!isMcp && body.thinking ? { thinking: body.thinking } : {}),
         ...(!isMcp && typeof body.fastMode === 'boolean' ? { fastMode: body.fastMode } : {}),
-      }, { agent: session.profileId ?? undefined, origin: 'prompt_api' });
+      }, { agent: session.profileId ?? undefined, origin: 'prompt_api', actorUserId: workspaceProjectActorId(req) });
 
       if (errors.length > 0) {
         audit.settle(auditId, false, errors[0]);
@@ -2150,11 +2276,13 @@ export class AgentSessionsController {
       // Path 3 (legacy row with no sdk_session_id): fall back to the old create
       //   path so pre-migration sessions can still resume.
 
+      assertWorkspaceSessionCurrent(session.id, req);
       let sdkSessionId: string;
 
       if (session.sdkSessionId) {
         // Path 1/2: attempt re-attach.
         const existingSession = await opencodeClient.getSession(session.sdkSessionId);
+        assertWorkspaceSessionCurrent(session.id, req);
 
         if (!existingSession) {
           // Path 2: SDK session is gone.
@@ -2175,6 +2303,7 @@ export class AgentSessionsController {
           throw new AppError(502, 'SESSION_PERMISSION_SYNC_FAILED', 'Could not restore Org Reviewer task scope');
         }
 
+        assertWorkspaceSessionCurrent(session.id, req);
         // Path 1: session still alive — re-attach.
         sdkSessionId = existingSession.id;
         logger.info(
@@ -2200,11 +2329,14 @@ export class AgentSessionsController {
         if (!opencodeSession.id) {
           throw AppError.badRequest('Failed to create Opencode session — check your AI account is authorized');
         }
+        try { assertWorkspaceSessionCurrent(session.id, req); }
+        catch (error) { try { await opencodeClient.deleteSession(opencodeSession.id, session.cwd); } catch { /* Retain exact failed setup. */ } throw error; }
         sdkSessionId = opencodeSession.id;
         // Persist for future resumes.
         repo.setSdkSessionId(session.id, sdkSessionId);
       }
 
+      assertWorkspaceSessionCurrent(session.id, req);
       // Register in session map (both re-attach and legacy-create paths).
       opencodeSessionMap.set(session.id, sdkSessionId);
 
@@ -2218,6 +2350,7 @@ export class AgentSessionsController {
         console.error(`[AgentSessionsController] Stream bridge error for session ${session.id}:`, err);
       }
 
+      try { assertWorkspaceSessionCurrent(session.id, req); } catch (error) { opencodeSessionMap.delete(session.id); streamBridge.stopStream(session.id); throw error; }
       repo.updateStatus(session.id, 'starting');
       const updated = repo.findById(session.id)!;
       res.status(200).json(updated);
@@ -2329,7 +2462,10 @@ export class AgentSessionsController {
         (typeof queryCwd === 'string' && queryCwd.trim() !== ''
           ? queryCwd
           : undefined);
+      if (directory) requireWorkspacePathUse(directory, workspaceProjectActorId(req));
+      await assertWorkspaceSdkRead(opencodeId, req);
       const children = await opencodeClient.listChildren(opencodeId, directory);
+      await assertWorkspaceSdkRead(opencodeId, req);
       res.json(children);
     } catch (err) {
       next(err);
@@ -2365,7 +2501,13 @@ export class AgentSessionsController {
         (typeof queryCwd === 'string' && queryCwd.trim() !== ''
           ? queryCwd
           : undefined);
+      if (directory) requireWorkspacePathUse(directory, workspaceProjectActorId(req));
+      const parentSdkId = parentRow ? resolveSdkSessionId(parentRow) : req.params.id;
+      if (!parentSdkId) throw AppError.notFound('AgentSession');
+      await assertWorkspaceSdkRead(parentSdkId, req);
+      await assertWorkspaceSdkRead(childSdkId, req, parentSdkId);
       const sdkMessages = await opencodeClient.listMessages(childSdkId, directory);
+      await assertWorkspaceSdkRead(childSdkId, req, parentSdkId);
       // Map SDK Message[] → M1-2-compatible structured shape.
       const messages = sdkMessages.map((msg, idx) => {
         // SDK role 'user' → 'input', 'assistant' → 'output'
@@ -2733,6 +2875,11 @@ export class AgentSessionsController {
         throw AppError.badRequest('forkSession returned no session — SDK may not support forking');
       }
 
+      const currentParent = repo.findById(parent.id);
+      if (!currentParent || !canReadWorkspaceSession(currentParent, workspaceProjectActorId(req))) {
+        try { await opencodeClient.deleteSession(forkedSdkSession.id, parent.cwd); } catch { /* Retain exact failed fork for recovery. */ }
+        throw AppError.notFound('AgentSession');
+      }
       // 2. Insert local DB row.
       const forkDto = {
         agentKind: parent.agentKind,
@@ -2740,6 +2887,7 @@ export class AgentSessionsController {
         taskTitle: null,
         cwd: parent.cwd,
         name: `${parent.name} (fork)`,
+        ownerUserId: parent.ownerUserId,
         projectId: parent.projectId ?? null,
         modelMode: parent.modelMode,
       };
@@ -2758,6 +2906,7 @@ export class AgentSessionsController {
         // Non-fatal: streaming failure doesn't prevent the fork from being usable.
       }
 
+      assertWorkspaceSessionCurrent(parent.id, req);
       // 5. Copy parent messages up to and including the fork message.
       //    Uses listBySessionStructured so parts_json is carried over intact.
       const parentMessages = messagesRepo.listBySessionStructured(parent.id, 500);

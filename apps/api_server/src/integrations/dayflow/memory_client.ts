@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
 import type { DayflowObservation } from './types';
+import type { DayflowDeviceSourceProvenance } from '../../contracts/dayflow_coordinator_reader_contract';
 
 export class DayflowImportConflictError extends Error { constructor() { super('Dayflow canonical import conflict.'); this.name = 'DayflowImportConflictError'; } }
 
 export type DayflowCanonicalObservationInput = {
   operationId: string;
+  sourceProvenance?: DayflowDeviceSourceProvenance;
   id: string;
   content: string;
   sourceId: string;
@@ -14,6 +16,7 @@ export type DayflowCanonicalObservationInput = {
 export type DayflowCanonicalObservationReceipt = {
   id: string;
   disposition: 'created' | 'already_present';
+  sourceProvenance?: DayflowDeviceSourceProvenance;
   canonicalContentHash: string;
   /** Private canonical vault key from the server receipt. */
   canonicalSourceKey?: string;

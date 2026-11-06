@@ -6,24 +6,24 @@ import { runMigrations } from '../database/migrations';
 import { AgentOrgProposalsRepository } from '../repositories/agent_org_proposals_repository';
 import { AgentScheduledTasksRepository } from '../repositories/agent_scheduled_tasks_repository';
 import { revertProposal, scheduledTaskFieldPatch } from '../services/org_proposal_apply';
-import {
-  applyProposal,
-  registerProposalApplier,
-  registerProposalValidator,
-  resetProposalPluginsForTests,
-} from '../services/org_proposal_apply_service';
+import { resetProposalPluginsForTests } from '../services/org_proposal_apply_service';
+import { createTaskPolicyHumanFixture, type TaskPolicyHumanFixture } from './helpers/task_policy_human_fixture';
+import { AgentConfigsRepository } from '../repositories/agent_configs_repository';
+import { orgProposalRollbackView } from '../security/org_proposal_rollback_authority';
 import { computeNextRun } from '../services/schedule_next_run';
 
 let db: Database.Database;
+let previousDb: ReturnType<typeof setDb>;
+let h: TaskPolicyHumanFixture;
+vi.mock('../services/opencode_engine', () => ({ opencodeClient: { isReady: false, reloadConfig: vi.fn(async () => true) } }));
 
 beforeEach(async () => {
   db = new Database(':memory:');
   db.pragma('foreign_keys = ON');
   runMigrations(db);
-  setDb(db);
+  previousDb = setDb(db);
   resetProposalPluginsForTests();
-  const { registerAllProposalAppliers } = await import('../services/org_proposal_appliers_wiring');
-  registerAllProposalAppliers({ registerProposalApplier, registerProposalValidator });
+  h = await createTaskPolicyHumanFixture();
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-10-23T08:15:00.000Z'));
 });
@@ -31,7 +31,7 @@ beforeEach(async () => {
 afterEach(() => {
   resetProposalPluginsForTests();
   vi.useRealTimers();
-  db.close();
+  h.dispose(); setDb(previousDb); db.close();
 });
 
 async function applyAndStageTimingProposal(input: {
@@ -47,11 +47,11 @@ async function applyAndStageTimingProposal(input: {
     cronExpression: input.field === 'cronExpression' ? input.originalValue : undefined,
     scheduledTime: input.field === 'scheduledTime' ? input.originalValue : undefined,
     timezone: 'UTC',
-    prompt: 'Run the scheduled task.',
+    createdByUserId: h.actorId, prompt: 'Run the scheduled task.',
   });
   const proposals = new AgentOrgProposalsRepository();
   const proposal = await proposals.createAsync({
-    kind: 'refine-task',
+    ownerUserId: h.actorId, kind: 'refine-task',
     risk: 'high',
     title: `Restore ${input.field} timing`,
     changeJson: JSON.stringify({
@@ -59,14 +59,9 @@ async function applyAndStageTimingProposal(input: {
     }),
     dedupKey: `timing-revert:${input.field}`,
   });
-  const applyResult = await applyProposal(proposal);
+  const { measuring } = await h.stage(proposal);
   const postApply = await tasks.findByIdAsync(task.id);
-  const applied = await proposals.updateStatusAsync(proposal.id, 'applied', {
-    beforeSnapshotJson: applyResult.beforeSnapshotJson,
-    changeJson: applyResult.changeJson,
-  });
-  const measuring = await proposals.updateStatusAsync(applied!.id, 'measuring');
-  const outcome = await revertProposal(measuring!);
+  const outcome = await h.rollback(measuring);
   const restored = await tasks.findByIdAsync(task.id);
   return { outcome, postApply: postApply!, restored: restored! };
 }
@@ -78,8 +73,10 @@ async function applyAndStageScalarProposal(input: {
   operatorValue: string;
 }) {
   const tasks = new AgentScheduledTasksRepository();
+  if (input.field === 'agentConfigId') for (const id of [input.originalValue, input.changedValue, input.operatorValue])
+    new AgentConfigsRepository().insert({ id, label: id, icon: 'shield' });
   const task = await tasks.createAsync({
-    name: `Scalar ${input.field}`,
+    createdByUserId: h.actorId, name: `Scalar ${input.field}`,
     description: input.field === 'description' ? input.originalValue : undefined,
     scheduleType: 'daily',
     scheduledTime: '08:00',
@@ -89,7 +86,7 @@ async function applyAndStageScalarProposal(input: {
   });
   const proposals = new AgentOrgProposalsRepository();
   const proposal = await proposals.createAsync({
-    kind: 'refine-task',
+    ownerUserId: h.actorId, kind: 'refine-task',
     risk: 'high',
     title: `Restore ${input.field} scalar`,
     changeJson: JSON.stringify({
@@ -97,14 +94,10 @@ async function applyAndStageScalarProposal(input: {
     }),
     dedupKey: `scalar-revert:${input.field}`,
   });
-  const applyResult = await applyProposal(proposal);
-  const applied = await proposals.updateStatusAsync(proposal.id, 'applied', {
-    beforeSnapshotJson: applyResult.beforeSnapshotJson,
-    changeJson: applyResult.changeJson,
-  });
-  const measuring = await proposals.updateStatusAsync(applied!.id, 'measuring');
+  const { measuring } = await h.stage(proposal);
+  const authority = await h.human.rollbackAuthority(measuring);
   await tasks.updateAsync(task.id, scheduledTaskFieldPatch(input.field, input.operatorValue));
-  const outcome = await revertProposal(measuring!);
+  const outcome = await revertProposal(measuring, { rollbackAuthority: authority });
   return { outcome, proposalId: proposal.id, taskId: task.id };
 }
 
@@ -152,25 +145,24 @@ describe('refine-task timing revert', () => {
     const tasks = new AgentScheduledTasksRepository();
     const task = await tasks.createAsync({
       name: 'Manual timing revert', scheduleType: 'daily', scheduledTime: '07:00', timezone: 'UTC',
-      prompt: 'Run the scheduled task.',
+      createdByUserId: h.actorId, prompt: 'Run the scheduled task.',
     });
     const proposals = new AgentOrgProposalsRepository();
     const proposal = await proposals.createAsync({
-      kind: 'refine-task', risk: 'high', title: 'Move manual timing',
+      ownerUserId: h.actorId, kind: 'refine-task', risk: 'high', title: 'Move manual timing',
       changeJson: JSON.stringify({
         taskPatch: { scheduledTaskId: task.id, field: 'scheduledTime', value: '09:00' },
       }),
       dedupKey: 'manual-timing-revert',
     });
-    const applyResult = await applyProposal(proposal);
-    const applied = await proposals.updateStatusAsync(proposal.id, 'applied', {
-      beforeSnapshotJson: applyResult.beforeSnapshotJson,
-      changeJson: applyResult.changeJson,
-    });
-    const measuring = await proposals.updateStatusAsync(applied!.id, 'measuring');
+    const { measuring } = await h.stage(proposal);
+    const authority = await h.human.rollbackAuthority(measuring);
     const queued = await tasks.queueNowAsync(task.id);
 
-    expect(await revertProposal(measuring!)).toBe('conflict');
+    expect(await revertProposal(measuring, { rollbackAuthority: authority })).toBe('conflict');
+    expect(orgProposalRollbackView(measuring, { id: h.actorId, role: 'admin' })).toMatchObject({
+      humanRollbackChallenge: null, rollbackReview: null, rollbackUnavailableReason: 'rollback-task-run-pending',
+    });
     const preserved = await tasks.findByIdAsync(task.id);
     expect(preserved).toMatchObject({
       scheduledTime: '09:00',
@@ -208,7 +200,7 @@ describe('refine-task timing revert', () => {
     });
     const proposals = new AgentOrgProposalsRepository();
     const proposal = await proposals.createAsync({
-      kind: 'refine-task',
+      ownerUserId: h.actorId, kind: 'refine-task',
       risk: 'high',
       title: 'Legacy prompt revert',
       changeJson: JSON.stringify({
@@ -225,9 +217,11 @@ describe('refine-task timing revert', () => {
       }),
     });
     const measuring = await proposals.updateStatusAsync(applied!.id, 'measuring');
+    const view = orgProposalRollbackView(measuring!, { id: h.actorId, role: 'admin' });
+    expect(view).toMatchObject({ humanRollbackChallenge: null, rollbackReview: null, rollbackUnavailableReason: 'rollback-unverifiable-task-snapshot' });
     const outcome = await revertProposal(measuring!);
 
-    expect(outcome).toBe('conflict');
+    expect(outcome).toBe('human-approval-required');
     expect((await tasks.findByIdAsync(task.id))?.prompt).toBe('Applied prompt');
     expect((await proposals.findByIdAsync(proposal.id))?.status).toBe('measuring');
   });

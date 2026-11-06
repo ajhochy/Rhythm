@@ -16,6 +16,19 @@ export interface AgentDesign {
   createdAt: string;
 }
 
+// Read-only generated-image projection, scoped to canonical agent projects and session owners.
+export interface GeneratedGalleryProject { id: string; name: string }
+export interface GeneratedGalleryImage {
+  id: string;
+  project: string;
+  session: string;
+  mime: string;
+  size: number;
+  checksum: string;
+  createdAt: string;
+  artifactUrl: string;
+}
+
 // Single-level gallery folder — agent_designs_repository.ts AgentDesignFolder.
 export interface AgentDesignFolder {
   id: string;
@@ -36,6 +49,9 @@ export interface DesignsGateway {
   readonly mode: GatewayMode;
   // GET /agent-designs — agentDesignsRoutes.ts:11.
   list(): Promise<AgentDesign[]>;
+  imageProjects(): Promise<GeneratedGalleryProject[]>;
+  projectImages(projectId: string): Promise<GeneratedGalleryImage[]>;
+  imageAsset(artifactId: string, projectId: string): Promise<Blob>;
   // GET an API-relative design asset (/agent-designs/:id/artifact or /thumbnail) as bytes.
   // <img>/<video> can't load these directly: a no-cors media request carries no Origin, so the
   // local API's surface guard 403s it (Sec-Fetch-Site: cross-site) and Chromium ORB-blocks the
@@ -64,16 +80,16 @@ const failureText = (status: number, operation: string) =>
 
 export function createFixtureDesignsGateway(): DesignsGateway {
   const unsupported = async (): Promise<never> => { throw new DesignsGatewayError(0, 'Fixture designs gateway is unsupported'); };
-  return { mode: 'fixture', list: unsupported, asset: unsupported, launch: unsupported, listFolders: unsupported, createFolder: unsupported, renameFolder: unsupported, deleteFolder: unsupported, update: unsupported, remove: unsupported };
+  return { mode: 'fixture', list: unsupported, imageProjects: unsupported, projectImages: unsupported, imageAsset: unsupported, asset: unsupported, launch: unsupported, listFolders: unsupported, createFolder: unsupported, renameFolder: unsupported, deleteFolder: unsupported, update: unsupported, remove: unsupported };
 }
 
-export function createLiveDesignsGateway(apiBase: string, token: string | undefined, fetcher: typeof fetch = fetch): DesignsGateway {
+export function createLiveDesignsGateway(apiBase: string, token: string | undefined, fetcher: typeof fetch = fetch, privateFetcher: typeof fetch = fetcher): DesignsGateway {
   if (!token?.trim()) throw new Error('Live configuration error: a gallery token is required');
   const auth = { Authorization: `Bearer ${token}` };
   const send = async (method: string, path: string, operation: string, body?: unknown) => {
     let result: Response;
     try {
-      result = await fetcher(`${apiBase}${path}`, {
+      result = await privateFetcher(`${apiBase}${path}`, {
         method,
         headers: body === undefined ? auth : { ...auth, 'Content-Type': 'application/json' },
         body: body === undefined ? undefined : JSON.stringify(body),
@@ -82,12 +98,46 @@ export function createLiveDesignsGateway(apiBase: string, token: string | undefi
     if (!result.ok) throw new DesignsGatewayError(result.status, failureText(result.status, operation));
     return result.status === 204 ? undefined : await result.json();
   };
+  // All Gallery entry points retain explicit identity for private workspace records.
+  const imageRead = async (path: string, projectId?: string) => {
+    let result: Response;
+    try {
+      result = await privateFetcher(`${apiBase}${path}`, {
+        headers: projectId ? { ...auth, 'X-Rhythm-Project-ID': projectId } : auth,
+      });
+    } catch { throw new DesignsGatewayError(0, 'Project images unavailable'); }
+    if (!result.ok) throw new DesignsGatewayError(result.status, failureText(result.status, 'Load project images'));
+    return result;
+  };
+  const imageProject = (value: string) => {
+    if (!value.trim()) throw new DesignsGatewayError(400, 'Choose a project');
+    return value;
+  };
   const id = encodeURIComponent;
   return {
     mode: 'live',
+    imageProjects: async () => {
+      const rows = await (await imageRead('/artifacts/projects')).json() as GeneratedGalleryProject[];
+      if (!Array.isArray(rows) || rows.some(row => !row || typeof row.id !== 'string' || !row.id || typeof row.name !== 'string')) {
+        throw new DesignsGatewayError(502, 'Project images could not be loaded');
+      }
+      return rows;
+    },
+    projectImages: async (projectId) => {
+      const rows = await (await imageRead('/artifacts', imageProject(projectId))).json() as GeneratedGalleryImage[];
+      if (!Array.isArray(rows) || rows.some(row => !row || row.project !== projectId || typeof row.id !== 'string' || !row.id)) {
+        throw new DesignsGatewayError(502, 'Project images could not be loaded');
+      }
+      return rows;
+    },
+    imageAsset: async (artifactId, projectId) => {
+      imageProject(projectId);
+      if (!artifactId.trim()) throw new DesignsGatewayError(400, 'Choose an image');
+      return (await imageRead(`/artifacts/${id(artifactId)}`, projectId)).blob();
+    },
     list: async () => {
       let result: Response;
-      try { result = await fetcher(`${apiBase}/agent-designs`, { headers: auth }); }
+      try { result = await privateFetcher(`${apiBase}/agent-designs`, { headers: auth }); }
       catch { throw new DesignsGatewayError(0, failureText(0, 'Load creative designs')); }
       if (!result.ok) throw new DesignsGatewayError(result.status, failureText(result.status, 'Load creative designs'));
       return await result.json() as AgentDesign[];
@@ -95,7 +145,7 @@ export function createLiveDesignsGateway(apiBase: string, token: string | undefi
     asset: async (path) => {
       if (!path.startsWith('/agent-designs/')) throw new DesignsGatewayError(404, 'This design has no stored artifact');
       let result: Response;
-      try { result = await fetcher(`${apiBase}${path}`, { headers: auth }); }
+      try { result = await privateFetcher(`${apiBase}${path}`, { headers: auth }); }
       catch { throw new DesignsGatewayError(0, failureText(0, 'Open deliverable')); }
       if (!result.ok) throw new DesignsGatewayError(result.status, failureText(result.status, 'Open deliverable'));
       return await result.blob();
@@ -103,7 +153,7 @@ export function createLiveDesignsGateway(apiBase: string, token: string | undefi
     launch: async (designId) => {
       let result: Response;
       try {
-        result = await fetcher(`${apiBase}/agent-sessions`, {
+        result = await privateFetcher(`${apiBase}/agent-sessions`, {
           method: 'POST',
           headers: { ...auth, 'Content-Type': 'application/json' },
           body: JSON.stringify({ designId }),

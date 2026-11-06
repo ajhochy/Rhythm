@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { evaluationCanonicalJson, evaluationDigest } from '../services/org_evaluation_integrity';
 import { startTestServer } from './helpers/real_server';
+import { createOrgProposalRouteHuman, type OrgProposalRouteHuman } from './helpers/org_proposal_route_human';
 
 // This is a human-approval HTTP/SQLite boundary test. Qualified evaluation
 // rows are fixture input; this test does not prove their model execution.
@@ -16,6 +17,8 @@ let profileId: string;
 let proposalId: string;
 let originalHash: string;
 let finalCandidateHash: string;
+let humanHeaders: Record<string, string>;
+let humanProof: OrgProposalRouteHuman;
 
 beforeEach(async () => {
   vi.resetModules();
@@ -26,10 +29,16 @@ beforeEach(async () => {
   const { AgentOrgProposalsRepository } = await import('../repositories/agent_org_proposals_repository');
   const { captureOrgEvaluationTargetAsync } = await import('../services/org_evaluation_fixture');
   const { registerAllProposalAppliers } = await import('../services/org_proposal_appliers_wiring');
-  const { createApp } = await import('../app');
   db = new Database(':memory:');
   runMigrations(db);
   previousDb = setDb(db);
+  const { UsersRepository } = await import('../repositories/users_repository');
+  const { SessionsRepository } = await import('../repositories/sessions_repository');
+  humanProof = await createOrgProposalRouteHuman();
+  const human = new UsersRepository().create({ name: 'Evaluation human reviewer', email: 'evaluation-human@example.invalid', role: 'admin' });
+  const session = await new SessionsRepository().createAsync(human.id);
+  humanHeaders = { Authorization: `Bearer ${session.token}`, ...humanProof.capabilityHeader };
+  const { createApp } = await import('../app');
   registerAllProposalAppliers();
   const profile = new AgentConfigsRepository().insert({ label: 'Evaluation approval fixture', icon: 'shield', modelProvider: 'anthropic', modelId: 'before', allowedSkillsJson: '[]' });
   profileId = profile.id;
@@ -66,6 +75,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await close?.();
+  humanProof?.restore();
   const { setDb } = await import('../database/db');
   setDb(previousDb ?? null);
   db?.close();
@@ -74,13 +84,17 @@ afterEach(async () => {
 });
 
 const proof = () => ({ expectedEvaluationId: 'qualified-job', originalHash, finalCandidateHash });
-const approve = (body: unknown) => fetch(`${baseUrl}/agent-org-proposals/${proposalId}/approve`, {
-  method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-});
+const approve = async (body: Record<string, unknown>) => {
+  const decision = await humanProof.displayedDecision(baseUrl, humanHeaders, proposalId);
+  return fetch(`${baseUrl}/agent-org-proposals/${proposalId}/approve`, {
+    method: 'POST', headers: { 'content-type': 'application/json', ...humanHeaders },
+    body: JSON.stringify({ ...body, ...decision }),
+  });
+};
 
 describe('qualified evaluation binding at the human approval route', () => {
   it('projects the exact tested version into the queue card', async () => {
-    const response = await fetch(`${baseUrl}/agent-org-proposals?status=proposed`);
+    const response = await fetch(`${baseUrl}/agent-org-proposals?status=proposed`, { headers: humanHeaders });
     expect(response.status).toBe(200);
     const rows = await response.json() as Array<Record<string, unknown>>;
     expect(rows.find(row => row.id === proposalId)).toMatchObject({

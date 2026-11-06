@@ -2,12 +2,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 
 import { startTestServer } from './helpers/real_server';
+import { createOrgProposalRouteHuman, type OrgProposalRouteHuman } from './helpers/org_proposal_route_human';
 
 describe('D1.4 tool-install approval route boundary', () => {
+  let db: Database.Database;
+  let previousDb: ReturnType<typeof import('../database/db')['setDb']>;
   let baseUrl: string;
   let close: () => Promise<void>;
   let proposalId: string;
   let token: string;
+  let capabilityHeader: Record<string, string>;
+  let humanProof: OrgProposalRouteHuman;
   let findProposal: (id: string) => Promise<{ status: string } | null>;
 
   beforeEach(async () => {
@@ -26,10 +31,10 @@ describe('D1.4 tool-install approval route boundary', () => {
       import('../models/proposal_evidence_bundle'), import('../services/org_proposal_experiment_service'),
       import('../models/guardrail_registry'),
     ]);
-    const db = new Database(':memory:');
+    db = new Database(':memory:');
     db.pragma('foreign_keys = ON');
     runMigrations(db);
-    setDb(db);
+    previousDb = setDb(db);
     const configs = new AgentConfigsRepository();
     const config = configs.insert({ label: 'D1 authenticated route', icon: 'shield', systemPrompt: 'test' });
     const proposals = new AgentOrgProposalsRepository(db);
@@ -53,12 +58,18 @@ describe('D1.4 tool-install approval route boundary', () => {
     proposalId = proposal.id;
     const user = new UsersRepository().create({ name: 'D1 reviewer', email: 'd1-reviewer@example.test', role: 'admin' });
     token = new SessionsRepository().create(user.id).token;
+    humanProof = await createOrgProposalRouteHuman();
+    capabilityHeader = humanProof.capabilityHeader;
     findProposal = (id) => proposals.findByIdAsync(id);
     ({ baseUrl, close } = await startTestServer(createApp()));
   });
 
   afterEach(async () => {
     await close();
+    humanProof?.restore();
+    const { setDb } = await import('../database/db');
+    setDb(previousDb ?? null);
+    db?.close();
     vi.unstubAllEnvs();
     vi.resetModules();
   });
@@ -70,20 +81,31 @@ describe('D1.4 tool-install approval route boundary', () => {
     });
     expect(unauthenticated.status).toBe(401);
 
-    const forged = await fetch(`${baseUrl}/agent-org-proposals/${proposalId}/approve`, {
+    const withoutCapability = await fetch(`${baseUrl}/agent-org-proposals/${proposalId}/approve`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ toolSafetyConfirmation: 'approve-conditional-tool-install-nope', verdict: 'safe', report: { verdict: 'safe' } }),
+      body: JSON.stringify({ toolSafetyConfirmation: 'approve-conditional-tool-install' }),
+    });
+    expect(withoutCapability.status).toBe(403);
+    expect((await findProposal(proposalId))?.status).toBe('sandbox-vetted');
+
+    const decision = await humanProof.displayedDecision(baseUrl,
+      { ...capabilityHeader, Authorization: `Bearer ${token}` }, proposalId,
+      { status: 'sandbox-vetted', conditional: true });
+    const forged = await fetch(`${baseUrl}/agent-org-proposals/${proposalId}/approve`, {
+      method: 'POST',
+      headers: { ...capabilityHeader, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...decision, toolSafetyConfirmation: 'approve-conditional-tool-install-nope', verdict: 'safe', report: { verdict: 'safe' } }),
     });
     expect(forged.status).toBeGreaterThanOrEqual(400);
     expect((await findProposal(proposalId))?.status).toBe('sandbox-vetted');
 
     const confirmed = await fetch(`${baseUrl}/agent-org-proposals/${proposalId}/approve`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      headers: { ...capabilityHeader, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       // The persisted report is conditional. These hostile fields are ignored;
       // only the authenticated exact confirmation has effect.
-      body: JSON.stringify({ toolSafetyConfirmation: 'approve-conditional-tool-install', verdict: 'unsafe', report: { verdict: 'unsafe' } }),
+      body: JSON.stringify({ ...decision, toolSafetyConfirmation: 'approve-conditional-tool-install', verdict: 'unsafe', report: { verdict: 'unsafe' } }),
     });
     expect(confirmed.status).toBe(200);
     // Production has no managed arbitrary-package installer. Approval reaches
@@ -92,10 +114,14 @@ describe('D1.4 tool-install approval route boundary', () => {
   });
 
   it('preserves compare-and-set lifecycle behavior under double approval', async () => {
+    // Capture once before either concurrent request; never fetch a replacement during the race.
+    const decision = await humanProof.displayedDecision(baseUrl,
+      { ...capabilityHeader, Authorization: `Bearer ${token}` }, proposalId,
+      { status: 'sandbox-vetted', conditional: true });
     const approve = () => fetch(`${baseUrl}/agent-org-proposals/${proposalId}/approve`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ toolSafetyConfirmation: 'approve-conditional-tool-install' }),
+      headers: { ...capabilityHeader, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...decision, toolSafetyConfirmation: 'approve-conditional-tool-install' }),
     });
     const [first, second] = await Promise.all([approve(), approve()]);
     expect([first.status, second.status].sort()).toEqual([200, 409]);

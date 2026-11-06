@@ -1,3 +1,8 @@
+import { compareAndSetAgentProfileProjection, type AgentProfileProjectionSnapshot } from './opencode_agent_writer';
+import { recordAgentProfileCasProjection } from './agent_profile_projection_service';
+import { getDb } from '../database/db';
+import { env } from '../config/env';
+import { hasUnconsumedOrgProposalRollbackAuthority, consumeOrgProposalRollbackAuthority, consumeOrgProposalTaskRollbackAuthority, assertConsumedOrgProposalRollbackContext, type OrgProposalRollbackAuthority } from '../security/org_proposal_rollback_authority';
 /**
  * org_proposal_apply.ts — #821 (org-optimizer-05)
  *
@@ -589,6 +594,8 @@ async function recomputeScheduledTaskNextRunAfterConflict(
 }
 
 export interface ApplyDeps {
+  /** Opaque action-bound human rollback grant; no serialized flag/actor. */
+  rollbackAuthority?: OrgProposalRollbackAuthority;
   /** Injectable proposals repo (defaults to a fresh AgentOrgProposalsRepository). */
   proposalsRepo?: AgentOrgProposalsRepository;
   /** Injectable configs repo (defaults to a fresh AgentConfigsRepository). */
@@ -606,83 +613,11 @@ export interface ApplyDeps {
  * regardless of what `proposal.risk` says.
  */
 export async function applyProposal(
-  proposal: AgentOrgProposal,
-  deps: ApplyDeps = {},
+  _proposal: AgentOrgProposal,
+  _deps: ApplyDeps = {},
 ): Promise<ApplyResult> {
-  try {
-    // D1.4: executable adoption is never eligible for the unattended
-    // optimizer lane. Its only authorizing path is the central durable
-    // sandbox-safety policy in org_proposal_apply_service.ts.
-    if (proposal.kind === 'tool-install') {
-      logger.info(
-        `[org-proposal-apply] refused tool-install '${proposal.id}' — sandbox safety approval required`,
-      );
-      return { status: 'refused-high-risk' };
-    }
-    const risk = classifyProposalRisk({
-      kind: proposal.kind,
-      changeJson: proposal.changeJson,
-      external: proposal.external,
-    });
-    if (risk === 'high') {
-      logger.info(
-        `[org-proposal-apply] refused '${proposal.id}' (kind=${proposal.kind}) — classified high-risk`,
-      );
-      return { status: 'refused-high-risk' };
-    }
+  return { status: 'refused-high-risk', reason: 'human-approval-required' };
 
-    const proposalsRepo = deps.proposalsRepo ?? new AgentOrgProposalsRepository();
-    let change: unknown;
-    try {
-      change = proposal.changeJson ? parseStrictJson(proposal.changeJson, 'proposal change_json') : null;
-    } catch (err) {
-      logger.warn(
-        `[org-proposal-apply] malformed changeJson for '${proposal.id}' (non-fatal): ${String(err)}`,
-      );
-      return { status: 'skipped', reason: 'malformed-change-json' };
-    }
-
-    if (containsScopeBearingPayload(change)) {
-      logger.info(
-        `[org-proposal-apply] refused direct scope payload for '${proposal.id}' — human approval required`,
-      );
-      return { status: 'refused-high-risk' };
-    }
-
-    // #852 — consolidate-skill: scope_hygiene_generator.ts only ever emits
-    // the pairing shape ({skillIdA, skillIdB, titleA, titleB, similarity}),
-    // never a pre-drafted body. Draft it HERE, at apply time, so the
-    // resulting change_json is already a BodyRefinementChange by the time
-    // the proposal reaches 'measuring' (see skill_consolidation_drafter.ts
-    // module doc for why apply-time is the right place: it is the one point
-    // both the auto lane and a future human-approved lane pass through).
-    if (proposal.kind === 'consolidate-skill' && isConsolidationPairingChange(change)) {
-      return await applyConsolidateSkillChange(proposal, change, {
-        proposalsRepo,
-        skillsRepo: deps.skillsRepo,
-      });
-    }
-
-    // Non-scope kinds (refine-skill/refine-recipe; consolidate-skill already
-    // pre-drafted above): the
-    // change payload already carries its own prior/revised bodies (see
-    // module doc comment). Snapshot the whole payload as before_snapshot_json
-    // verbatim — the measure step (#821 org_proposal_measure.ts) reads the
-    // prior body back out of it — and move straight to measuring.
-    const updated = await proposalsRepo.updateStatusAsync(proposal.id, 'applied', {
-      beforeSnapshotJson: proposal.changeJson ?? JSON.stringify({}),
-    });
-    if (!updated) {
-      return { status: 'skipped', reason: 'proposal-not-found' };
-    }
-    await proposalsRepo.updateStatusAsync(proposal.id, 'measuring');
-
-    logger.info(`[org-proposal-apply] applied '${proposal.id}' (kind=${proposal.kind}) -> measuring`);
-    return { status: 'applied-ok' };
-  } catch (err) {
-    logger.warn(`[org-proposal-apply] FAILED (non-fatal): ${String(err)}`);
-    return { status: 'skipped', reason: String(err) };
-  }
 }
 
 /** Shape of the before_snapshot_json a consolidate-skill apply writes (#852). */
@@ -825,6 +760,8 @@ async function applyConsolidateSkillChange(
 }
 
 export type RevertOutcome =
+  | 'human-approval-required'
+  | 'unsupported-rollback-adapter'
   | 'reverted'
   | 'skipped'
   | 'conflict'
@@ -891,450 +828,159 @@ export interface RevertConfigFieldOverride {
  * caller (e.g. the LLM-scored measure step) can persist baseline/post scores
  * and a reason atomically with the revert.
  */
+/** Exact task-only inverse: both SQLite rows and every observed queue/binding
+ * dependency stay within one immediate transaction. No engine/file adapter.
+ */
+function revertScheduledTaskWithAuthority(proposal: AgentOrgProposal, authority: OrgProposalRollbackAuthority): RevertOutcome {
+  const db = getDb();
+  try {
+    return db.transaction(() => {
+      const plan = consumeOrgProposalTaskRollbackAuthority(authority, proposal);
+      if (plan.adapter !== 'scheduled-task-field' || plan.projection !== null) throw new Error('rollback-task-adapter-mismatch');
+      const column = { prompt: 'prompt', description: 'description', agentConfigId: 'agent_config_id',
+        cronExpression: 'cron_expression', scheduledTime: 'scheduled_time' }[plan.field];
+      const quote = (key: string) => {
+        if (!/^[a-z_]+$/.test(key)) throw new Error('rollback-task-unknown-column');
+        return `"${key}"`;
+      };
+      const predicate = (row: Record<string, unknown>) => ({
+        sql: Object.keys(row).map(key => `${quote(key)} IS ?`).join(' AND '), values: Object.values(row),
+      });
+      const assertPair = (expectedTask: Record<string, unknown>, expectedProposal: Record<string, unknown>) => {
+        assertConsumedOrgProposalRollbackContext(authority);
+        if (env.dbClient !== 'sqlite' || getDb() !== db ||
+            JSON.stringify(db.prepare('SELECT * FROM agent_scheduled_tasks WHERE id=?').get(plan.targetId)) !== JSON.stringify(expectedTask) ||
+            JSON.stringify(db.prepare('SELECT * FROM agent_org_proposals WHERE id=?').get(proposal.id)) !== JSON.stringify(expectedProposal) ||
+            db.prepare('SELECT id FROM pending_claude_triggers WHERE scheduled_task_id=? LIMIT 1').get(plan.targetId))
+          throw new Error('rollback-task-exact-pair-changed');
+        for (const profile of plan.bindingProfiles) {
+          if (JSON.stringify(db.prepare('SELECT * FROM agent_configs WHERE id=?').get(profile.id)) !== JSON.stringify(profile))
+            throw new Error('rollback-task-binding-changed');
+        }
+      };
+      assertPair(plan.targetRaw, plan.proposalRaw);
+      const now = new Date().toISOString();
+      const expectedTask = { ...plan.targetRaw, [column]: plan.priorValue,
+        ...(plan.timing ? { next_run_at: plan.nextRunAt } : {}), updated_at: now };
+      const expectedProposal = { ...plan.proposalRaw, status: 'reverted', revision: Number(plan.proposalRaw.revision) + 1,
+        measure_reason: 'Exact human-approved rollback', provenance_json: plan.auditProvenanceJson, updated_at: now };
+      const targetPreimage = predicate(plan.targetRaw);
+      const changed = db.prepare(`UPDATE agent_scheduled_tasks SET ${quote(column)}=?,${plan.timing ? 'next_run_at=?,' : ''}updated_at=? WHERE ${targetPreimage.sql}`)
+        .run(plan.priorValue, ...(plan.timing ? [plan.nextRunAt] : []), now, ...targetPreimage.values);
+      if (changed.changes !== 1) throw new Error('rollback-task-cas-conflict');
+      // An actual trigger can change the source proposal/owner or enqueue a
+      // run during that SQL. Re-prove both rows before touching the proposal.
+      assertPair(expectedTask, plan.proposalRaw);
+      const proposalPreimage = predicate(plan.proposalRaw);
+      const result = db.prepare(`UPDATE agent_org_proposals SET status='reverted',revision=revision+1,measure_reason=?,provenance_json=?,updated_at=? WHERE ${proposalPreimage.sql}`)
+        .run('Exact human-approved rollback', plan.auditProvenanceJson, now, ...proposalPreimage.values);
+      if (result.changes !== 1) throw new Error('rollback-task-proposal-cas-conflict');
+      assertPair(expectedTask, expectedProposal);
+      return 'reverted' as const;
+    }).immediate();
+  } catch {
+    // The immediate transaction rolls back the target, proposal and any
+    // trigger writes together. The one human gesture remains consumed.
+    return 'conflict';
+  }
+}
+
 export async function revertProposal(
   proposal: AgentOrgProposal,
   deps: ApplyDeps = {},
   patch?: RevertPatch,
   configFieldOverride?: RevertConfigFieldOverride,
 ): Promise<RevertOutcome> {
+  const authority = deps.rollbackAuthority;
+  if (!hasUnconsumedOrgProposalRollbackAuthority(authority)) return 'human-approval-required';
+  // An override/audit patch is not part of the displayed rollback decision.
+  if (patch !== undefined || configFieldOverride !== undefined || env.dbClient === 'postgres') return 'unsupported-rollback-adapter';
+  if (proposal.kind === 'refine-task') return revertScheduledTaskWithAuthority(proposal, authority!);
+  if (['refine-skill', 'workflow-prompt-fix', 'consolidate-skill', 'refine-recipe'].includes(proposal.kind)) {
+    let bodyWriter: typeof import('./org_proposal_body_writer');
+    try { bodyWriter = await import('./org_proposal_body_writer'); }
+    catch { return 'unsupported-rollback-adapter'; }
+    try {
+      const result = await bodyWriter.revertExactOrgProposalBody(proposal, { rollbackAuthority: authority! });
+      // The body writer owns its row/file transaction and terminal receipt.
+      // Never publish a second independent status write outside that boundary.
+      if (result.kind === 'reverted') return 'reverted';
+      if (result.kind === 'conflict') return 'conflict';
+      return 'reconciliation-required';
+    } catch {
+      // An unexpected writer exit is not proof that no output changed.
+      return 'reconciliation-required';
+    }
+  }
+  const db = getDb();
+  let committed: { targetId: string; targetRevision: number; proposalRevision: number; plan: import('../security/org_proposal_rollback_authority').AgentConfigRollbackPlan; postProposalRaw: unknown; postTargetRaw: unknown; projection: { snapshot: AgentProfileProjectionSnapshot; contents: string } } | null = null;
   try {
-    const proposalsRepo = deps.proposalsRepo ?? new AgentOrgProposalsRepository();
-    const configsRepo = deps.configsRepo ?? new AgentConfigsRepository();
-    const isScopeMutationKind =
-      proposal.kind === 'tighten-scope' ||
-      proposal.kind === 'prune-scope' ||
-      proposal.kind === 'refine-scope' ||
-      proposal.kind === 'broaden-scope';
-
-    if (!proposal.beforeSnapshotJson) {
-      logger.warn(`[org-proposal-apply] no before_snapshot_json for '${proposal.id}' — cannot revert`);
-      return isScopeMutationKind ? 'unsafe-legacy-scope' : 'skipped';
-    }
-
-    let snapshot: unknown;
-    try {
-      snapshot = parseStrictJson(proposal.beforeSnapshotJson, 'proposal before_snapshot_json');
-    } catch (err) {
-      logger.warn(`[org-proposal-apply] unparseable snapshot for '${proposal.id}': ${String(err)}`);
-      return isScopeMutationKind ? 'unsafe-legacy-scope' : 'skipped';
-    }
-
-    let change: unknown = null;
-    try {
-      change = proposal.changeJson ? parseStrictJson(proposal.changeJson, 'proposal change_json') : null;
-    } catch (error) {
-      logger.warn(`[org-proposal-apply] invalid change_json for revert '${proposal.id}': ${String(error)}`);
-      return isScopeMutationKind ? 'unsafe-legacy-scope' : 'skipped';
-    }
-
-    // #1434 root-cause fix: narrow past a genuinely validated refine-config
-    // `configPatch` (shared with org_proposal_apply_service.ts's apply-time
-    // preflight) before the scope-bearing check below. Without this, a
-    // legitimate `{configPatch:{agentConfigId,field,value}}` refine-config
-    // change_json was ALWAYS misclassified as scope-bearing — a bare
-    // `{agentConfigId, field, value}` object is detected as scope-bearing on
-    // its own, regardless of its parent key — and every refine-config revert
-    // (including this service's own auto-revert callers) was refused as
-    // 'unsafe-legacy-scope' before it could ever reach the config-field
-    // restore branch below. `UNSAFE_WHOLE_FIELD_SCOPE_FIELDS` further down
-    // still refuses a whole-field revert of allowedMcpsJson/allowedSkillsJson/
-    // corePermissionsJson, so narrowing here does not weaken that guard.
-    const { outsideConfigPatch } = extractValidatedConfigPatch(change);
-    const isScopeBearing = isScopeMutationKind || containsScopeBearingPayload(outsideConfigPatch);
-    const hasScopeSnapshotVersion = isScopeSnapshotVersion(snapshot);
-    if (isScopeBearing && !hasScopeSnapshotVersion) {
-      logger.warn(`[org-proposal-apply] refusing invalid/legacy scope revert for '${proposal.id}'`);
-      return 'unsafe-legacy-scope';
-    }
-
-    const evaluatedBodyRollback = await revertOrgEvaluationBodyAsync(proposal);
-    if (evaluatedBodyRollback === 'conflict') return 'conflict';
-    if (evaluatedBodyRollback === 'reverted') {
-      // Exact body/file rollback was revision-fenced above. Continue through
-      // the normal proposal status transition without replaying legacy restore.
-    } else if (hasScopeSnapshotVersion) {
-      const verified = verifyScopeSnapshotForRevert(snapshot, proposal.kind, proposal.changeJson);
-      if (!verified) {
-        logger.warn(`[org-proposal-apply] semantic scope snapshot conflict for '${proposal.id}'`);
-        return 'conflict';
-      }
-      const scopeSnapshot = verified.snapshot;
-      if (proposal.status !== 'active' && proposal.status !== 'measuring') {
-        logger.warn(`[org-proposal-apply] invalid scope revert source status for '${proposal.id}'`);
-        return 'conflict';
-      }
-      const nextBaselineScore = patch?.baselineScore !== undefined
-        ? patch.baselineScore
-        : proposal.baselineScore;
-      const nextPostScore = patch?.postScore !== undefined ? patch.postScore : proposal.postScore;
-      const nextMeasureReason = patch?.measureReason !== undefined
-        ? patch.measureReason
-        : proposal.measureReason;
-
-      // Revision-bound on BOTH rows: a value-only CAS cannot see an
-      // A -> B -> A operator sequence, which is the same ABA hole the apply
-      // lane fences against. The proposal revision comes from the row the
-      // caller already read — deliberately NOT a fresh readback, so a read
-      // outage cannot turn a committed revert into a reported failure.
-      const expectedProposalRevision = proposal.revision;
-      const liveTarget = configsRepo.getById(scopeSnapshot.target.id);
-      if (!Number.isSafeInteger(expectedProposalRevision) || (expectedProposalRevision as number) < 0) {
-        logger.warn(
-          `[org-proposal-apply] scope revert for '${proposal.id}' has no usable CAS token — refusing`,
-        );
-        return 'conflict';
-      }
-      if (!liveTarget) {
-        logger.warn(`[org-proposal-apply] scope revert target vanished for '${proposal.id}'`);
-        return 'conflict';
-      }
-      let transitioned;
-      try {
-        transitioned = await proposalsRepo.transitionScopeAtomicallyAtRevisionsAsync({
-          proposalId: proposal.id,
-          expectedProposalStatus: proposal.status,
-          expectedProposalRevision: expectedProposalRevision as number,
-          expectedTargetRevision: liveTarget.revision,
-          nextProposalStatus: 'reverted',
-          expectedKind: proposal.kind,
-          expectedChangeJson: proposal.changeJson!,
-          expectedBeforeSnapshotJson: proposal.beforeSnapshotJson,
-          targetId: scopeSnapshot.target.id,
-          field: scopeSnapshot.field,
-          expectedTargetValue: scopeSnapshot.expectedAppliedValue,
-          nextTargetValue: scopeSnapshot.priorValue,
-          nextBaselineScore,
-          nextPostScore,
-          nextMeasureReason,
-        });
-      } catch (error) {
-        // The thrown text is never evidence of whether the transaction
-        // committed. Use the SAME classifier the apply lane uses — two
-        // hand-written copies is exactly how one lane ended up without a
-        // preimage arm and terminalized healthy rows on a transient rollback.
-        const classified = await classifyAmbiguousScopePair({
-          proposalsRepo,
-          configsRepo,
-          proposalId: proposal.id,
-          targetId: scopeSnapshot.target.id,
-          field: scopeSnapshot.field,
-          preimageStatus: proposal.status,
-          preimageValue: scopeSnapshot.expectedAppliedValue,
-          postimageStatus: 'reverted',
-          postimageValue: scopeSnapshot.priorValue,
-        });
-        if (classified.kind === 'preimage') {
-          // Nothing committed: retryable, and the measuring sweep still owns it.
-          logger.warn(
-            `[org-proposal-apply] atomic scope revert failed and rolled back for ` +
-            `'${proposal.id}': ${String(error)}`,
-          );
-          return 'conflict';
-        }
-        logger.warn(
-          `[org-proposal-apply] atomic scope revert reported an ambiguous error for ` +
-          `'${proposal.id}' (durable state: ${classified.kind}): ${String(error)}`,
-        );
-        return await recordRevertReconciliation(
-          proposalsRepo, proposal.id,
-          classified.kind === 'postimage'
-            // The rows prove it committed; only the projection never ran, so
-            // say that rather than calling the result indeterminate.
-            ? 'the scope revert committed durably but threw before its profile ' +
-              'projection could be attempted'
-            : 'the atomic scope revert transaction reported an indeterminate result',
-        );
-      }
-      if (!transitioned) {
-        logger.warn(`[org-proposal-apply] atomic scope revert CAS conflict for '${proposal.id}'`);
-        return 'conflict';
-      }
-
-      // Project by ID + committed revision, never the row this function is
-      // holding: the await above is a real suspension point, so a concurrent
-      // operator edit may already be committed AND projected by now. The
-      // boundary re-reads the latest row so the file can lag the database but
-      // can never contradict a newer revision.
-      const projectionOutcome = projectLatestAgentProfile({
-        profileId: scopeSnapshot.target.id,
-        expectedRevision: transitioned.target.revision,
-        cause: 'scope-revert',
-      });
-      const projection = projectionOutcome.kind === 'missing' ? 'failed'
-        : projectionOutcome.kind === 'not-applicable' ? 'skipped'
-        : projectionOutcome.kind;
-      if (projection === 'blocked' || projection === 'failed') {
-        let inverse;
-        try {
-          inverse = await proposalsRepo.transitionScopeAtomicallyAtRevisionsAsync({
-            proposalId: proposal.id,
-            expectedProposalStatus: 'reverted',
-            expectedProposalRevision: transitioned.proposal.revision,
-            expectedTargetRevision: transitioned.target.revision,
-            nextProposalStatus: proposal.status,
-            expectedKind: proposal.kind,
-            expectedChangeJson: proposal.changeJson!,
-            expectedBeforeSnapshotJson: proposal.beforeSnapshotJson,
-            targetId: scopeSnapshot.target.id,
-            field: scopeSnapshot.field,
-            expectedTargetValue: scopeSnapshot.priorValue,
-            nextTargetValue: scopeSnapshot.expectedAppliedValue,
-            nextBaselineScore: proposal.baselineScore,
-            nextPostScore: proposal.postScore,
-            nextMeasureReason: proposal.measureReason,
-          });
-        } catch (error) {
-          logger.warn(
-            `[org-proposal-apply] atomic scope inverse reported an ambiguous error for ` +
-            `'${proposal.id}'; reconciliation required: ${String(error)}`,
-          );
-          return await recordRevertReconciliation(
-            proposalsRepo, proposal.id,
-            'the compensating scope transaction reported an indeterminate result',
-          );
-        }
-        if (!inverse) {
-          logger.warn(
-            `[org-proposal-apply] atomic scope inverse lost a target/status CAS for ` +
-            `'${proposal.id}'; reconciliation required`,
-          );
-          return await recordRevertReconciliation(
-            proposalsRepo, proposal.id,
-            'the exact compensation lost a concurrent update, so the target bytes were ' +
-            'preserved as found and the applied scope was NOT restored',
-          );
-        }
-        const inverseOutcome = projectLatestAgentProfile({
-          profileId: scopeSnapshot.target.id,
-          expectedRevision: inverse.target.revision,
-          cause: 'scope-compensation',
-        });
-        const inverseProjection = inverseOutcome.kind === 'missing' ? 'failed'
-          : inverseOutcome.kind === 'not-applicable' ? 'skipped'
-          : inverseOutcome.kind;
-        if (inverseProjection === 'blocked' || inverseProjection === 'failed') {
-          logger.warn(
-            `[org-proposal-apply] scope revert projection ${projection} for '${proposal.id}'; ` +
-            `the database pair was atomically restored but compensating projection ` +
-            `${inverseProjection}; reconciliation required`,
-          );
-          return await recordRevertReconciliation(
-            proposalsRepo, proposal.id,
-            'the database pair was atomically restored but the compensating projection ' +
-            'did not succeed',
-          );
-        }
-        logger.warn(
-          `[org-proposal-apply] scope revert projection ${projection} for '${proposal.id}'; ` +
-          `atomically restored proposal and applied scope, projection=${inverseProjection}`,
-        );
-        return 'conflict';
-      }
-
-      logger.info(`[org-proposal-apply] reverted '${proposal.id}' (kind=${proposal.kind})`);
-      return 'reverted';
-    } else if (proposal.kind === 'external-adoption' && isExternalAdoptionRevertSnapshot(snapshot)) {
-      // Undo the adopt: remove the skill we wrote (only if WE created it —
-      // never delete a pre-existing engine-owned library skill), and restore
-      // the agent's prior allowlist + resync its file. The capability-gap is
-      // left `open` (measure only resolves it on a keep) so a later run can try
-      // again.
-      if (snapshot.skillWasAbsent && snapshot.adoptedSkillName) {
-        deleteManagedSkill(snapshot.adoptedSkillName);
-      }
-      if (snapshot.agentConfigId) {
-        configsRepo.update(snapshot.agentConfigId, {
-          allowedSkillsJson: snapshot.priorAllowedSkillsJson ?? null,
-        });
-        const restored = configsRepo.getById(snapshot.agentConfigId);
-        if (restored) projectAgentProfileAfterWrite(restored, 'scope-revert');
-      }
-    } else if (
-      isConfigFieldSnapshot(snapshot) &&
-      (UNSAFE_WHOLE_FIELD_SCOPE_FIELDS as readonly string[]).includes(snapshot.field)
-    ) {
-      logger.warn(`[org-proposal-apply] refusing legacy whole-field scope revert for '${proposal.id}'`);
-      return 'unsafe-legacy-scope';
-    } else if (isConfigFieldSnapshot(snapshot)) {
-      // #971 — refine-config (scalar swap) AND refine-scope (add/remove) both
-      // snapshot {agentConfigId, field, priorValue}; restore the field to its
-      // prior value and re-project the opencode agent file the same way the
-      // REST config-update path does after any config mutation.
-      //
-      // ROOT-CAUSE FIX (D2 post-apply lifecycle repair): the write to
-      // agent_configs and the projection to the live opencode profile file
-      // are NOT atomic with each other. Reporting this revert `'reverted'`
-      // (a terminal proposal status) the instant the DB half lands — while
-      // ignoring a `blocked`/`failed`/`missing` projection outcome — leaves
-      // the served profile still reflecting the OLD value while the
-      // proposal claims the change is fully undone. `landConfigFieldWithProjection`
-      // gates on BOTH halves; a not-yet-settled projection returns 'conflict'
-      // here (proposal stays at its current, non-terminal status — safely
-      // retryable) instead of falling through to the unconditional
-      // `updateStatusAsync(proposal.id, 'reverted', ...)` below. A retry
-      // re-enters this branch, finds the field already at `priorValue`, and
-      // retries ONLY the projection — never a second write.
-      const expectedCurrentValue = configFieldOverride
-        ? configFieldOverride.expectedCurrentValue
-        : snapshot.expectedAppliedValue;
-      if (expectedCurrentValue !== undefined) {
-        // #1434-c2 root-cause fix: value+revision CAS at the agent_configs
-        // field boundary — restore priorValue ONLY if the live field still
-        // equals the value expected to currently be live. A later operator
-        // edit (or another automation) to the same field is detected and
-        // refused rather than silently overwritten; the human /revert path
-        // and every unattended auto-revert share this one guard
-        // (compareAndSetConfigField, never duplicated). `configFieldOverride`
-        // (set by auto-revert when 1+ repairs mutated this SAME field on top
-        // of the original apply) anchors the CAS to the CHAIN's latest known
-        // value instead of this proposal's own now-stale `expectedAppliedValue`.
-        const result = landConfigFieldWithProjection(
-          configsRepo,
-          snapshot.agentConfigId,
-          snapshot.field,
-          expectedCurrentValue,
-          snapshot.priorValue,
-          'scope-revert',
-        );
-        if (result.status === 'conflict') {
-          logger.warn(
-            `[org-proposal-apply] config field revert CAS conflict for '${proposal.id}' — ` +
-            'live value has drifted since apply',
-          );
-          return 'conflict';
-        }
-        if (result.status === 'projection-not-settled') {
-          logger.warn(
-            `[org-proposal-apply] config field revert landed for '${proposal.id}' but the ` +
-            'profile projection is not yet settled — leaving the proposal retryable',
-          );
-          return 'conflict';
-        }
-      } else {
-        // Legacy snapshot written before expectedAppliedValue existed — no
-        // safe CAS target to compare against; fall back to the original
-        // unconditional restore, still gated on projection settling before
-        // this revert can be reported as terminal.
-        if (!configsRepo.getById(snapshot.agentConfigId)) {
-          logger.warn(`[org-proposal-apply] config field revert target vanished for '${proposal.id}'`);
-          return 'conflict';
-        }
-        configsRepo.update(snapshot.agentConfigId, agentConfigFieldPatch(snapshot.field, snapshot.priorValue));
-        const restored = configsRepo.getById(snapshot.agentConfigId);
-        const projection = restored
-          ? projectAgentProfileAfterWrite(restored, 'scope-revert')
-          : ({ kind: 'missing' } as const);
-        if (!isProjectionSettled(projection)) {
-          logger.warn(
-            `[org-proposal-apply] legacy config field revert landed for '${proposal.id}' but the ` +
-            'profile projection is not yet settled — leaving the proposal retryable',
-          );
-          return 'conflict';
-        }
-      }
-    } else if (isScheduledTaskFieldSnapshot(snapshot)) {
-      // #981 — refine-task: restore the scheduled-task field the applier
-      // overwrote to its exact prior value. Every restore fences the value the
-      // applier wrote; timing restores additionally fence derived next_run_at.
-      const tasksRepo = deps.tasksRepo ?? new AgentScheduledTasksRepository();
-      const timingField = snapshot.field === 'cronExpression' || snapshot.field === 'scheduledTime';
-      const task = await tasksRepo.findByIdAsync(snapshot.scheduledTaskId);
-      if (!task) {
-        logger.warn(`[org-proposal-apply] scheduled task revert target vanished for '${proposal.id}'`);
-        return 'conflict';
-      }
-      if (timingField && (task.lastRunStatus === 'queued' || task.lastRunStatus === 'running')) {
-        logger.warn(
-          `[org-proposal-apply] scheduled task revert conflict for '${proposal.id}': ` +
-          `the task has an active ${task.lastRunStatus} run`,
-        );
-        return 'conflict';
-      }
-      if (snapshot.expectedAppliedValue === undefined ||
-          readScheduledTaskField(task, snapshot.field) !== snapshot.expectedAppliedValue) {
-        if (timingField) {
-          await recomputeScheduledTaskNextRunAfterConflict(tasksRepo, snapshot.scheduledTaskId);
-        }
-        logger.warn(`[org-proposal-apply] scheduled task revert conflict for '${proposal.id}'`);
-        return 'conflict';
-      }
-      const restored = await tasksRepo.updateIfScheduleUnchangedAsync(
-        snapshot.scheduledTaskId,
-        task,
-        scheduledTaskTimingRevertPatch(task, snapshot),
-      );
-      if (!restored) {
-        if (timingField) {
-          await recomputeScheduledTaskNextRunAfterConflict(tasksRepo, snapshot.scheduledTaskId);
-        }
-        logger.warn(`[org-proposal-apply] scheduled task revert conflict for '${proposal.id}'`);
-        return 'conflict';
-      }
-    } else if (containsScopeBearingPayload(change)) {
-      // Legacy auto-scope snapshots replayed a whole field. Without an exact
-      // post-apply value they cannot distinguish safe rollback from clobbering
-      // a later operator edit, so they fail closed.
-      logger.warn(`[org-proposal-apply] refusing legacy whole-field scope revert for '${proposal.id}'`);
-      return 'unsafe-legacy-scope';
-    } else if (proposal.kind === 'consolidate-skill' && isConsolidateSkillRevertSnapshot(snapshot)) {
-      // #852 — restore BOTH skills to their exact pre-merge state: the
-      // survivor's original body/status, and the retired skill's original
-      // body/status (undoing the retirement, not just the body write).
-      const skillsRepo = deps.skillsRepo ?? new AgentSkillsRepository();
-      skillsRepo.update(snapshot.survivorSkillId, {
-        body: snapshot.survivorPriorBody,
-        status: snapshot.survivorPriorStatus,
-      });
-      skillsRepo.update(snapshot.retiredSkillId, {
-        body: snapshot.retiredPriorBody,
-        status: snapshot.retiredPriorStatus,
-      });
-    } else if (
-      (proposal.kind === 'workflow-prompt-fix' || proposal.kind === 'refine-skill') &&
-      isSkillBodyRevertSnapshot(snapshot)
-    ) {
-      // #971 / #976 / #1082 — restore the DB and managed file from their
-      // separate pre-apply snapshots. The file is authoritative and is
-      // restored as raw bytes so custom frontmatter and whitespace survive.
-      const skillsRepo = deps.skillsRepo ?? new AgentSkillsRepository();
-      const priorDbBody =
-        snapshot.priorDbBody !== undefined ? snapshot.priorDbBody : snapshot.priorBody;
-      skillsRepo.update(snapshot.skillId, {
-        body: priorDbBody,
-        status: snapshot.priorStatus,
-      });
-      const skill = skillsRepo.getById(snapshot.skillId);
-      if (skill) {
-        try {
-          if (snapshot.managedFileWasPresent === true) {
-            restoreManagedSkillBytes(
-              skill.title,
-              Buffer.from(snapshot.managedFileBytesBase64!, 'base64'),
-            );
-          } else {
-            // Legacy snapshots and #1082's explicit missing-file case both
-            // recreate a managed file from the semantic snapshot. Crucially,
-            // this fallback is never used when an original file was present.
-            writeManagedSkill({
-              name: skill.title,
-              description: skill.description ?? undefined,
-              body: snapshot.priorBody ?? priorDbBody ?? '',
-            });
-          }
-        } catch (err) {
-          logger.warn(`[org-proposal-apply] revert: managed-skill restore failed for '${skill.title}' (non-fatal): ${String(err)}`);
-        }
-      }
-    }
-    // Other non-scope kinds (refine-recipe) carry no live-system side effect to
-    // undo here; reverting the proposal's OWN status is still the correct
-    // action for the dedup guard.
-
-    await proposalsRepo.updateStatusAsync(proposal.id, 'reverted', patch);
-    logger.info(`[org-proposal-apply] reverted '${proposal.id}' (kind=${proposal.kind})`);
+    const execute = db.transaction(() => {
+      const plan = consumeOrgProposalRollbackAuthority(authority!, proposal);
+      const configs = new AgentConfigsRepository();
+      const changed = compareAndSetConfigField(configs, plan.targetId, plan.field,
+        plan.expectedAppliedValue, plan.targetRevision, plan.priorValue);
+      if (!changed) throw new Error('rollback-target-cas-conflict');
+      const auditProvenance = plan.auditProvenanceJson;
+      const result = db.prepare(`UPDATE agent_org_proposals
+        SET status='reverted',revision=revision+1,measure_reason=?,provenance_json=?,updated_at=?
+        WHERE id=? AND revision=? AND status=? AND kind=? AND change_json IS ? AND before_snapshot_json IS ?`)
+        .run('Exact human-approved rollback', auditProvenance, new Date().toISOString(), proposal.id, proposal.revision,
+          proposal.status, proposal.kind, proposal.changeJson, proposal.beforeSnapshotJson);
+      if (result.changes !== 1) throw new Error('rollback-proposal-cas-conflict');
+      return { targetId: plan.targetId, targetRevision: changed.revision, proposalRevision: Number(proposal.revision) + 1, plan,
+        postProposalRaw: db.prepare('SELECT * FROM agent_org_proposals WHERE id=?').get(proposal.id),
+        postTargetRaw: db.prepare('SELECT * FROM agent_configs WHERE id=?').get(plan.targetId), projection: plan.projection };
+    });
+    committed = execute();
+    // No await from the exact file custody check through the existing writer.
+    // The writer's local single-process guarantee remains its explicit limit.
+    assertConsumedOrgProposalRollbackContext(authority!, true);
+    const current = new AgentConfigsRepository().getById(committed.targetId);
+    if (!current || current.revision !== committed.targetRevision) throw new Error('rollback-projection-target-changed');
+    const projection = compareAndSetAgentProfileProjection(current, committed.projection.snapshot, committed.projection.contents, authority);
+    assertConsumedOrgProposalRollbackContext(authority!);
+    if (projection.status !== 'written' || !recordAgentProfileCasProjection(committed.targetId, committed.targetRevision, projection.snapshot)) throw new Error('rollback-projection-unsettled');
     return 'reverted';
-  } catch (err) {
-    logger.warn(`[org-proposal-apply] revert FAILED (non-fatal): ${String(err)}`);
-    return 'skipped';
+  } catch {
+    if (!committed) return 'conflict';
+    // A blocked writer can compensate only its exact just-committed pair,
+    // with the original file still untouched. A later edit/context is never
+    // permission to restore anything. This is failed-action compensation,
+    // not an autonomous diagnosis or a generic rollback grant.
+    let compensatedRevision: number | null = null;
+    try {
+      assertConsumedOrgProposalRollbackContext(authority!, true);
+      const landed = committed;
+      const inverse = db.transaction(() => {
+        if (JSON.stringify(db.prepare('SELECT * FROM agent_org_proposals WHERE id=?').get(proposal.id)) !== JSON.stringify(landed.postProposalRaw) ||
+            JSON.stringify(db.prepare('SELECT * FROM agent_configs WHERE id=?').get(landed.targetId)) !== JSON.stringify(landed.postTargetRaw))
+          throw new Error('rollback-compensation-postimage-changed');
+        const changed = compareAndSetConfigField(new AgentConfigsRepository(), landed.targetId,
+          landed.plan.field, landed.plan.priorValue, landed.targetRevision, landed.plan.expectedAppliedValue);
+        if (!changed) throw new Error('rollback-compensation-target-conflict');
+        const result = db.prepare(`UPDATE agent_org_proposals SET status=?,measure_reason=?,provenance_json=?,revision=revision+1,updated_at=?
+          WHERE id=? AND status='reverted' AND revision=? AND change_json IS ? AND before_snapshot_json IS ?`)
+          .run(proposal.status, proposal.measureReason, proposal.provenanceJson, new Date().toISOString(), proposal.id,
+            landed.proposalRevision, proposal.changeJson, proposal.beforeSnapshotJson);
+        if (result.changes !== 1) throw new Error('rollback-compensation-proposal-conflict');
+        return changed;
+      })();
+      compensatedRevision = landed.proposalRevision + 1;
+      assertConsumedOrgProposalRollbackContext(authority!, true);
+      const recorded = recordAgentProfileCasProjection(landed.targetId, inverse.revision, landed.projection.snapshot);
+      assertConsumedOrgProposalRollbackContext(authority!);
+      if (recorded) return 'conflict';
+    } catch { /* Leave the later operator's state untouched. */ }
+    // Use the original bound connection only for honest passive audit marking.
+    // No further target/file mutation is attempted after an unresolved exit.
+    try {
+      db.prepare(`UPDATE agent_org_proposals SET status='reconciliation-required',reconciliation_reason=?,revision=revision+1,updated_at=?
+        WHERE id=? AND status=? AND revision=? AND owner_user_id IS ? AND kind=? AND change_json IS ? AND before_snapshot_json IS ?`)
+        .run('Human rollback or exact compensation requires profile reconciliation', new Date().toISOString(), proposal.id,
+          compensatedRevision === null ? 'reverted' : proposal.status, compensatedRevision ?? committed.proposalRevision,
+          proposal.ownerUserId, proposal.kind, proposal.changeJson, proposal.beforeSnapshotJson);
+    } catch { /* No error text/payload is evidence of successful restoration. */ }
+    return 'reconciliation-required';
   }
 }

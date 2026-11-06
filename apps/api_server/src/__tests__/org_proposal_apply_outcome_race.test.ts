@@ -1,3 +1,4 @@
+import { createOrgProposalApplicationHuman, type OrgProposalApplicationHuman } from './helpers/org_proposal_application_human';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -33,16 +34,18 @@ async function createProposal(repo: AgentOrgProposalsRepository, id: string) {
   });
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   db = new Database(':memory:');
   db.pragma('foreign_keys = ON');
   runMigrations(db);
   previousDb = setDb(db);
   resetProposalPluginsForTests();
+  human = await createOrgProposalApplicationHuman(7);
   registerProposalValidator('outcome-race-fixture', () => ({ valid: true }));
 });
 
 afterEach(() => {
+  human?.restore();
   resetProposalPluginsForTests();
   setDb(previousDb);
   db.close();
@@ -63,7 +66,7 @@ describe('non-scope proposal outcome races', () => {
       return { measurable: false };
     });
 
-    const applying = applyApprovedProposalAsync({
+    const applying = approve({
       proposal,
       decidedByUserId: 7,
       proposalsRepo: proposals,
@@ -92,7 +95,7 @@ describe('non-scope proposal outcome races', () => {
       throw new Error('fixture applier failed');
     });
 
-    const applying = applyApprovedProposalAsync({
+    const applying = approve({
       proposal,
       decidedByUserId: 7,
       proposalsRepo: proposals,
@@ -122,7 +125,7 @@ describe('non-scope proposal outcome races', () => {
       throw AppError.reconciliationRequired('fixture target state cannot be proved');
     });
 
-    await expect(applyApprovedProposalAsync({
+    await expect(approve({
       proposal,
       decidedByUserId: 7,
       proposalsRepo: proposals,
@@ -135,3 +138,9 @@ describe('non-scope proposal outcome races', () => {
     });
   });
 });
+
+async function approve(input: Parameters<typeof applyApprovedProposalAsync>[0]) {
+  return applyApprovedProposalAsync({ ...input, authority: await human.authority(input.proposal) });
+}
+
+let human: OrgProposalApplicationHuman;

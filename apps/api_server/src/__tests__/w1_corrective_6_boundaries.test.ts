@@ -23,6 +23,20 @@ beforeEach(async () => {
   wiring.registerAllProposalAppliers();
 });
 
+
+/** Exercise the actual signed human boundary before its immutable validation failure. */
+async function expectMalformedHumanRefusal(proposal: Awaited<ReturnType<AgentOrgProposalsRepository['createAsync']>>, reason: RegExp) {
+  const { createOrgProposalApplicationHuman } = await import('./helpers/org_proposal_application_human');
+  const human = await createOrgProposalApplicationHuman(1, 'admin');
+  try {
+    const service = await import('../services/org_proposal_apply_service');
+    const authority = await human.authority(proposal);
+    const result = await service.applyApprovedProposalAsync({ proposal, decidedByUserId: 1, authority });
+    expect(result).toMatchObject({ kind: 'conflict', reason: expect.stringMatching(reason) });
+    await expect(service.applyProposal(proposal)).rejects.toThrow(/authority/i);
+  } finally { human.restore(); }
+}
+
 async function makeDuplicateRefineConfigProposal() {
   const configs = new AgentConfigsRepository();
   const config = configs.insert({
@@ -82,7 +96,7 @@ describe('W1 corrective 6 A1: strict common human boundary', () => {
     const projection = vi.spyOn(writer, 'writeAgentProfileFile');
     const service = await import('../services/org_proposal_apply_service');
 
-    await expect(service.applyProposal(fixture.proposal)).rejects.toThrow(/duplicate/i);
+    await expectMalformedHumanRefusal(fixture.proposal, /duplicate/i);
     expect(fixture.configs.getById(fixture.config.id)).toMatchObject({
       modelProvider: 'safe-provider',
       modelId: 'safe-model',
@@ -175,7 +189,8 @@ describe('W1 corrective 6 A2: protected scope cannot use generic kinds', () => {
     });
 
     expect(directApplier).toBeTypeOf('function');
-    expect(() => directApplier?.(proposal)).toThrow(/scope|protected|field/i);
+    expect(() => directApplier?.(proposal)).toThrow(/authority|context/i);
+    await expectMalformedHumanRefusal(proposal, /scope|protected|field/i);
     expect(configs.getById(config.id)?.allowedSkillsJson).toBeNull();
     expect(await proposals.findByIdAsync(proposal.id)).toMatchObject({
       status: 'proposed',
@@ -220,7 +235,8 @@ describe('W1 corrective 6 A2: protected scope cannot use generic kinds', () => {
     });
 
     expect(directApplier).toBeTypeOf('function');
-    expect(() => directApplier?.(proposal)).toThrow(/configPatch|missing|unsupported/i);
+    expect(() => directApplier?.(proposal)).toThrow(/authority|context/i);
+    await expectMalformedHumanRefusal(proposal, /configPatch|missing|unsupported/i);
     expect(configs.getById(config.id)).toMatchObject({
       modelProvider: 'safe-provider',
       modelId: 'safe-model',
@@ -302,7 +318,7 @@ describe('W1 corrective 6 A2: protected scope cannot use generic kinds', () => {
     const service = await import('../services/org_proposal_apply_service');
 
     await expect(service.validateProposalChange(proposal)).resolves.toMatchObject({ valid: false });
-    await expect(service.applyProposal(proposal)).rejects.toThrow(/scope|unsupported|configPatch/i);
+    await expectMalformedHumanRefusal(proposal, /scope|unsupported|configPatch/i);
     expect(configs.getById(config.id)).toMatchObject({
       modelProvider: 'safe-provider',
       modelId: 'safe-model',
@@ -432,7 +448,7 @@ describe('W1 corrective 6 A3: recursive detector aggregates subtree context', ()
     service.registerProposalValidator('test-nonscope-kind', () => ({ valid: true }));
 
     await expect(service.validateProposalChange(proposal)).resolves.toMatchObject({ valid: false });
-    await expect(service.applyProposal(proposal)).rejects.toThrow(/scope|protected/i);
+    await expectMalformedHumanRefusal(proposal, /scope|protected/i);
     expect(await proposals.findByIdAsync(proposal.id)).toMatchObject({
       status: 'proposed',
       beforeSnapshotJson: null,
@@ -547,7 +563,7 @@ describe('W1 corrective 6 A5: field-specific effective semantics', () => {
     const service = await import('../services/org_proposal_apply_service');
 
     await expect(service.validateProposalChange(proposal)).resolves.toMatchObject({ valid: false });
-    await expect(service.applyProposal(proposal)).rejects.toThrow(/allowedSkillsJson|array|shape/i);
+    await expectMalformedHumanRefusal(proposal, /allowedSkillsJson|array|shape/i);
     expect(configs.getById(config.id)?.allowedSkillsJson).toBe(prior);
     expect(await proposals.findByIdAsync(proposal.id)).toMatchObject({
       status: 'proposed',
@@ -905,7 +921,7 @@ describe('W1 corrective 6 A6: strict measurement boundary', () => {
     expect((await fixture.proposals.findByIdAsync(fixture.measuring.id))?.status).toBe('active');
   });
 
-  it('reverts a strictly valid bound v2 scope measurement when the removed entry was exercised', async () => {
+  it('holds an exercised removal for human rollback without reverting the exact target', async () => {
     const fixture = await makeMeasuringScopeRow();
     const writer = await import('../services/opencode_agent_writer');
     vi.spyOn(writer, 'writeAgentProfileFile').mockReturnValue('written');
@@ -915,8 +931,12 @@ describe('W1 corrective 6 A6: strict measurement boundary', () => {
       proposalsRepo: fixture.proposals,
       configsRepo: fixture.configs,
       exercisedTools: async () => new Set(['remove-me']),
-    })).resolves.toBe('reverted');
-    expect(fixture.configs.getById(fixture.config.id)?.allowedSkillsJson).toBe(fixture.prior);
-    expect((await fixture.proposals.findByIdAsync(fixture.measuring.id))?.status).toBe('reverted');
+    })).resolves.toBe('awaiting-human');
+    expect(fixture.configs.getById(fixture.config.id)?.allowedSkillsJson).toBe(fixture.applied);
+    const held = await fixture.proposals.findByIdAsync(fixture.measuring.id);
+    expect(held?.status).toBe('measuring');
+    expect(held?.measureReason).toMatch(/^\[human-rollback-held\]/);
+    expect(held?.measureReason).toContain('remove-me');
+    expect(held?.beforeSnapshotJson).toBe(fixture.measuring.beforeSnapshotJson);
   });
 });

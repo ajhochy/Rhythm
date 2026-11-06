@@ -16,7 +16,11 @@ async function load(url, require) {
   return module.exports;
 }
 const noImports = () => { throw Error('Unexpected transport import'); };
-const sessions = await load(new URL('../src/gateway/sessions.ts', import.meta.url), noImports);
+const workspaceAccess = await load(new URL('../src/gateway/workspace-access.ts', import.meta.url), noImports);
+const sessions = await load(new URL('../src/gateway/sessions.ts', import.meta.url), specifier => {
+  if (specifier === './workspace-access') return workspaceAccess;
+  return noImports(specifier);
+});
 const tasks = await load(new URL('../src/gateway/tasks.ts', import.meta.url), noImports);
 const unrelatedDomains = new Proxy({}, { get: (_target, key) => key === '__esModule' ? true : () => ({}) });
 const gatewayModule = await load(new URL('../src/gateway/index.ts', import.meta.url), specifier => {
@@ -100,9 +104,10 @@ test('remote production validation and ordinary local bearer stripping remain in
     productionApiBase: 'https://api.example.test' }, async (url, init) => {
     requests.push({ url, authorization: new Headers(init?.headers).get('authorization') }); return Response.json([]);
   });
-  await gateway.domains.tasks.list(); await gateway.domains.sessions.list();
+  await gateway.domains.tasks.list(); await gateway.domains.sessions.list(); await gateway.domains.sessions.profiles();
   assert.deepEqual(requests, [
     { url: 'https://api.example.test/tasks?status=all', authorization: 'Bearer synthetic-owner-one' },
-    { url: `${apiBase}/agent-sessions?scope=chats`, authorization: null },
+    { url: `${apiBase}/agent-sessions?scope=chats`, authorization: 'Bearer synthetic-owner-one' },
+    { url: `${apiBase}/agent-configs`, authorization: null },
   ]);
 });

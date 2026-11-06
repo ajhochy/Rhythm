@@ -1,5 +1,5 @@
 /**
- * D2.3 (#1433) — the bounded 3-strike auto-repair service.
+ * D2.3 (#1433) — the bounded diagnosis/repair review and evidence service.
  *
  * SECOND PASS: `runAutoRepairAsync` now processes ONE decision per call (one
  * sweep tick) and never declares a repair successful without REAL post-repair
@@ -9,7 +9,7 @@
  * via a same-tick timestamp trick.
  */
 import Database from 'better-sqlite3';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { projectAgentProfileAfterWrite } = vi.hoisted(() => ({
   projectAgentProfileAfterWrite: vi.fn(),
@@ -24,6 +24,9 @@ vi.mock('../agent_profile_projection_service', () => ({
     outcome.kind !== 'blocked' && outcome.kind !== 'failed' && outcome.kind !== 'missing',
 }));
 
+import { createOrgProposalApplicationHuman, type OrgProposalApplicationHuman } from '../../__tests__/helpers/org_proposal_application_human';
+import { applyApprovedProposalAsync } from '../org_proposal_apply_service';
+import { registerAllProposalAppliers } from '../org_proposal_appliers_wiring';
 import { runMigrations } from '../../database/migrations';
 import { setDb } from '../../database/db';
 import { AgentConfigsRepository } from '../../repositories/agent_configs_repository';
@@ -43,6 +46,10 @@ let db: Database.Database;
 let proposalsRepo: AgentOrgProposalsRepository;
 let eventsRepo: PostApplyEventsRepository;
 let configsRepo: AgentConfigsRepository;
+let human: OrgProposalApplicationHuman;
+
+vi.mock('../opencode_engine', () => ({ opencodeClient: { isReady: false, reloadConfig: vi.fn(async () => true) } }));
+afterEach(() => { human?.restore(); });
 
 function insertOutcome(over: { id: string; profileId: string; finalizedAt: string; terminalStatus?: string }): void {
   db.prepare(
@@ -90,6 +97,9 @@ beforeEach(async () => {
   runMigrations(db);
   setDb(db);
   resetProposalPluginsForTests();
+  registerAllProposalAppliers();
+  db.prepare('INSERT INTO users(id,name,email) VALUES(1,?,?)').run('Synthetic repair owner', 'repair@fixture.invalid');
+  human = await createOrgProposalApplicationHuman(1, 'admin');
   resetAutoRevertTriggerForTests();
   projectAgentProfileAfterWrite.mockReset();
   // Default: projection settles immediately (matches the real, common case).
@@ -103,7 +113,7 @@ beforeEach(async () => {
   proposalsRepo = new AgentOrgProposalsRepository(db);
   eventsRepo = new PostApplyEventsRepository(db);
   configsRepo = new AgentConfigsRepository();
-  configsRepo.insert({ id: 'profile-1', label: 'Profile 1', icon: 'x' });
+  configsRepo.insert({ id: 'profile-1', label: 'Profile 1', icon: 'x', isAgent: true, systemPrompt: 'Verify exact bounded repair changes.' });
   // 'measuring' mirrors the real D2.5 lifecycle (finalizePostApplyLifecycleAsync
   // transitions applied -> measuring right after enrollment), so a settled
   // repair's measuring -> active transition below is exercised for real.
@@ -112,6 +122,7 @@ beforeEach(async () => {
     kind: 'refine-config',
     risk: 'high',
     title: 'test proposal',
+    ownerUserId: 1, targetRef: 'agent_config:profile-1',
     status: 'measuring',
   });
 });
@@ -130,6 +141,30 @@ async function trippedEvent(options: { seedBreach?: boolean } = {}) {
     seedEvidence('profile-1', '2026-08-18T00:00:00.000Z', 'error', 5);
   }
   return tripped!;
+}
+
+/** A human-only stage between the unattended queue and the original evidence loop.
+ * Actual P-256 authority, central validator/applier, SQLite CAS and lifecycle run;
+ * only the pre-existing projection transport and engine transport are inert.
+ */
+async function runHumanRepairAttempt(event: Parameters<typeof runAutoRepairAsync>[0], options: Parameters<typeof runAutoRepairAsync>[1]) {
+  const targetBefore = configsRepo.getById(event.profileId);
+  const queued = await runAutoRepairAsync(event, options);
+  expect(queued.outcome).toBe('awaiting-human');
+  expect(queued.attempts).toBe(event.repairAttemptCount);
+  expect(configsRepo.getById(event.profileId)).toEqual(targetBefore);
+  const candidate = await proposalsRepo.findByDedupKeyAsync(`post-apply-repair:${event.proposalId}:attempt:${event.repairAttemptCount + 1}`);
+  expect(candidate).toMatchObject({ kind: 'refine-config', status: 'proposed', risk: 'high', ownerUserId: 1, targetRef: `agent_config:${event.profileId}` });
+  expect(JSON.parse(candidate!.provenanceJson!)).toMatchObject({ source: 'post-apply-repair', humanReviewRequired: true,
+    originalProposalId: event.proposalId, originalProposalOwnerUserId: 1, expectedTargetRevision: targetBefore!.revision });
+  const change = JSON.parse(candidate!.changeJson!);
+  expect(change.configPatch.agentConfigId).toBe(event.profileId);
+  expect(change.configPatch.agentConfigId).not.toBe('ATTACKER-ID');
+  const approved = await applyApprovedProposalAsync({ proposal: candidate!, decidedByUserId: 1,
+    authority: await human.authority(candidate!), proposalsRepo });
+  expect(approved.kind).toBe('applied');
+  expect(['applied', 'measuring', 'active']).toContain((await proposalsRepo.findByIdAsync(candidate!.id))!.status);
+  return runAutoRepairAsync(queued.event, options);
 }
 
 describe('D2.3 runAutoRepairAsync', () => {
@@ -175,12 +210,12 @@ describe('D2.3 runAutoRepairAsync', () => {
     expect(diagnose).not.toHaveBeenCalled();
   });
 
-  it('attempt 1 lands the mutation and reports pending until sufficient evidence exists', async () => {
+  it('attempt 1 queues unchanged target, then exact human approval lands it before evidence monitoring', async () => {
     const event = await trippedEvent();
     const baseNow = new Date('2026-08-19T00:00:00.000Z');
     const triggerAutoRevert = vi.fn();
 
-    const applied = await runAutoRepairAsync(event, {
+    const applied = await runHumanRepairAttempt(event, {
       diagnosis: { diagnose: fakeDiagnose(), configsRepo },
       now: baseNow,
       triggerAutoRevert,
@@ -194,10 +229,9 @@ describe('D2.3 runAutoRepairAsync', () => {
     // path — untrusted LLM agentConfigId was never trusted (server
     // re-resolved it to the real failing profile).
     const repairProposal = await proposalsRepo.findByIdAsync(ids[0]);
-    expect(repairProposal?.status).toBe('applied');
+    expect(['applied', 'measuring', 'active']).toContain(repairProposal?.status);
     const change = JSON.parse(repairProposal!.changeJson!);
-    expect(change).toMatchObject({ source: 'auto-repair-service', profileId: 'profile-1', field: 'model' });
-    expect(change).not.toHaveProperty('configPatch');
+    expect(change).toMatchObject({ configPatch: { agentConfigId: 'profile-1', field: 'model', value: 'anthropic/claude-sonnet-1' } });
     const config = configsRepo.getById('profile-1');
     expect(config?.modelProvider).toBe('anthropic');
     expect(config?.modelId).toBe('claude-sonnet-1');
@@ -218,7 +252,7 @@ describe('D2.3 runAutoRepairAsync', () => {
   it('below-threshold evidence stays pending; sufficient clean evidence reports repaired', async () => {
     const event = await trippedEvent();
     const baseNow = new Date('2026-08-19T00:00:00.000Z');
-    const applied = await runAutoRepairAsync(event, {
+    const applied = await runHumanRepairAttempt(event, {
       diagnosis: { diagnose: fakeDiagnose(), configsRepo },
       now: baseNow,
     });
@@ -248,15 +282,16 @@ describe('D2.3 runAutoRepairAsync', () => {
 
   it('still-breaching evidence with sufficient sample advances to the next attempt', async () => {
     const event = await trippedEvent();
+    const diagnose = fakeDiagnose();
     const baseNow = new Date('2026-08-19T00:00:00.000Z');
-    const attempt1 = await runAutoRepairAsync(event, {
-      diagnosis: { diagnose: fakeDiagnose(), configsRepo },
+    const attempt1 = await runHumanRepairAttempt(event, {
+      diagnosis: { diagnose, configsRepo },
       now: baseNow,
     });
     seedEvidence('profile-1', attempt1.event.repairRecheckAfter!, 'error', 5);
 
     const advanced = await runAutoRepairAsync(attempt1.event, {
-      diagnosis: { diagnose: fakeDiagnose(), configsRepo },
+      diagnosis: { diagnose, configsRepo },
     });
     expect(advanced.outcome).toBe('advancing');
     expect(advanced.attempts).toBe(1);
@@ -264,21 +299,21 @@ describe('D2.3 runAutoRepairAsync', () => {
     expect(advanced.event.guardrailStatus).toBe('tripped');
 
     // Next tick makes attempt 2 — a fresh diagnose call, a second proposal.
-    const attempt2 = await runAutoRepairAsync(advanced.event, {
-      diagnosis: { diagnose: fakeDiagnose(), configsRepo },
+    const attempt2 = await runHumanRepairAttempt(advanced.event, {
+      diagnosis: { diagnose, configsRepo },
     });
     expect(attempt2.outcome).toBe('pending');
     expect(attempt2.attempts).toBe(2);
     expect(parseRepairProposalIds(attempt2.event.repairProposalIdsJson)).toHaveLength(2);
   });
 
-  it('all 3 attempts fail with evidence-confirmed breaches: triggers auto-revert with all 3 attempts recorded', async () => {
+  it('all 3 human-approved repairs fail with evidence-confirmed breaches: records all attempts and holds unattended rollback', async () => {
     let event = await trippedEvent();
     const triggerAutoRevert = vi.fn();
     const diagnose = fakeDiagnose();
 
     for (let attempt = 1; attempt <= 3; attempt += 1) {
-      const applied = await runAutoRepairAsync(event, { diagnosis: { diagnose, configsRepo }, triggerAutoRevert });
+      const applied = await runHumanRepairAttempt(event, { diagnosis: { diagnose, configsRepo }, triggerAutoRevert });
       expect(applied.outcome).toBe('pending');
       seedEvidence('profile-1', applied.event.repairRecheckAfter!, 'error', 5);
       const evaluated = await runAutoRepairAsync(applied.event, { diagnosis: { diagnose, configsRepo }, triggerAutoRevert });
@@ -292,8 +327,7 @@ describe('D2.3 runAutoRepairAsync', () => {
 
     expect(event.guardrailStatus).toBe('tripped');
     expect(parseRepairProposalIds(event.repairProposalIdsJson)).toHaveLength(3);
-    expect(triggerAutoRevert).toHaveBeenCalledTimes(1);
-    expect(triggerAutoRevert.mock.calls[0][0].proposalId).toBe('proposal-1');
+    expect(triggerAutoRevert).not.toHaveBeenCalled();
 
     const persisted = await eventsRepo.findByProposalIdAsync('proposal-1');
     expect(persisted?.guardrailStatus).toBe('tripped');
@@ -319,30 +353,30 @@ describe('D2.3 runAutoRepairAsync', () => {
     expect(diagnose).not.toHaveBeenCalled();
   });
 
-  it('falls back to the globally registered auto-revert trigger when no per-call trigger is given', async () => {
+  it('exhaustion cannot invoke a globally registered automatic restore callback', async () => {
     let event = await trippedEvent();
     const diagnose = fakeDiagnose();
     const registered = vi.fn();
     registerAutoRevertTrigger(registered);
 
     for (let attempt = 1; attempt <= 3; attempt += 1) {
-      const applied = await runAutoRepairAsync(event, { diagnosis: { diagnose, configsRepo } });
+      const applied = await runHumanRepairAttempt(event, { diagnosis: { diagnose, configsRepo } });
       seedEvidence('profile-1', applied.event.repairRecheckAfter!, 'error', 5);
       const evaluated = await runAutoRepairAsync(applied.event, { diagnosis: { diagnose, configsRepo } });
       event = evaluated.event;
     }
 
-    expect(registered).toHaveBeenCalledTimes(1);
+    expect(registered).not.toHaveBeenCalled();
   });
 
-  it('awaits auto-revert persistence before reporting exhausted', async () => {
+  it('exhaustion preserves evidence without invoking a caller-supplied automatic restore', async () => {
     let event = await trippedEvent();
     const diagnose = fakeDiagnose();
     let persisted = false;
     let outcome = '';
 
     for (let attempt = 1; attempt <= 3; attempt += 1) {
-      const applied = await runAutoRepairAsync(event, { diagnosis: { diagnose, configsRepo } });
+      const applied = await runHumanRepairAttempt(event, { diagnosis: { diagnose, configsRepo } });
       seedEvidence('profile-1', applied.event.repairRecheckAfter!, 'error', 5);
       const evaluated = await runAutoRepairAsync(applied.event, {
         diagnosis: { diagnose, configsRepo },
@@ -356,7 +390,9 @@ describe('D2.3 runAutoRepairAsync', () => {
     }
 
     expect(outcome).toBe('exhausted');
-    expect(persisted).toBe(true);
+    expect(persisted).toBe(false);
+    expect(event.repairAttemptCount).toBe(3);
+    expect(event.revertStatus).not.toBe('reverted');
   });
 
   it('defers a transient diagnosis failure without exhausting attempts or reverting', async () => {
@@ -423,7 +459,7 @@ describe('D2.3 runAutoRepairAsync', () => {
     }
 
     expect(event.guardrailStatus).toBe('tripped');
-    expect(triggerAutoRevert).toHaveBeenCalledTimes(1);
+    expect(triggerAutoRevert).not.toHaveBeenCalled();
     // Truthful accounting: 3 attempts consumed, but zero proposals — nothing
     // was ever mutated.
     expect(parseRepairProposalIds(event.repairProposalIdsJson)).toHaveLength(0);
@@ -467,13 +503,19 @@ describe('D2.3 runAutoRepairAsync', () => {
       triggerAutoRevert,
     });
 
-    expect(result.outcome).toBe('deferred');
+    expect(result.outcome).toBe('awaiting-human');
     expect(result.attempts).toBe(0);
     expect(triggerAutoRevert).not.toHaveBeenCalled();
     // The concurrent edit survives untouched — the repair never overwrote it.
     const config = configsRepo.getById('profile-1');
     expect(config?.modelProvider).toBe('openai');
     expect(config?.modelId).toBe('concurrent-edit');
+    const candidate = await proposalsRepo.findByDedupKeyAsync('post-apply-repair:proposal-1:attempt:1');
+    const authority = await human.authority(candidate!);
+    await expect(applyApprovedProposalAsync({ proposal: candidate!, decidedByUserId: 1,
+      authority, proposalsRepo })).rejects.toThrow('Queued target revision changed; a new candidate is required');
+    expect(configsRepo.getById('profile-1')).toEqual(config);
+    expect(result.event.repairAttemptCount).toBe(0);
   });
 
   it('crash/resume: a proposed-but-not-yet-claimed attempt resumes without a second mutation', async () => {
@@ -504,10 +546,10 @@ describe('D2.3 runAutoRepairAsync', () => {
 
     const result = await runAutoRepairAsync(event, { diagnosis: { diagnose, configsRepo } });
 
-    expect(result.outcome).toBe('pending');
-    expect(result.attempts).toBe(1);
+    expect(result.outcome).toBe('awaiting-human');
+    expect(result.attempts).toBe(0);
     const ids = parseRepairProposalIds(result.event.repairProposalIdsJson);
-    expect(ids).toHaveLength(1);
+    expect(ids).toHaveLength(0);
     // Resumed the SAME proposal — never minted a second one for attempt 1.
     const allProposalsForKey = db
       .prepare(`SELECT COUNT(*) AS count FROM agent_org_proposals WHERE dedup_key = ?`)
@@ -519,50 +561,62 @@ describe('D2.3 runAutoRepairAsync', () => {
     // PROPOSAL, never re-writes the config).
     expect(configsRepo.getById('profile-1')?.revision).toBe(revisionAfterCrash);
     expect(configsRepo.getById('profile-1')?.modelId).toBe('claude-sonnet-1');
-    expect((await proposalsRepo.findByIdAsync(ids[0]))?.status).toBe('applied');
+    expect((await proposalsRepo.findByDedupKeyAsync(dedupKey))?.status).toBe('proposed');
   });
 
-  it('finding #1: a landed config mutation is NOT claimed while the profile-file projection is blocked; a retry that projects cleanly settles without re-mutating', async () => {
-    const event = await trippedEvent();
-    const triggerAutoRevert = vi.fn();
-    projectAgentProfileAfterWrite.mockReturnValueOnce({ kind: 'blocked', revision: 1 });
-
-    const first = await runAutoRepairAsync(event, {
-      diagnosis: { diagnose: fakeDiagnose(), configsRepo },
-      triggerAutoRevert,
-    });
-
-    // The DB half of the mutation DID land...
-    const configAfterFirst = configsRepo.getById('profile-1');
-    expect(configAfterFirst?.modelId).toBe('claude-sonnet-1');
-    // ...but nothing was claimed/settled: no strike consumed, the event
-    // stays exactly where it started — a caller can safely retry, and no
-    // proposal is left sitting 'applied' behind an unprojected profile file.
-    expect(first.outcome).toBe('deferred');
-    expect(first.attempts).toBe(0);
-    expect(first.event.repairAttemptCount).toBe(0);
-    expect(parseRepairProposalIds(first.event.repairProposalIdsJson)).toHaveLength(0);
-    const dedupKey = 'post-apply-repair:proposal-1:attempt:1';
-    const pending = db
-      .prepare(`SELECT status FROM agent_org_proposals WHERE dedup_key = ?`)
-      .get(dedupKey) as { status: string } | undefined;
-    expect(pending?.status).toBe('proposed');
+  it('finding #1: signed repair retains exact preimage and a visible projection hold; automatic resume cannot reapply it', async () => {
+    const event = await trippedEvent(), before = configsRepo.getById('profile-1')!;
+    const diagnose = vi.fn(fakeDiagnose()), triggerAutoRevert = vi.fn();
+    projectAgentProfileAfterWrite.mockReturnValue({ kind: 'blocked', revision: before.revision + 1 });
+    const first = await runAutoRepairAsync(event, { diagnosis: { diagnose, configsRepo }, triggerAutoRevert });
+    expect(first.outcome).toBe('awaiting-human'); expect(first.attempts).toBe(0);
+    expect(configsRepo.getById('profile-1')).toEqual(before);
+    expect(projectAgentProfileAfterWrite).not.toHaveBeenCalled();
+    const candidate = (await proposalsRepo.findByDedupKeyAsync('post-apply-repair:proposal-1:attempt:1'))!;
+    expect(candidate.status).toBe('proposed');
+    const second = await runAutoRepairAsync(first.event, { diagnosis: { diagnose, configsRepo }, triggerAutoRevert });
+    expect(second.outcome).toBe('awaiting-human'); expect(diagnose).toHaveBeenCalledTimes(1);
+    expect(configsRepo.getById('profile-1')).toEqual(before);
+    // Real human authorization permits this DB change, but a blocked projection
+    // cannot be reported as completed application or lose its exact restore data.
+    const blocked = await applyApprovedProposalAsync({ proposal: candidate, decidedByUserId: 1,
+      authority: await human.authority(candidate), proposalsRepo });
+    expect(blocked).toMatchObject({ kind: 'reconciliation-required', durable: true });
+    expect(projectAgentProfileAfterWrite).toHaveBeenCalledTimes(1);
+    const held = (await proposalsRepo.findByIdAsync(candidate.id))!;
+    expect(held.status).toBe('reconciliation-required');
+    expect(held.reconciliationReason).toMatch(/projection/i);
+    expect(held.beforeSnapshotJson).toBe(candidate.beforeSnapshotJson);
+    expect(JSON.parse(held.beforeSnapshotJson!)).toEqual({ agentConfigId: 'profile-1', field: 'model', priorValue: null, expectedAppliedValue: 'anthropic/claude-sonnet-1' });
+    const landed = configsRepo.getById('profile-1')!;
+    expect(landed.modelProvider).toBe('anthropic'); expect(landed.modelId).toBe('claude-sonnet-1');
+    expect(landed.revision).toBe(before.revision + 1);
+    const automaticRetry = await runAutoRepairAsync(second.event, { diagnosis: { diagnose, configsRepo }, triggerAutoRevert });
+    expect(automaticRetry.outcome).toBe('deferred'); expect(automaticRetry.attempts).toBe(0);
+    expect(configsRepo.getById('profile-1')).toEqual(landed);
+    expect(diagnose).toHaveBeenCalledTimes(1); expect(projectAgentProfileAfterWrite).toHaveBeenCalledTimes(1);
     expect(triggerAutoRevert).not.toHaveBeenCalled();
-
-    // Next tick: projection now settles. Must NOT re-mutate (same revision)
-    // and must now claim + record the attempt.
-    const revisionAfterFirst = configAfterFirst?.revision;
-    const second = await runAutoRepairAsync(first.event, {
-      diagnosis: { diagnose: fakeDiagnose(), configsRepo },
-      triggerAutoRevert,
+    // A separate reviewed decision can change the current postimage. It never
+    // rebases the held row or reuses the previous opaque approval token.
+    projectAgentProfileAfterWrite.mockImplementation(config => ({ kind: 'projected', revision: config.revision, write: 'written' }));
+    const originalMonitor = await eventsRepo.findByProposalIdAsync(event.proposalId);
+    const heldBeforeReplacement = await proposalsRepo.findByIdAsync(candidate.id);
+    const replacement = await proposalsRepo.createAsync({ kind: candidate.kind, risk: 'high', status: 'proposed', ownerUserId: 1,
+      title: 'Explicit separate decision after held projection', targetRef: candidate.targetRef,
+      changeJson: JSON.stringify({ configPatch: { agentConfigId: 'profile-1', field: 'model', value: 'anthropic/claude-sonnet-2' } }),
+      beforeSnapshotJson: JSON.stringify({ agentConfigId: 'profile-1', field: 'model', priorValue: 'anthropic/claude-sonnet-1', expectedAppliedValue: 'anthropic/claude-sonnet-2' }),
+      provenanceJson: JSON.stringify({ source: 'human-reviewed-replacement', replacesHeldProposalId: candidate.id,
+        expectedTargetRevision: landed.revision }), dedupKey: 'human-replacement:held-repair' });
+    expect((await applyApprovedProposalAsync({ proposal: replacement, decidedByUserId: 1,
+      authority: await human.authority(replacement), proposalsRepo })).kind).toBe('applied');
+    expect(configsRepo.getById('profile-1')?.modelId).toBe('claude-sonnet-2');
+    expect((await proposalsRepo.findByIdAsync(candidate.id))?.status).toBe('reconciliation-required');
+    expect(await proposalsRepo.findByIdAsync(candidate.id)).toEqual(heldBeforeReplacement);
+    expect(await eventsRepo.findByProposalIdAsync(event.proposalId)).toEqual(originalMonitor);
+    expect(await eventsRepo.findByProposalIdAsync(replacement.id)).toMatchObject({
+      proposalId: replacement.id, profileId: 'profile-1', guardrailStatus: 'monitoring',
     });
-    expect(second.outcome).toBe('pending');
-    expect(second.attempts).toBe(1);
-    expect(configsRepo.getById('profile-1')?.revision).toBe(revisionAfterFirst);
-    const settled = db
-      .prepare(`SELECT status FROM agent_org_proposals WHERE dedup_key = ?`)
-      .get(dedupKey) as { status: string };
-    expect(settled.status).toBe('applied');
+    expect((await proposalsRepo.findByIdAsync(replacement.id))?.status).toBe('measuring');
   });
 
   it('finding #2: resumes a durable proposed-but-unmutated attempt BEFORE diagnosing again — a failing diagnose must never be invoked when a durable attempt already exists', async () => {
@@ -598,19 +652,19 @@ describe('D2.3 runAutoRepairAsync', () => {
 
     expect(diagnose).not.toHaveBeenCalled();
     expect(deriveSignals).not.toHaveBeenCalled();
-    expect(result.outcome).toBe('pending');
-    expect(result.attempts).toBe(1);
-    expect(configsRepo.getById('profile-1')?.modelId).toBe('claude-sonnet-1');
+    expect(result.outcome).toBe('awaiting-human');
+    expect(result.attempts).toBe(0);
+    expect(configsRepo.getById('profile-1')?.modelId).toBeNull();
     const landed = db
       .prepare(`SELECT status FROM agent_org_proposals WHERE dedup_key = ?`)
       .get(dedupKey) as { status: string };
-    expect(landed.status).toBe('applied');
+    expect(landed.status).toBe('proposed');
   });
 
   it('never persists raw secrets from the diagnosis evidence into PostApplyEvent', async () => {
     const event = await trippedEvent();
     const baseNow = new Date('2026-08-18T00:00:00.000Z');
-    const applied = await runAutoRepairAsync(event, {
+    const applied = await runHumanRepairAttempt(event, {
       diagnosis: { diagnose: fakeDiagnose(), configsRepo },
       now: baseNow,
     });

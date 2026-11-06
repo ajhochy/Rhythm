@@ -1,10 +1,12 @@
+import { holdOrgDecision, assertHeldOrgRequest } from './helpers/org-human-review';
+import { observePrivateActor } from './helpers/org-human-review';
 import { randomUUID } from 'node:crypto';
 import { test as unverified, type Page, type Request } from '@playwright/test';
 import { test, expect, assertResponse, localRows, OwnedRecords, responseFor } from './feature-test';
 import { aiSurfaces, openAiSurface } from './ai-surfaces';
-import { W2Dir, W2ManagedSkills, W2Profiles, w2AssertOwner, w2EngineJson, w2EnsureLuna, w2LunaTest, w2Fixture, w2Loan, w2PinnedSession,
+import { W2Dir, W2ManagedSkills, W2Profiles, w2AssertOwner, w2EngineJson, w2EnsureLuna, w2LunaTest, w2Loan, w2PinnedSession,
   w2ProjectedRules, w2WaitTurn, type W2Part } from './helpers/w2-memory-shared';
-import { manifestPathOrNull, privateActor, sha256, shortNonce, withFixtureDb, type Manifest, type Profile } from './helpers/w2-schedules-fixture';
+import { manifestPathOrNull, sha256, shortNonce, withFixtureDb, type Manifest, type Profile } from './helpers/w2-schedules-fixture';
 
 const guardrailTitle = '[AI GAP:self-improvement-proposals-promotion] O5: after a UI approval, the real post-apply sweep measures the expired monitoring window, clears the guardrails, settles the change to active and offers Revert, without the test writing any lifecycle status @tier:no-model';
 const skillTitle = '[AI GAP:self-improvement-proposals-promotion] O4/O5 skill: an approved refine-skill change is measured by the real body judge, its scores and decision persist, and the next real run loads the changed skill body @tier:paid-model';
@@ -22,13 +24,14 @@ function decisionRecorder(page: Page) {
 }
 
 /** Approve one queued proposal through the Review Queue UI; returns the 200 response body. */
-async function approveInUi(page: Page, proposalId: string) {
+async function approveInUi(page: Page, proposalId: string, owner: { ownerUserId: number }) {
   await openAiSurface(page, aiSurfaces.find(item => item.slug === 'review')!);
   await page.getByTestId(`proposal-${proposalId}`).click();
   const approving = responseFor(page, 'POST', `/agent-org-proposals/${proposalId}/approve`);
-  await page.getByTestId(`proposal-approve-${proposalId}`).click();
-  await page.getByTestId('proposal-confirm').click();
+  const heldApproval = await holdOrgDecision(page, owner, proposalId, 'approve');
+  await heldApproval.dialog.getByTestId('proposal-confirm').click();
   const response = await approving;
+  assertHeldOrgRequest(response, heldApproval);
   await assertResponse(response, 'POST', `/agent-org-proposals/${proposalId}/approve`, 200);
   return await response.json() as Json;
 }
@@ -72,7 +75,7 @@ if (!manifestPathOrNull()) {
   // event transition and proposal settle are the product's own (contrast review-revert:47, which writes them).
   test.setTimeout(240_000);
   expect(process.env.RHYTHM_LOCAL_SMOKE, 'UNVERIFIED: RHYTHM_LOCAL_SMOKE=1 disables the scheduler sweep').not.toBe('1');
-  const { manifest, api } = await privateActor();
+  const { manifest, api } = await observePrivateActor(page);
   const nonce = shortNonce();
   const profileId = `smoke-w5measure-${nonce}`;
   const label = `[smoke] w5 measure target ${nonce}`;
@@ -99,7 +102,9 @@ if (!manifestPathOrNull()) {
       manifest.ownerUserId, now, now));
     seeded = true;
 
-    expect(await approveInUi(page, proposalId)).toMatchObject({ id: proposalId, status: 'measuring' });
+    expect(await approveInUi(page, proposalId, manifest)).toMatchObject({ id: proposalId, status: 'measuring' });
+    await expect.poll(() => localRows('SELECT status FROM agent_org_proposals WHERE id=?', proposalId),
+      { timeout: 15000, message: 'actual passive D2 enrollment must also be durable' }).toEqual([{ status: 'measuring' }]);
     expect((await api.json<Profile>(`/agent-configs/${profileId}`)).systemPrompt).toBe(applied);
     const events = localRows(`SELECT profile_id,change_type,guardrail_status,revert_status,monitoring_window_start AS s,monitoring_window_end AS e
       FROM agent_org_post_apply_events WHERE proposal_id=?`, proposalId) as Json[];
@@ -153,7 +158,7 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
   // (stale engine skill cache or the DB-only write), or the changed body never reaches the skill tool.
   // Model calls: the product's two judge calls plus one bounded Luna turn.
   test.setTimeout(420_000);
-  const { manifest, root, api } = w2Fixture(manifestPath);
+  const { manifest, root, api } = await observePrivateActor(page);
   const hardStop = w2Loan(manifest, 300_000);
   await w2AssertOwner(api, manifest);
   await w2EnsureLuna(api);
@@ -193,7 +198,7 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
     seeded = true;
 
     const approvedAt = new Date().toISOString();
-    expect(await approveInUi(page, proposalId)).toMatchObject({ id: proposalId });
+    expect(await approveInUi(page, proposalId, manifest)).toMatchObject({ id: proposalId });
     expect(await content(), 'approval writes the revised body to SKILL.md').toContain(marker);
 
     // O5: the real judge measures; the decision and its scores persist.

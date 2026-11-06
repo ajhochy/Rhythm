@@ -48,6 +48,7 @@ export interface DayflowQualifiedReader {
     page: { schemaVersion: 1; status: 'available' | 'not_configured' | 'unavailable'; candidates: DayflowQualifiedEvidenceCandidate[]; references: DayflowQualifiedEvidenceCandidate['reference'][]; nextCursor: string | null },
     admission: DayflowQualifiedEvidenceAdmission,
   ): boolean;
+  isDeviceSourceCandidateCurrent?(candidate: DayflowQualifiedEvidenceCandidate): boolean;
   isReferenceWithinAutomaticWindow(reference: DayflowQualifiedEvidenceCandidate['reference']): boolean;
 }
 
@@ -109,6 +110,7 @@ interface CanonicalProof {
   candidate: DayflowQualifiedEvidenceCandidate;
   indexId: string;
   memoryRoot: () => string;
+  deviceSourceCurrent?: (candidate: DayflowQualifiedEvidenceCandidate) => boolean;
 }
 const canonicalProofs = new WeakMap<object, CanonicalProof>();
 /** Server-only V1 finalizers keyed by the exact response object; never serialized. */
@@ -121,7 +123,7 @@ const v1Finalizers = new WeakMap<object, () => DayflowActivityToolResponse>();
 function canonicalProofState(result: object, strict = false): 'current' | 'stale' | 'unregistered' {
   const proof = canonicalProofs.get(result);
   if (!proof) return strict ? 'stale' : 'unregistered';
-  return canonicalCurrentSync(proof.ownerUserId, proof.projectId, proof.candidate, proof.memoryRoot, proof.indexId) ? 'current' : 'stale';
+  return canonicalCurrentSync(proof.ownerUserId, proof.projectId, proof.candidate, proof.memoryRoot, proof.indexId, proof.deviceSourceCurrent) ? 'current' : 'stale';
 }
 
 /**
@@ -136,10 +138,13 @@ function canonicalCurrentSync(
   candidate: DayflowQualifiedEvidenceCandidate,
   memoryRoot: () => string,
   indexId?: string,
+  deviceSourceCurrent?: (candidate: DayflowQualifiedEvidenceCandidate) => boolean,
 ): boolean {
   try {
     if (env.dbClient !== 'sqlite') return false;
     const { reference, canonicalSourceKey } = candidate;
+    if (candidate.sourceProvenance && (!deviceSourceCurrent || !deviceSourceCurrent(candidate))) return false;
+    const canonicalOwnerUserId = candidate.sourceProvenance?.canonicalOwnerUserId ?? ownerUserId;
     if (
       reference.ownerUserId !== ownerUserId || reference.projectId !== projectId ||
       reference.eligibility !== 'active' || Date.parse(reference.expiresAt) <= Date.now() ||
@@ -151,7 +156,7 @@ function canonicalCurrentSync(
     const rows = getDb().prepare(
       `SELECT id, content, source, source_id, status, stale_after, owner_user_id
        FROM agent_memory WHERE source = ? AND source_id = ? AND owner_user_id = ?`,
-    ).all('obsidian-memory', canonicalSourceKey, ownerUserId) as Array<{
+    ).all('obsidian-memory', canonicalSourceKey, canonicalOwnerUserId) as Array<{
       id: string; content: string; source: string; source_id: string; status: string | null;
       stale_after: string | null; owner_user_id: number | null;
     }>;
@@ -243,16 +248,19 @@ export class DayflowCanonicalEvidenceResolver implements DayflowCanonicalEvidenc
     Partial<Pick<AgentMemoryRepository, 'claimOwnerForSourceIfNull'>>;
   private readonly claimOwner?: (source: string, sourceId: string, ownerUserId: number) => Promise<boolean>;
   private readonly memoryRoot: () => string;
+  private readonly deviceSourceCurrent?: (candidate: DayflowQualifiedEvidenceCandidate) => boolean;
 
   constructor(options: {
     memory?: Pick<AgentMemoryRepository, 'findBySourceIdsAsync'> &
       Partial<Pick<AgentMemoryRepository, 'claimOwnerForSourceIfNull'>>;
     claimOwner?: (source: string, sourceId: string, ownerUserId: number) => Promise<boolean>;
     memoryRoot?: () => string;
+    deviceSourceCurrent?: (candidate: DayflowQualifiedEvidenceCandidate) => boolean;
   } = {}) {
     this.memory = options.memory ?? new AgentMemoryRepository();
     this.claimOwner = options.claimOwner ?? this.memory.claimOwnerForSourceIfNull?.bind(this.memory);
     this.memoryRoot = options.memoryRoot ?? resolveMemoryDirPath;
+    this.deviceSourceCurrent = options.deviceSourceCurrent;
   }
 
   async resolve(input: {
@@ -261,6 +269,8 @@ export class DayflowCanonicalEvidenceResolver implements DayflowCanonicalEvidenc
     candidate: DayflowQualifiedEvidenceCandidate;
   }): Promise<{ content: string } | null> {
     const { reference, canonicalSourceKey } = input.candidate;
+    if (input.candidate.sourceProvenance && (!this.deviceSourceCurrent || !this.deviceSourceCurrent(input.candidate))) return null;
+    const canonicalOwnerUserId = input.candidate.sourceProvenance?.canonicalOwnerUserId ?? input.ownerUserId;
     if (
       reference.ownerUserId !== input.ownerUserId ||
       reference.projectId !== input.projectId ||
@@ -270,12 +280,12 @@ export class DayflowCanonicalEvidenceResolver implements DayflowCanonicalEvidenc
     ) return null;
     let sameSource: AgentMemory[];
     try {
-      sameSource = await this.memory.findBySourceIdsAsync('obsidian-memory', [canonicalSourceKey], input.ownerUserId);
+      sameSource = await this.memory.findBySourceIdsAsync('obsidian-memory', [canonicalSourceKey], canonicalOwnerUserId);
     } catch { return null; }
     let owned = sameSource.filter((memory) =>
-      canonicalMemoryMatches(memory, input.ownerUserId, canonicalSourceKey),
+      canonicalMemoryMatches(memory, canonicalOwnerUserId, canonicalSourceKey),
     );
-    const canRepairOwner = owned.length === 0 && sameSource.length === 1 &&
+    const canRepairOwner = !input.candidate.sourceProvenance && owned.length === 0 && sameSource.length === 1 &&
       sameSource[0].ownerUserId === null && !!this.claimOwner;
     if (owned.length !== 1 && !canRepairOwner) return null;
 
@@ -288,21 +298,22 @@ export class DayflowCanonicalEvidenceResolver implements DayflowCanonicalEvidenc
       // already-authorized candidate; a foreign owner is never overwritten.
       if (!(await this.claimOwner!('obsidian-memory', canonicalSourceKey, input.ownerUserId))) return null;
       try {
-        sameSource = await this.memory.findBySourceIdsAsync('obsidian-memory', [canonicalSourceKey], input.ownerUserId);
+        sameSource = await this.memory.findBySourceIdsAsync('obsidian-memory', [canonicalSourceKey], canonicalOwnerUserId);
       } catch { return null; }
-      owned = sameSource.filter((memory) => canonicalMemoryMatches(memory, input.ownerUserId, canonicalSourceKey));
+      owned = sameSource.filter((memory) => canonicalMemoryMatches(memory, canonicalOwnerUserId, canonicalSourceKey));
     }
     if (owned.length !== 1 || !sameNormalizedContent(parsed.content, owned[0].content)) return null;
+    if (input.candidate.sourceProvenance && (!this.deviceSourceCurrent || !this.deviceSourceCurrent(input.candidate))) return null;
     const result = { content: parsed.content };
     canonicalProofs.set(result, {
       ownerUserId: input.ownerUserId, projectId: input.projectId, candidate: input.candidate,
-      indexId: owned[0].id, memoryRoot: this.memoryRoot,
+      indexId: owned[0].id, memoryRoot: this.memoryRoot, deviceSourceCurrent: this.deviceSourceCurrent,
     });
     return result;
   }
 
   currentForCandidate(input: { ownerUserId: number; projectId: string; candidate: DayflowQualifiedEvidenceCandidate }): boolean {
-    return canonicalCurrentSync(input.ownerUserId, input.projectId, input.candidate, this.memoryRoot);
+    return canonicalCurrentSync(input.ownerUserId, input.projectId, input.candidate, this.memoryRoot, undefined, this.deviceSourceCurrent);
   }
 }
 
@@ -311,7 +322,9 @@ export class DayflowQualifiedEvidenceService {
   private readonly verify: typeof verifyTrustedMcpCall;
 
   constructor(private readonly dependencies: DayflowQualifiedEvidenceDependencies) {
-    this.canonical = dependencies.canonical ?? new DayflowCanonicalEvidenceResolver();
+    this.canonical = dependencies.canonical ?? new DayflowCanonicalEvidenceResolver({
+      deviceSourceCurrent: candidate => dependencies.reader.isDeviceSourceCandidateCurrent?.(candidate) === true,
+    });
     this.verify = dependencies.verify ?? verifyTrustedMcpCall;
   }
 

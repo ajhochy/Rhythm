@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
 import Database from 'better-sqlite3';
@@ -8,6 +9,15 @@ import { runMigrations } from '../database/migrations';
 import { AgentConfigsRepository } from '../repositories/agent_configs_repository';
 import { AgentOrgProposalsRepository } from '../repositories/agent_org_proposals_repository';
 import { forceAppliedScopeFixture } from './helpers/force_applied_scope_fixture';
+import { createW1SignedScopeFixture, prepareW1RollbackFile, refuseW1RollbackReview, rejectW1SignedApply, prepareW1Scope } from './helpers/w1_signed_scope_fixture';
+
+// Inert engine transport only; real signatures, SQLite, rendering and file CAS.
+vi.mock('../services/opencode_engine', () => ({ opencodeClient: {
+  isReady: false, reloadConfig: vi.fn(async () => true),
+} }));
+let signed: Awaited<ReturnType<typeof createW1SignedScopeFixture>>;
+let previousDb: Database.Database | null;
+
 
 function makeDb() {
   const db = new Database(':memory:');
@@ -23,7 +33,7 @@ async function activateProposal(input: {
 }) {
   const proposals = new AgentOrgProposalsRepository();
   const proposal = await proposals.createAsync({
-    kind: input.kind,
+    kind: input.kind, ownerUserId: 1,
     risk: 'high',
     title: `W1 corrective 4 ${input.kind}`,
     changeJson: input.changeJson,
@@ -36,7 +46,9 @@ async function activateProposal(input: {
 }
 
 beforeEach(async () => {
-  setDb(makeDb());
+  previousDb = setDb(makeDb());
+  getDb().prepare('INSERT INTO users(id,name,email) VALUES(1,?,?)').run('Synthetic W1 human', 'w1-human@fixture.invalid');
+  signed = await createW1SignedScopeFixture();
   const service = await import('../services/org_proposal_apply_service');
   service.resetProposalPluginsForTests();
   const wiring = await import('../services/org_proposal_appliers_wiring');
@@ -45,6 +57,8 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  signed?.restore();
+  const owned = getDb(); setDb(previousDb); owned.close();
 });
 
 describe('issue-W1-corrective-4-c1: strict live scope mutation contract', () => {
@@ -102,10 +116,11 @@ describe('issue-W1-corrective-4-c1: strict live scope mutation contract', () => 
     // operation and claimed a different mutation than the exact change bytes.
     const applyService = await import('../services/org_proposal_apply_service');
     const writer = await import('../services/opencode_agent_writer');
-    const projection = vi.spyOn(writer, 'writeAgentProfileFile');
+    const projection = vi.spyOn(writer, 'compareAndSetAgentProfileProjection');
     const claim = vi.spyOn(AgentOrgProposalsRepository.prototype, 'claimAppliedWithSnapshotAsync');
+    const scopeClaim = vi.spyOn(AgentOrgProposalsRepository.prototype, 'claimScopeApprovedWithSnapshotAsync');
     const configs = new AgentConfigsRepository();
-    const config = configs.insert({ label: `C4 ${label}`, icon: 'shield', allowedSkillsJson: prior });
+    const config = configs.insert({ isAgent: true, systemPrompt: 'Safely verify exact scope changes.', label: `C4 ${label}`, icon: 'shield', allowedSkillsJson: prior });
     const proposals = new AgentOrgProposalsRepository();
     const proposal = await proposals.createAsync({
       kind,
@@ -116,7 +131,7 @@ describe('issue-W1-corrective-4-c1: strict live scope mutation contract', () => 
     });
 
     expect(await applyService.validateProposalChange(proposal)).toMatchObject({ valid: false });
-    await expect(applyService.applyProposal(proposal)).rejects.toBeDefined();
+    await rejectW1SignedApply(proposal, signed.human);
     expect(configs.getById(config.id)?.allowedSkillsJson).toBe(prior);
     expect(await proposals.findByIdAsync(proposal.id)).toMatchObject({
       status: 'proposed',
@@ -124,6 +139,7 @@ describe('issue-W1-corrective-4-c1: strict live scope mutation contract', () => 
       decidedByUserId: null,
     });
     expect(claim).not.toHaveBeenCalled();
+    expect(scopeClaim).not.toHaveBeenCalled();
     expect(projection).not.toHaveBeenCalled();
   });
 });
@@ -197,11 +213,11 @@ describe('issue-W1-corrective-4-c2: proposal-kind-bound semantic snapshots', () 
     // replaying exact prior bytes plus exact change bytes itself.
     const { createScopeStateV2Snapshot, revertProposal } = await import('../services/org_proposal_apply');
     const writer = await import('../services/opencode_agent_writer');
-    const projection = vi.spyOn(writer, 'writeAgentProfileFile');
+    const projection = vi.spyOn(writer, 'compareAndSetAgentProfileProjection');
     const configs = new AgentConfigsRepository();
     const prior = '["a"]';
     const applied = '["a","b"]';
-    const config = configs.insert({ label: `C4 forged ${label}`, icon: 'shield', allowedSkillsJson: applied });
+    const config = configs.insert({ isAgent: true, systemPrompt: 'Safely verify exact scope changes.', label: `C4 forged ${label}`, icon: 'shield', allowedSkillsJson: applied });
     const changeJson = JSON.stringify({ agentConfigId: config.id, field: 'allowedSkillsJson', add: ['b'] });
     const snapshot = createScopeStateV2Snapshot(
       config.id, 'allowedSkillsJson', prior, applied, changeJson, 'broaden-scope',
@@ -213,7 +229,7 @@ describe('issue-W1-corrective-4-c2: proposal-kind-bound semantic snapshots', () 
       kind: 'broaden-scope', changeJson, beforeSnapshotJson: JSON.stringify(snapshot),
     });
 
-    expect(await revertProposal(active)).toBe('conflict');
+    await refuseW1RollbackReview(active, signed.home, /^rollback-unverifiable-scope-snapshot$/);
     expect(configs.getById(config.id)?.allowedSkillsJson).toBe(applied);
     expect((await new AgentOrgProposalsRepository().findByIdAsync(active.id))?.status).toBe('active');
     expect(projection).not.toHaveBeenCalled();
@@ -273,9 +289,9 @@ describe('issue-W1-corrective-4-c2: proposal-kind-bound semantic snapshots', () 
   }) => {
     const { createScopeStateV2Snapshot, revertProposal } = await import('../services/org_proposal_apply');
     const writer = await import('../services/opencode_agent_writer');
-    const projection = vi.spyOn(writer, 'writeAgentProfileFile');
+    const projection = vi.spyOn(writer, 'compareAndSetAgentProfileProjection');
     const configs = new AgentConfigsRepository();
-    const config = configs.insert({
+    const config = configs.insert({ isAgent: true, systemPrompt: 'Safely verify exact scope changes.',
       label: `C4 forged semantic ${label}`,
       icon: 'shield',
       [field]: applied,
@@ -300,7 +316,7 @@ describe('issue-W1-corrective-4-c2: proposal-kind-bound semantic snapshots', () 
       kind, changeJson, beforeSnapshotJson: JSON.stringify(snapshot),
     });
 
-    expect(await revertProposal(active)).toBe('conflict');
+    await refuseW1RollbackReview(active, signed.home, /^rollback-unverifiable-scope-snapshot$/);
     expect(configs.getById(config.id)?.[field]).toBe(applied);
     expect((await new AgentOrgProposalsRepository().findByIdAsync(active.id))?.status).toBe('active');
     expect(projection).not.toHaveBeenCalled();
@@ -311,11 +327,11 @@ describe('issue-W1-corrective-4-c2: proposal-kind-bound semantic snapshots', () 
     // restore even when the live proposal was mislabeled refine-recipe.
     const { createScopeStateV2Snapshot, revertProposal } = await import('../services/org_proposal_apply');
     const writer = await import('../services/opencode_agent_writer');
-    const projection = vi.spyOn(writer, 'writeAgentProfileFile');
+    const projection = vi.spyOn(writer, 'compareAndSetAgentProfileProjection');
     const configs = new AgentConfigsRepository();
     const prior = '["a"]';
     const applied = '["a","b"]';
-    const config = configs.insert({ label: 'C4 mislabeled state', icon: 'shield', allowedSkillsJson: applied });
+    const config = configs.insert({ isAgent: true, systemPrompt: 'Safely verify exact scope changes.', label: 'C4 mislabeled state', icon: 'shield', allowedSkillsJson: applied });
     const changeJson = JSON.stringify({ agentConfigId: config.id, field: 'allowedSkillsJson', add: ['b'] });
     const snapshot = (createScopeStateV2Snapshot as any)(
       config.id, 'allowedSkillsJson', prior, applied, changeJson, 'broaden-scope',
@@ -324,7 +340,7 @@ describe('issue-W1-corrective-4-c2: proposal-kind-bound semantic snapshots', () 
       kind: 'refine-recipe', changeJson, beforeSnapshotJson: JSON.stringify(snapshot),
     });
 
-    expect(await revertProposal(active)).toBe('conflict');
+    await refuseW1RollbackReview(active, signed.home, /^rollback-unverifiable-body-receipt$/);
     expect(configs.getById(config.id)?.allowedSkillsJson).toBe(applied);
     expect((await new AgentOrgProposalsRepository().findByIdAsync(active.id))?.status).toBe('active');
     expect(projection).not.toHaveBeenCalled();
@@ -336,7 +352,7 @@ describe('issue-W1-corrective-4-c2: proposal-kind-bound semantic snapshots', () 
     const { createScopeDeltaV2Snapshot, revertProposal } = await import('../services/org_proposal_apply');
     const configs = new AgentConfigsRepository();
     const prior = '["x","y"]';
-    const config = configs.insert({ label: 'C4 delta bytes', icon: 'shield', allowedSkillsJson: prior });
+    const config = configs.insert({ isAgent: true, systemPrompt: 'Safely verify exact scope changes.', label: 'C4 delta bytes', icon: 'shield', allowedSkillsJson: prior });
     const originalChange = JSON.stringify({ agentConfigId: config.id, field: 'allowedSkillsJson', remove: ['x'] });
     const snapshot = (createScopeDeltaV2Snapshot as any)(
       config.id, 'allowedSkillsJson', prior, ['x'], 'prune-scope', originalChange,
@@ -347,12 +363,12 @@ describe('issue-W1-corrective-4-c2: proposal-kind-bound semantic snapshots', () 
       kind: 'prune-scope', changeJson: liveChange, beforeSnapshotJson: JSON.stringify(snapshot),
     });
 
-    expect(await revertProposal(active)).toBe('conflict');
+    await refuseW1RollbackReview(active, signed.home, /^rollback-unverifiable-scope-snapshot$/);
     expect(configs.getById(config.id)?.allowedSkillsJson).toBe(snapshot.expectedAppliedValue);
     expect((await new AgentOrgProposalsRepository().findByIdAsync(active.id))?.status).toBe('active');
   });
 
-  it('returns a deliberate unsafe result for parseable null scope snapshots', async () => {
+  it('returns a deliberate unavailable review for parseable null scope snapshots', async () => {
     // Regression caught: JSON null reached snapshot.version and only failed
     // through a caught TypeError, obscuring the fail-closed lifecycle result.
     const { revertProposal } = await import('../services/org_proposal_apply');
@@ -361,7 +377,7 @@ describe('issue-W1-corrective-4-c2: proposal-kind-bound semantic snapshots', () 
       changeJson: '{"scopePatch":{"agentConfigId":"cfg","field":"allowedSkillsJson","add":["b"]}}',
       beforeSnapshotJson: 'null',
     });
-    expect(await revertProposal(active)).toBe('unsafe-legacy-scope');
+    await refuseW1RollbackReview(active, signed.home, /^rollback-unverifiable-scope-snapshot$/);
     expect((await new AgentOrgProposalsRepository().findByIdAsync(active.id))?.status).toBe('active');
   });
 });
@@ -382,7 +398,7 @@ describe('issue-W1-corrective-4-c3: recursive scope risk and human gate', () => 
     const { applyProposal } = await import('../services/org_proposal_apply');
     const configs = new AgentConfigsRepository();
     const prior = '{"read":"ask"}';
-    const config = configs.insert({ label: 'C4 auto core', icon: 'shield', corePermissionsJson: prior });
+    const config = configs.insert({ isAgent: true, systemPrompt: 'Safely verify exact scope changes.', label: 'C4 auto core', icon: 'shield', corePermissionsJson: prior });
     const changeJson = JSON.stringify({
       wrapper: { scopePatch: { agentConfigId: config.id, field: 'corePermissionsJson', set: { read: 'allow' } } },
     });
@@ -418,11 +434,11 @@ describe('issue-W1-corrective-4-c4: final status failure compensation', () => {
     // The authoritative transaction now rolls both updates back together.
     const apply = await import('../services/org_proposal_apply');
     const writer = await import('../services/opencode_agent_writer');
-    const projection = vi.spyOn(writer, 'writeAgentProfileFile').mockReturnValue('written');
+    const projection = vi.spyOn(writer, 'compareAndSetAgentProfileProjection');
     const configs = new AgentConfigsRepository();
     const prior = version === 'state' ? '["a"]' : '["x","y"]';
     const applied = version === 'state' ? '["a","b"]' : '["y"]';
-    const config = configs.insert({ label: `C4 status ${version}`, icon: 'shield', allowedSkillsJson: applied });
+    const config = configs.insert({ isAgent: true, systemPrompt: 'Safely verify exact scope changes.', label: `C4 status ${version}`, icon: 'shield', allowedSkillsJson: applied });
     const changeJson = version === 'state'
       ? JSON.stringify({ agentConfigId: config.id, field: 'allowedSkillsJson', add: ['b'] })
       : JSON.stringify({ agentConfigId: config.id, field: 'allowedSkillsJson', remove: ['x'] });
@@ -430,6 +446,9 @@ describe('issue-W1-corrective-4-c4: final status failure compensation', () => {
       ? (apply.createScopeStateV2Snapshot as any)(config.id, 'allowedSkillsJson', prior, applied, changeJson, kind)
       : (apply.createScopeDeltaV2Snapshot as any)(config.id, 'allowedSkillsJson', prior, ['x'], kind, changeJson);
     const active = await activateProposal({ kind, changeJson, beforeSnapshotJson: JSON.stringify(snapshot) });
+    const file = await prepareW1RollbackFile(active, signed.home);
+    const originalFile = readFileSync(file!, 'utf8');
+    const rollbackAuthority = await signed.human.rollbackAuthority(active);
     getDb().exec(`CREATE TRIGGER fail_reverted_status BEFORE UPDATE ON agent_org_proposals
       WHEN NEW.status = 'reverted' BEGIN SELECT RAISE(ABORT, 'forced reverted-status failure'); END;`);
 
@@ -437,22 +456,23 @@ describe('issue-W1-corrective-4-c4: final status failure compensation', () => {
     // preimage. Package C classifies that as a plain conflict and leaves the
     // row healthy at `active` — terminalizing it would strip the measuring/
     // revert retry for what is really a transient failure.
-    expect(await apply.revertProposal(active)).toBe('conflict');
+    expect(await apply.revertProposal(active, { rollbackAuthority })).toBe('conflict');
     expect(configs.getById(config.id)?.allowedSkillsJson).toBe(applied);
     const settled = await new AgentOrgProposalsRepository().findByIdAsync(active.id);
     expect(settled?.status).toBe('active');
     expect(settled?.reconciliationReason ?? null).toBeNull();
     expect(projection).not.toHaveBeenCalled();
+    expect(readFileSync(file!, 'utf8')).toBe(originalFile);
   });
 
-  it('treats a null atomic transition result as a conflict without either write', async () => {
+  it('treats a null actual target CAS result as a conflict without either write', async () => {
     const apply = await import('../services/org_proposal_apply');
     const writer = await import('../services/opencode_agent_writer');
-    vi.spyOn(writer, 'writeAgentProfileFile').mockReturnValue('written');
+    vi.spyOn(writer, 'compareAndSetAgentProfileProjection');
     const configs = new AgentConfigsRepository();
     const prior = '["a"]';
     const applied = '["a","b"]';
-    const config = configs.insert({ label: 'C4 null status', icon: 'shield', allowedSkillsJson: applied });
+    const config = configs.insert({ isAgent: true, systemPrompt: 'Safely verify exact scope changes.', label: 'C4 null status', icon: 'shield', allowedSkillsJson: applied });
     const changeJson = JSON.stringify({ agentConfigId: config.id, field: 'allowedSkillsJson', add: ['b'] });
     const snapshot = (apply.createScopeStateV2Snapshot as any)(
       config.id, 'allowedSkillsJson', prior, applied, changeJson, 'broaden-scope',
@@ -460,25 +480,28 @@ describe('issue-W1-corrective-4-c4: final status failure compensation', () => {
     const active = await activateProposal({
       kind: 'broaden-scope', changeJson, beforeSnapshotJson: JSON.stringify(snapshot),
     });
-    const proposals = new AgentOrgProposalsRepository();
-    vi.spyOn(proposals, 'transitionScopeAtomicallyAsync').mockResolvedValue(null);
+    const file = await prepareW1RollbackFile(active, signed.home);
+    const originalFile = readFileSync(file!, 'utf8');
+    const rollbackAuthority = await signed.human.rollbackAuthority(active);
+    const targetCas = vi.spyOn(AgentConfigsRepository.prototype, 'compareAndSetColumnsAtRevision').mockReturnValueOnce(null);
 
-    expect(await apply.revertProposal(active, { proposalsRepo: proposals, configsRepo: configs })).toBe('conflict');
+    expect(await apply.revertProposal(active, { rollbackAuthority })).toBe('conflict');
+    expect(targetCas).toHaveBeenCalledTimes(1);
+    expect(readFileSync(file!, 'utf8')).toBe(originalFile);
     expect(configs.getById(config.id)?.allowedSkillsJson).toBe(applied);
     expect((await new AgentOrgProposalsRepository().findByIdAsync(active.id))?.status).toBe('active');
   });
 
-  it('does not compensate when the status writer throws after a durable reverted transition', async () => {
-    // Regression caught in parent review: a transport/decoder error can occur
-    // after the status UPDATE commits. Compensating in that state would put
-    // applied target bytes under an already-reverted proposal.
+  it('does not compensate when the file CAS return throws after its exact durable write', async () => {
+    // Actual file-CAS handoff: an error after its write cannot authorize
+    // compensation over the already-restored canonical file.
     const apply = await import('../services/org_proposal_apply');
     const writer = await import('../services/opencode_agent_writer');
-    const projection = vi.spyOn(writer, 'writeAgentProfileFile').mockReturnValue('written');
+    const projection = vi.spyOn(writer, 'compareAndSetAgentProfileProjection');
     const configs = new AgentConfigsRepository();
     const prior = '["a"]';
     const applied = '["a","b"]';
-    const config = configs.insert({ label: 'C4 durable status throw', icon: 'shield', allowedSkillsJson: applied });
+    const config = configs.insert({ isAgent: true, systemPrompt: 'Safely verify exact scope changes.', label: 'C4 durable status throw', icon: 'shield', allowedSkillsJson: applied });
     const changeJson = JSON.stringify({ agentConfigId: config.id, field: 'allowedSkillsJson', add: ['b'] });
     const snapshot = (apply.createScopeStateV2Snapshot as any)(
       config.id, 'allowedSkillsJson', prior, applied, changeJson, 'broaden-scope',
@@ -486,14 +509,21 @@ describe('issue-W1-corrective-4-c4: final status failure compensation', () => {
     const active = await activateProposal({
       kind: 'broaden-scope', changeJson, beforeSnapshotJson: JSON.stringify(snapshot),
     });
-    const proposals = new AgentOrgProposalsRepository();
-    const original = proposals.transitionScopeAtomicallyAsync.bind(proposals);
-    vi.spyOn(proposals, 'transitionScopeAtomicallyAsync').mockImplementation(async (input) => {
-      const transitioned = await original(input);
-      throw new Error(`transport failed after commit: ${Boolean(transitioned)}`);
+    const file = await prepareW1RollbackFile(active, signed.home);
+    const originalFile = readFileSync(file!, 'utf8');
+    const restored = { ...configs.getById(config.id)!, allowedSkillsJson: prior };
+    const expectedFile = writer.renderAgentProfileContents(restored, originalFile, writer.agentProfileRenderInputs(restored));
+    const rollbackAuthority = await signed.human.rollbackAuthority(active);
+    // Spy's call-through is captured before overriding the actual handoff.
+    projection.mockRestore();
+    const realCas = writer.compareAndSetAgentProfileProjection;
+    const finalProjection = vi.spyOn(writer, 'compareAndSetAgentProfileProjection').mockImplementation((...args) => {
+      const result = realCas(...args);
+      expect(result.status).toBe('written');
+      throw new Error('fixture return failed after exact file commit');
     });
 
-    expect(await apply.revertProposal(active, { proposalsRepo: proposals, configsRepo: configs }))
+    expect(await apply.revertProposal(active, { rollbackAuthority }))
       .toBe('reconciliation-required');
     expect(configs.getById(config.id)?.allowedSkillsJson).toBe(prior);
     // The revert DID durably commit; the point of this case is that nothing
@@ -502,18 +532,19 @@ describe('issue-W1-corrective-4-c4: final status failure compensation', () => {
     const settled = await new AgentOrgProposalsRepository().findByIdAsync(active.id);
     expect(settled?.status).toBe('reconciliation-required');
     expect(settled?.reconciliationReason).toBeTruthy();
-    expect(projection).not.toHaveBeenCalled();
+    expect(finalProjection).toHaveBeenCalledTimes(1);
+    expect(readFileSync(file!, 'utf8')).toBe(expectedFile);
   });
 
   it('preserves concurrent bytes when the authoritative target CAS loses', async () => {
     const apply = await import('../services/org_proposal_apply');
     const writer = await import('../services/opencode_agent_writer');
-    vi.spyOn(writer, 'writeAgentProfileFile').mockReturnValue('written');
+    vi.spyOn(writer, 'compareAndSetAgentProfileProjection');
     const configs = new AgentConfigsRepository();
     const prior = '["a"]';
     const applied = '["a","b"]';
     const concurrent = '["operator"]';
-    const config = configs.insert({ label: 'C4 compensation miss', icon: 'shield', allowedSkillsJson: applied });
+    const config = configs.insert({ isAgent: true, systemPrompt: 'Safely verify exact scope changes.', label: 'C4 compensation miss', icon: 'shield', allowedSkillsJson: applied });
     const changeJson = JSON.stringify({ agentConfigId: config.id, field: 'allowedSkillsJson', add: ['b'] });
     const snapshot = (apply.createScopeStateV2Snapshot as any)(
       config.id, 'allowedSkillsJson', prior, applied, changeJson, 'broaden-scope',
@@ -521,9 +552,13 @@ describe('issue-W1-corrective-4-c4: final status failure compensation', () => {
     const active = await activateProposal({
       kind: 'broaden-scope', changeJson, beforeSnapshotJson: JSON.stringify(snapshot),
     });
+    const file = await prepareW1RollbackFile(active, signed.home);
+    const originalFile = readFileSync(file!, 'utf8');
+    const rollbackAuthority = await signed.human.rollbackAuthority(active);
     configs.update(config.id, { allowedSkillsJson: concurrent });
 
-    expect(await apply.revertProposal(active)).toBe('conflict');
+    expect(await apply.revertProposal(active, { rollbackAuthority })).toBe('conflict');
+    expect(readFileSync(file!, 'utf8')).toBe(originalFile);
     expect(configs.getById(config.id)?.allowedSkillsJson).toBe(concurrent);
     expect((await new AgentOrgProposalsRepository().findByIdAsync(active.id))?.status).toBe('active');
   });
@@ -548,7 +583,7 @@ describe('issue-W1-corrective-4-c5: normal exact scope mutations stay supported'
   ])('prepares an unambiguous $label mutation exactly', async ({ label, field, prior, change, expected }) => {
     const service = await import('../services/org_proposal_apply_service');
     const configs = new AgentConfigsRepository();
-    const config = configs.insert({ label: `C4 green ${label}`, icon: 'shield', [field]: prior });
+    const config = configs.insert({ isAgent: true, systemPrompt: 'Safely verify exact scope changes.', label: `C4 green ${label}`, icon: 'shield', [field]: prior });
     const proposals = new AgentOrgProposalsRepository();
     const proposal = await proposals.createAsync({
       kind: 'refine-scope', risk: 'high', title: `C4 green ${label}`,
@@ -556,7 +591,7 @@ describe('issue-W1-corrective-4-c5: normal exact scope mutations stay supported'
     });
 
     expect(await service.validateProposalChange(proposal)).toEqual({ valid: true });
-    const prepared = await service.applyProposal(proposal);
+    const prepared = await prepareW1Scope(proposal);
     expect(JSON.parse(prepared.beforeSnapshotJson ?? 'null')).toMatchObject({
       proposalKind: 'refine-scope', expectedAppliedValue: expected,
     });
@@ -567,7 +602,7 @@ describe('issue-W1-corrective-4-c5: normal exact scope mutations stay supported'
     const service = await import('../services/org_proposal_apply_service');
     const configs = new AgentConfigsRepository();
     const prior = '{"read":"ask","edit":"allow"}';
-    const config = configs.insert({ label: 'C4 green core', icon: 'shield', corePermissionsJson: prior });
+    const config = configs.insert({ isAgent: true, systemPrompt: 'Safely verify exact scope changes.', label: 'C4 green core', icon: 'shield', corePermissionsJson: prior });
     const proposals = new AgentOrgProposalsRepository();
     const proposal = await proposals.createAsync({
       kind: 'refine-scope',
@@ -585,7 +620,7 @@ describe('issue-W1-corrective-4-c5: normal exact scope mutations stay supported'
     });
 
     expect(await service.validateProposalChange(proposal)).toEqual({ valid: true });
-    const prepared = await service.applyProposal(proposal);
+    const prepared = await prepareW1Scope(proposal);
     expect(JSON.parse(prepared.beforeSnapshotJson ?? 'null')).toMatchObject({
       proposalKind: 'refine-scope',
       expectedAppliedValue: '{"read":"allow"}',

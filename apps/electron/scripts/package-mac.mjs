@@ -4,7 +4,7 @@ import { assertForkWorkspaceResolution, createForkBuildInputAttestation } from '
 import { createHash } from 'node:crypto';
 import { access, cp, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { basename, dirname, resolve } from 'node:path';
+import { basename, dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { buildAndStageApprovalHelper } from './build-approval-helper.mjs';
@@ -18,6 +18,14 @@ import { refreshColonyArtifactIntegrity, resolveColonyArtifact } from '../src/co
 import { stageNativeDayflow } from './stage-native-dayflow.mjs';
 import { stageNodeNpmRuntime } from './stage-node-npm-runtime.mjs';
 import { stageDayflowDesktopArtifact } from '../src/dayflow-desktop-artifact.mjs';
+
+// Runtime payloads never contain credential test fixtures or environment files.
+// fs.cp calls this filter before entering a directory or copying its content.
+export function isRuntimePackageInput(source, excludeTests = false) {
+  return !resolve(source).split(sep).some((part) => part === '.env' || part.startsWith('.env.')
+    || /^human_approval_test_credentials(?:\.|$)/.test(part)
+    || (excludeTests && part === '__tests__'));
+}
 
 const run = promisify(execFile);
 
@@ -310,18 +318,19 @@ await Promise.all([
   // a hand-maintained list silently dropped new modules. build-config.mjs is generated below.
   cp(resolve(electronRoot, 'src'), resolve(packagedApp, 'src'), {
     recursive: true,
-    filter: (source) => !source.endsWith('.d.mts') && basename(source) !== 'build-config.mjs',
+    filter: (source) => isRuntimePackageInput(source) && !source.endsWith('.d.mts') && basename(source) !== 'build-config.mjs',
   }),
   cp(resolve(electronRoot, 'package.json'), resolve(packagedApp, 'package.json')),
   cp(resolve(electronRoot, '../shared/production-api-base.mjs'), resolve(packagedShared, 'production-api-base.mjs')),
   cp(resolve(electronRoot, '../shared/qualification-runtime-ports.mjs'), resolve(packagedShared, 'qualification-runtime-ports.mjs')),
-  cp(resolve(electronRoot, '../web/dist'), resolve(packagedApp, 'web/dist'), { recursive: true }),
+  cp(resolve(electronRoot, '../web/dist'), resolve(packagedApp, 'web/dist'), { recursive: true, filter: (source) => isRuntimePackageInput(source) }),
   ...['dist', 'scripts', 'opencode_plugins', 'config_seeds', 'vendor', 'resources'].map((entry) =>
-    cp(resolve(apiServerSource, entry), resolve(packagedApiServer, entry), { recursive: true })),
+    cp(resolve(apiServerSource, entry), resolve(packagedApiServer, entry), { recursive: true,
+      filter: (source) => isRuntimePackageInput(source, entry === 'dist') })),
   cp(resolve(apiServerSource, 'package.json'), resolve(packagedApiServer, 'package.json')),
   cp(resolve(apiServerSource, 'package-lock.json'), resolve(packagedApiServer, 'package-lock.json')),
-  cp(resolve(electronRoot, '../../.mcp-roles'), resolve(packagedApiServer, '.mcp-roles'), { recursive: true }),
-  cp(resolve(mcpServerSource, 'dist'), resolve(packagedMcpServer, 'dist'), { recursive: true }),
+  cp(resolve(electronRoot, '../../.mcp-roles'), resolve(packagedApiServer, '.mcp-roles'), { recursive: true, filter: (source) => isRuntimePackageInput(source) }),
+  cp(resolve(mcpServerSource, 'dist'), resolve(packagedMcpServer, 'dist'), { recursive: true, filter: (source) => isRuntimePackageInput(source, true) }),
   cp(resolve(mcpServerSource, 'package.json'), resolve(packagedMcpServer, 'package.json')),
   cp(resolve(mcpServerSource, 'package-lock.json'), resolve(packagedMcpServer, 'package-lock.json')),
   writeFile(resolve(packagedApp, 'src/build-config.mjs'), renderPackagedBuildConfig(googleDesktopClientId)),
@@ -445,6 +454,7 @@ export async function assertPackagedModuleGraph(srcDir, entries) {
   const missing = [];
   while (queue.length) {
     const file = queue.pop();
+    if (!isRuntimePackageInput(file, true)) throw new Error('Forbidden packaged runtime dependency');
     if (seen.has(file)) continue;
     seen.add(file);
     let text;

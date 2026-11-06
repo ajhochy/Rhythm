@@ -1,7 +1,8 @@
+import { observePrivateActor } from './helpers/org-human-review';
 import { test as unverified } from '@playwright/test';
 import { test, expect, assertResponse, localRows, responseFor } from './feature-test';
 import { aiSurfaces, openAiSurface, readAiCollection } from './ai-surfaces';
-import { manifestPathOrNull, privateActor, sha256, shortNonce, withFixtureDb, type Profile } from './helpers/w2-schedules-fixture';
+import { manifestPathOrNull, sha256, shortNonce, withFixtureDb, type Profile } from './helpers/w2-schedules-fixture';
 
 type Proposal = { id: string; status: string; kind: string; targetRef: string; source: string | null;
   preReviewEvaluation: unknown; outcomeStatus?: string };
@@ -16,7 +17,7 @@ if (!manifestPathOrNull()) {
   // persisted across reload or not attributed to the signed-in human; a rejected proposal still
   // offering Approve; and an "org-reviewer-evaluated" proposal with a missing evaluation being
   // approvable (or revisable) from the UI.
-  const { manifest, api } = await privateActor();
+  const { manifest, api } = await observePrivateActor(page);
   const nonce = shortNonce();
   const profileId = `smoke-reject-${nonce}`;
   const label = `[smoke] reject target ${nonce}`;

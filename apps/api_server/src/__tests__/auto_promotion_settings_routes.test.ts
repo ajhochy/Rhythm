@@ -124,7 +124,7 @@ describe("D4.4 auto-promotion settings routes", () => {
     });
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
-      availability: true,
+      availability: false,
       state: {
         autoPromotionEnabled: false,
         enabledAt: null,
@@ -148,7 +148,7 @@ describe("D4.4 auto-promotion settings routes", () => {
     expect((await repo.getSingletonAsync()).autoPromotionEnabled).toBe(false);
   });
 
-  it("issue-1442-c2-review: admin and system roles can read and explicitly enable or disable", async () => {
+  it("issue-1442-c2-review: admin and system roles can read, cannot globally authorize, and can explicitly disable", async () => {
     await repo.recordEligibilityAsync({
       totalVerified: 10,
       totalRegressions: 0,
@@ -169,8 +169,8 @@ describe("D4.4 auto-promotion settings routes", () => {
             body: JSON.stringify({ enabled: true }),
           })
         ).status,
-      ).toBe(200);
-      expect((await repo.getSingletonAsync()).autoPromotionEnabled).toBe(true);
+      ).toBe(409);
+      expect((await repo.getSingletonAsync()).autoPromotionEnabled).toBe(false);
       expect(
         (
           await fetch(`${baseUrl}/optimizer/auto-promotion`, {
@@ -229,7 +229,7 @@ describe("D4.4 auto-promotion settings routes", () => {
     expect((await repo.getSingletonAsync()).autoPromotionEnabled).toBe(false);
   });
 
-  it("issue-1442-c4: enabling uses server time and disable is an explicit emergency action even when unavailable", async () => {
+  it("issue-1442-c4: enable refuses without changing server state; historical enable can be explicitly disabled", async () => {
     await repo.recordEligibilityAsync({
       totalVerified: 10,
       totalRegressions: 0,
@@ -240,12 +240,11 @@ describe("D4.4 auto-promotion settings routes", () => {
       headers: { ...authHeaders, ...confirmationHeader },
       body: JSON.stringify({ enabled: true }),
     });
-    expect(enable.status).toBe(200);
-    const enabled = (await enable.json()) as {
-      state: { autoPromotionEnabled: boolean; enabledAt: string | null };
-    };
-    expect(enabled.state.autoPromotionEnabled).toBe(true);
-    expect(Date.parse(enabled.state.enabledAt ?? "")).toBeGreaterThan(0);
+    expect(enable.status).toBe(409);
+    expect((await repo.getSingletonAsync()).autoPromotionEnabled).toBe(false);
+    expect((await repo.getSingletonAsync()).enabledAt).toBeNull();
+    // Historical preference is data, never current application consent.
+    await repo.updateAsync({ autoPromotionEnabled: true, enabledAt: '2026-08-21T00:00:00.000Z' });
 
     vi.stubEnv("AUTO_PROMOTION_FEATURE_AVAILABLE", "false");
     const missingDisableConfirmation = await fetch(

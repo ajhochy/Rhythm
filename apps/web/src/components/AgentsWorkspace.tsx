@@ -732,7 +732,7 @@ export function AgentsWorkspace() {
     dayflowConsentAbort.current?.abort();
     const controller = new AbortController();
     dayflowConsentAbort.current = controller;
-    setDayflowConsentNotice(action === 'grant' ? 'Allowing Dayflow context…' : 'Removing Dayflow context…');
+    setDayflowConsentNotice(action === 'grant' ? 'Allowing Dayflow sharing on this Mac…' : 'Stopping Dayflow sharing on this Mac…');
     try {
       const result = await consentGateway.setSourceConsent({
         action,
@@ -747,7 +747,7 @@ export function AgentsWorkspace() {
         rhythmSelectionRef.current.projectId !== selection.projectId
       ) return;
       setDayflowConsentNotice(result.status === 'accepted'
-        ? (action === 'grant' ? 'Dayflow context request accepted. Refresh to see current source availability.' : 'Dayflow context removal request accepted. Refresh to see current source availability.')
+        ? (action === 'grant' ? 'Dayflow sharing request accepted for this Mac. Refresh to see current source availability.' : 'Dayflow sharing stop request accepted for this Mac. Imported observations are retained.')
         : 'Dayflow source controls are unavailable. No local consent was changed.');
     } catch {
       // Abort, network, and malformed responses all remain closed. Do not
@@ -781,8 +781,8 @@ export function AgentsWorkspace() {
     })} data-testid="session-actions-rhythm-setup"><Icon name="agents" size={14} />Set up Rhythm</button> : null}
     {coordinatorScope ? <button type="button" className="secondary-button" onClick={() => closeConfigurationThen(() => { void coordinator.open(); })} data-testid="session-actions-coordinate"><Icon name="agents" size={14} />Coordinate with Rhythm</button> : null}
     {canManageDayflowSource ? <>
-      <button type="button" className="secondary-button" onClick={() => closeConfigurationThen(() => { void requestDayflowSourceConsent('grant'); })} data-testid="session-actions-dayflow-allow">Allow Dayflow context</button>
-      <button type="button" className="secondary-button" onClick={() => closeConfigurationThen(() => { void requestDayflowSourceConsent('revoke'); })} data-testid="session-actions-dayflow-remove">Remove Dayflow context</button>
+      <button type="button" className="secondary-button" onClick={() => closeConfigurationThen(() => { void requestDayflowSourceConsent('grant'); })} data-testid="session-actions-dayflow-allow">Allow Dayflow on this Mac</button>
+      <button type="button" className="secondary-button" onClick={() => closeConfigurationThen(() => { void requestDayflowSourceConsent('revoke'); })} data-testid="session-actions-dayflow-remove">Stop sharing Dayflow on this Mac</button>
     </> : null}
     <button type="button" className="secondary-button" onClick={() => closeConfigurationThen(() => { void refreshCatalog({ force: true }); setSessionSettings(true); })} data-testid="session-actions-session-defaults"><Icon name="rename" size={14} />Session defaults and account</button>
     <button type="button" className="secondary-button" disabled={lifecycleDisabled} onClick={() => closeConfigurationThen(() => { void compactSession(); })} data-testid="session-actions-compact"><Icon name="spark" size={14} />Compact session</button>

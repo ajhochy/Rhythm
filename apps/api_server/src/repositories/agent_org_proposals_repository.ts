@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import { env } from '../config/env';
+import { AppError } from '../errors/app_error';
 import { getDb, getPostgresPool } from '../database/db';
 import { runMigrations } from '../database/migrations';
 import type { AgentOrgProposalInput, RevisionedAgentOrgProposal } from '../models/agent_org_proposal';
@@ -167,6 +168,8 @@ export interface AtomicScopeTransitionInput {
   expectedTargetValue: string | null;
   nextTargetValue: string | null;
   expectedTargetRevision: number;
+  /** In-process assertion only; cannot replace the lifecycle authority token. */
+  assertSourceContext?: () => void;
   nextBaselineScore: number | null;
   nextPostScore: number | null;
   nextMeasureReason: string | null;
@@ -344,6 +347,42 @@ export class AgentOrgProposalsRepository {
     }
   }
 
+  /** Local preparation only: no target mutation, approval or generic state transition. */
+  prepareGeneratedSkillReviewAtRevision(input: {
+    expected: RevisionedAgentOrgProposal;
+    ownerUserId: number;
+    build: (current: RevisionedAgentOrgProposal) => { title: string; changeJson: string; provenanceJson: string; assertCurrent: () => void };
+  }): RevisionedAgentOrgProposal | null {
+    if (env.dbClient !== 'sqlite' || !this.db) throw new Error('Generated skill preparation requires local SQLite');
+    const db = this.db;
+    if (db !== getDb() || !Number.isSafeInteger(input.ownerUserId) || input.ownerUserId <= 0 ||
+        input.expected.ownerUserId !== input.ownerUserId || input.expected.status !== 'proposed' ||
+        !Number.isSafeInteger(input.expected.revision) || input.expected.revision < 0) return null;
+    return db.transaction(() => {
+      const read = () => db.prepare('SELECT * FROM agent_org_proposals WHERE id=?').get(input.expected.id) as AgentOrgProposalRow | undefined;
+      const raw = read(); if (!raw) return null;
+      const current = rowToModel(raw);
+      if (JSON.stringify(current) !== JSON.stringify(input.expected) || current.kind !== 'refine-skill' ||
+          current.beforeSnapshotJson !== null || current.decidedByUserId !== null) return null;
+      const patch = input.build(current);
+      if (env.dbClient !== 'sqlite' || getDb() !== db || JSON.stringify(read()) !== JSON.stringify(raw)) throw AppError.conflict('Generated review preparation context changed');
+      const updatedAt = new Date().toISOString();
+      const expectedPostimage = { ...raw, kind: 'workflow-prompt-fix', title: patch.title, change_json: patch.changeJson,
+        provenance_json: patch.provenanceJson, dedup_key: null, revision: current.revision + 1, updated_at: updatedAt };
+      const updated = db.prepare(`UPDATE agent_org_proposals SET kind='workflow-prompt-fix',title=?,change_json=?,provenance_json=?,
+        dedup_key=NULL,revision=revision+1,updated_at=? WHERE id=? AND owner_user_id=? AND status='proposed' AND revision=?`)
+        .run(patch.title, patch.changeJson, patch.provenanceJson, updatedAt, current.id, input.ownerUserId, current.revision);
+      if (updated.changes !== 1) throw AppError.conflict('Generated review preparation claim changed');
+      patch.assertCurrent();
+      if (env.dbClient !== 'sqlite' || getDb() !== db) throw AppError.conflict('Generated review preparation context changed');
+      const committed = read();
+      if (!committed || JSON.stringify(committed) !== JSON.stringify(expectedPostimage)) {
+        throw AppError.conflict('Generated review preparation postimage changed');
+      }
+      return rowToModel(committed);
+    }).immediate();
+  }
+
   private async findByIdPg(id: string): Promise<RevisionedAgentOrgProposal | null> {
     const r = await getPostgresPool().query(`SELECT * FROM agent_org_proposals WHERE id = $1`, [id]);
     return r.rows.length > 0 ? rowToModel(r.rows[0]) : null;
@@ -503,6 +542,54 @@ export class AgentOrgProposalsRepository {
    */
   async findByDedupKeyAsync(key: string): Promise<RevisionedAgentOrgProposal | null> {
     return this.findByDedupKeyAny(key);
+  }
+
+  /** SQLite-only diagnostic writer: no async dedup gap, no target application.
+   * The code-owned sweep lease and exact source owners are checked around
+   * actual SQL so trigger/context retirement rolls back this one insertion.
+   * Generic createAsync and all other proposal lifecycles remain unchanged. */
+  createHarvesterQualityDiagnostic(input: {
+    ownerUserId: number; sourceSessionIds: string[]; rationale: string; signalRef: string; dedupKey: string;
+  }, assertContext: () => void): RevisionedAgentOrgProposal {
+    const db = this.db, owner = input.ownerUserId, sources = [...new Set(input.sourceSessionIds)];
+    if (env.dbClient !== 'sqlite' || !db || !Number.isSafeInteger(owner) || owner <= 0 || !sources.length || sources.length > 10 ||
+        sources.some(id => typeof id !== 'string' || !id) || !input.dedupKey.startsWith(`harvester-quality:${owner}:`))
+      throw new Error('Exact owned SQLite harvester diagnostic is required');
+    const check = () => {
+      if (env.dbClient !== 'sqlite' || getDb() !== db) throw new Error('Harvester diagnostic database retired');
+      assertContext();
+      for (const id of sources) {
+        const source = db.prepare('SELECT owner_user_id FROM agent_sessions WHERE id=?').get(id) as { owner_user_id: number | null } | undefined;
+        if (source?.owner_user_id !== owner) throw new Error('Harvester diagnostic source owner retired');
+      }
+    };
+    return db.transaction(() => {
+      check();
+      const existing = this.findByDedupKeySync(input.dedupKey);
+      check();
+      if (existing) {
+        if (existing.kind !== 'harvester-quality' || existing.ownerUserId !== owner) throw new Error('Harvester diagnostic dedup identity differs');
+        return existing;
+      }
+      const id = crypto.randomUUID(), now = new Date().toISOString();
+      const title = 'Skill harvester producing repeated low-quality drafts';
+      const target = 'services/skill_extractor.ts';
+      const provenance = JSON.stringify({ source: 'harvester-quality-review-evidence', humanReviewRequired: true });
+      db.prepare(`INSERT INTO agent_org_proposals
+        (id,kind,risk,external,status,title,rationale,signal_ref,target_ref,provenance_json,dedup_key,owner_user_id,created_at,updated_at)
+        VALUES (?, 'harvester-quality', 'high', 0, 'proposed', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, title, input.rationale, input.signalRef, target, provenance, input.dedupKey, owner, now, now);
+      check();
+      const row = db.prepare('SELECT * FROM agent_org_proposals WHERE id=?').get(id) as AgentOrgProposalRow | undefined;
+      if (!row || row.kind !== 'harvester-quality' || row.risk !== 'high' || row.status !== 'proposed' || row.external !== 0 ||
+          row.owner_user_id !== owner || row.title !== title || row.rationale !== input.rationale || row.signal_ref !== input.signalRef ||
+          row.target_ref !== target || row.provenance_json !== provenance || row.dedup_key !== input.dedupKey || row.revision !== 0 ||
+          row.change_json !== null || row.before_snapshot_json !== null || row.decided_by_user_id !== null ||
+          row.baseline_score !== null || row.post_score !== null || row.measure_reason !== null ||
+          row.created_at !== now || row.updated_at !== now)
+        throw new Error('Harvester diagnostic postimage changed during insert');
+      return rowToModel(row);
+    }).immediate();
   }
 
   /**
@@ -794,6 +881,39 @@ export class AgentOrgProposalsRepository {
     return this.updateStatusAsync(id, status, patch, expectedRevision);
   }
 
+  /** O9 retry claim. Deliberately does not widen generic ALLOWED_TRANSITIONS.
+   * The central authority gate calls this before a failed non-scope retry can
+   * touch its target. Startup recovery already quarantines orphaned approved
+   * non-scope claims; a crashed retry cannot silently execute again. */
+  async claimFailedHumanApprovalAtRevisionAsync(
+    id: string, expectedRevision: number, decidedByUserId: number,
+  ): Promise<RevisionedAgentOrgProposal | null> {
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0 ||
+        !Number.isSafeInteger(decidedByUserId) || decidedByUserId < 0)
+      throw new Error('Failed human approval claim requires exact revision and actor');
+    const current = await this.findByIdAsync(id);
+    if (!current || current.status !== 'failed' || current.revision !== expectedRevision ||
+        SCOPE_PROPOSAL_KINDS.has(current.kind) || current.kind === 'tool-install') return null;
+    const now = new Date().toISOString();
+    if (env.dbClient === 'postgres') {
+      const result = await getPostgresPool().query(
+        `UPDATE agent_org_proposals
+            SET status = 'approved', decided_by_user_id = $1, updated_at = $2, revision = revision + 1
+          WHERE id = $3 AND status = 'failed' AND revision = $4 AND kind = $5
+          RETURNING *`,
+        [decidedByUserId, now, id, expectedRevision, current.kind],
+      );
+      return result.rows.length ? rowToModel(result.rows[0]) : null;
+    }
+    const row = this.db!.prepare(
+      `UPDATE agent_org_proposals
+          SET status = 'approved', decided_by_user_id = ?, updated_at = ?, revision = revision + 1
+        WHERE id = ? AND status = 'failed' AND revision = ? AND kind = ?
+        RETURNING *`,
+    ).get(decidedByUserId, now, id, expectedRevision, current.kind) as AgentOrgProposalRow | undefined;
+    return row ? rowToModel(row) : null;
+  }
+
   /**
    * Atomically transitions one fixed agent-config scope column and the bound
    * proposal row on the same SQLite transaction. PostgreSQL is refused before
@@ -836,7 +956,13 @@ export class AgentOrgProposalsRepository {
     const column = columnByField[input.field];
     if (!column) throw new Error(`Unsupported atomic scope field: ${String(input.field)}`);
 
+    const assertSource = () => {
+      if (input.assertSourceContext === undefined) return;
+      if (typeof input.assertSourceContext !== 'function' || (input.assertSourceContext as () => unknown)() !== undefined)
+        throw new Error('Atomic scope source assertion must complete synchronously');
+    };
     const execute = this.db.transaction((): AtomicScopeTransitionResult => {
+      assertSource();
       const expectedProposalRevision = input.expectedProposalRevision ?? (
         this.db!.prepare(`SELECT revision FROM agent_org_proposals WHERE id = ?`)
           .get(input.proposalId) as { revision: number } | undefined
@@ -871,6 +997,7 @@ export class AgentOrgProposalsRepository {
         | AgentConfigRow
         | undefined;
       if (!target) throw new AtomicScopeConflict('scope target CAS conflict');
+      assertSource();
 
       const proposal = this.db!
         .prepare(
@@ -903,6 +1030,12 @@ export class AgentOrgProposalsRepository {
           expectedProposalRevision,
         ) as AgentOrgProposalRow | undefined;
       if (!proposal) throw new AtomicScopeConflict('scope proposal CAS conflict');
+      assertSource();
+      if (input.assertSourceContext) {
+        const settledTarget = this.db!.prepare('SELECT * FROM agent_configs WHERE id=?').get(input.targetId) as AgentConfigRow | undefined;
+        if (!settledTarget || settledTarget[column] !== input.nextTargetValue || settledTarget.revision !== expectedTargetRevision + 1)
+          throw new AtomicScopeConflict('scope target postimage changed during transaction');
+      }
       return { proposal: rowToModel(proposal), target: mapAgentConfigRow(target) };
     });
 

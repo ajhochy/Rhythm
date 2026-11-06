@@ -205,8 +205,12 @@ export class PromotionTrustStateRepository {
    */
   async recordEligibilityAsync(
     update: PromotionTrustStateEligibilityUpdate,
+    assertCurrent?: () => void,
   ): Promise<PromotionTrustState> {
+    assertCurrent?.();
+    if (assertCurrent && env.dbClient !== 'sqlite') throw new Error('post-apply-feedback-local-only');
     await this.getSingletonAsync();
+    assertCurrent?.();
     const now = new Date().toISOString();
     if (env.dbClient === 'postgres') {
       await getPostgresPool().query(
@@ -237,6 +241,8 @@ export class PromotionTrustStateRepository {
       );
       return this.readSingletonAsync();
     }
+    this.db!.transaction(() => {
+      assertCurrent?.();
     this.db!
       .prepare(
         `UPDATE promotion_trust_state
@@ -267,6 +273,8 @@ export class PromotionTrustStateRepository {
         now,
         PROMOTION_TRUST_STATE_ID,
       );
+      assertCurrent?.();
+    })();
     return this.readSingletonAsync();
   }
 

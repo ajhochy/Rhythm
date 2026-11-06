@@ -183,7 +183,7 @@ function makeReq(
   params: Record<string, string> = {},
   query: Record<string, string> = {},
 ): Request {
-  return { params, query, body: {}, headers: {} } as unknown as Request;
+  return { params, query, body: {}, headers: {}, header: () => undefined } as unknown as Request;
 }
 
 function makeRes(): {
@@ -213,8 +213,12 @@ describe('issue-699-c1a: GET /agent-sessions/:id/children calls listChildren and
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // A refused early call must not leave one-shot SDK results for the next case.
+    listChildrenSpy.mockReset(); listMessagesSpy.mockReset();
     sessionMap.clear();
-    makeDb();
+    const db = makeDb();
+    // These historical raw-SDK contracts are legacy/no-private-workspace cases.
+    expect(db.prepare('SELECT count(*) AS count FROM projects WHERE owner_user_id IS NOT NULL').get()).toEqual({ count: 0 });
     sessionsRepo = new AgentSessionsRepository();
     controller = new AgentSessionsController();
   });
@@ -301,6 +305,10 @@ describe('issue-699-c1a: GET /agent-sessions/:id/children calls listChildren and
     expect(next).toHaveBeenCalledOnce();
     const err = (next as ReturnType<typeof vi.fn>).mock.calls[0][0] as Error;
     expect(err).toBeInstanceOf(Error);
+    expect(listChildrenSpy).toHaveBeenCalledOnce();
+    expect(listChildrenSpy).toHaveBeenCalledWith(badId, undefined);
+    expect(err).toBe(sdkError);
+    expect(err).toMatchObject({ statusCode: 502, code: 'SDK_ERROR' });
     const jsonCalls = (res.json as ReturnType<typeof vi.fn>).mock.calls;
     const silentEmpty = jsonCalls.some(
       (call: unknown[]) => Array.isArray(call[0]) && (call[0] as unknown[]).length === 0,
@@ -332,6 +340,10 @@ describe('issue-699-c1a: GET /agent-sessions/:id/children calls listChildren and
     expect(next).toHaveBeenCalledOnce();
     const err = (next as ReturnType<typeof vi.fn>).mock.calls[0][0] as Error;
     expect(err).toBeInstanceOf(Error);
+    expect(listChildrenSpy).toHaveBeenCalledOnce();
+    expect(listChildrenSpy).toHaveBeenCalledWith(sdkId, os.homedir());
+    expect(err).toBe(sdkError);
+    expect(err).toMatchObject({ statusCode: 502, code: 'SDK_ERROR' });
     // Must never silently return [].
     const jsonCalls = (res.json as ReturnType<typeof vi.fn>).mock.calls;
     const silentEmpty = jsonCalls.some(
@@ -351,8 +363,12 @@ describe('issue-699-c1b: GET /agent-sessions/:id/children/:childSdkId/messages r
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // A refused early call must not leave one-shot SDK results for the next case.
+    listChildrenSpy.mockReset(); listMessagesSpy.mockReset();
     sessionMap.clear();
-    makeDb();
+    const db = makeDb();
+    // These historical raw-SDK contracts are legacy/no-private-workspace cases.
+    expect(db.prepare('SELECT count(*) AS count FROM projects WHERE owner_user_id IS NOT NULL').get()).toEqual({ count: 0 });
     sessionsRepo = new AgentSessionsRepository();
     controller = new AgentSessionsController();
   });
@@ -486,5 +502,9 @@ describe('issue-699-c1b: GET /agent-sessions/:id/children/:childSdkId/messages r
     expect(next).toHaveBeenCalledOnce();
     const err = (next as ReturnType<typeof vi.fn>).mock.calls[0][0] as Error;
     expect(err).toBeInstanceOf(Error);
+    expect(listMessagesSpy).toHaveBeenCalledOnce();
+    expect(listMessagesSpy).toHaveBeenCalledWith(childSdkId, os.homedir());
+    expect(err).toBe(sdkError);
+    expect(err).toMatchObject({ statusCode: 502, code: 'SDK_ERROR' });
   });
 });

@@ -1,3 +1,4 @@
+import { observeOrgReviewOwner } from './helpers/org-human-review';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -452,8 +453,8 @@ if (!manifestPath || !snapshotPath || !snapshotSha || process.env.RHYTHM_FEATURE
     typeof (row.stripped_text ?? row.raw_text) === 'string' && String(row.stripped_text ?? row.raw_text).trim()),
   'Selected historical poor outcome needs citable captured message text').toBe(true);
   expect(seedPlan, 'The actual replay profile seed must run before packaged backend bootstrap').not.toBeNull();
-  const token = readFileSync(manifest.syntheticActor.tokenPath, 'utf8');
-  const api = new ObservedApi(API, { authorization: `Bearer ${token}` });
+  const observedOwner = await observeOrgReviewOwner(page, manifest);
+  const api = observedOwner.api;
   expect(await api.json<{ user: { id: number } }>('/auth/me')).toMatchObject({ user: { id: manifest.ownerUserId } });
   const existing = new Set((await api.json<{ jobs: Job[] }>('/agent-org-proposals/evaluations')).jobs.map(job => job.id));
   const existingProposalIds = new Set((await api.json<Proposal[]>('/agent-org-proposals?status=proposed')).map(proposal => proposal.id));

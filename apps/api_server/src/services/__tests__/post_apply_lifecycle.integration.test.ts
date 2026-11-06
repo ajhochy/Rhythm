@@ -20,6 +20,11 @@ import type { DiagnoseCall } from '../generators/workflow_signal_generator';
 import { registerAllProposalAppliers } from '../org_proposal_appliers_wiring';
 import { resetProposalPluginsForTests } from '../org_proposal_apply_service';
 import { OrgProposalsController } from '../../controllers/org_proposals_controller';
+import { createG3HumanFixture, type G3HumanFixture } from '../../__tests__/helpers/post_apply_human_fixture';
+
+vi.mock('../opencode_engine', () => ({ opencodeClient: { isReady: true, reloadConfig: async () => true,
+  listMcp: async () => ({}), listSkills: async () => [] } }));
+let fixture: G3HumanFixture;
 
 const lifecycleModule = '../post_apply_lifecycle';
 const SECRET = 'Bearer issue1435_unique_sentinel_0123456789';
@@ -47,7 +52,7 @@ async function approveModelChange(id: string, value: string) {
     kind: 'refine-config',
     risk: 'high',
     status: 'proposed',
-    title: `model change ${id}`,
+    title: `model change ${id}`, ownerUserId: fixture.actor.id,
     targetRef: 'profile:profile-1',
     changeJson: JSON.stringify({
       configPatch: { agentConfigId: 'profile-1', field: 'model', value },
@@ -56,7 +61,7 @@ async function approveModelChange(id: string, value: string) {
   const response = { json: vi.fn() };
   const next = vi.fn();
   await new OrgProposalsController().approve(
-    { params: { id }, auth: { user: { id: 7 } } } as never,
+    await fixture.human.approvalRequest(proposal),
     response as never,
     next,
   );
@@ -83,24 +88,24 @@ function repairDiagnose(): DiagnoseCall {
   };
 }
 
-beforeEach(() => {
-  db = new Database(':memory:');
-  db.pragma('foreign_keys = ON');
-  runMigrations(db);
-  setDb(db);
-  resetProposalPluginsForTests();
-  registerAllProposalAppliers();
-  configsRepo = new AgentConfigsRepository();
-  proposalsRepo = new AgentOrgProposalsRepository(db);
-  eventsRepo = new PostApplyEventsRepository(db);
-  configsRepo.insert({
-    id: 'profile-1',
-    label: 'Profile 1',
-    icon: 'x',
-    modelProvider: 'anthropic',
-    modelId: 'before',
-  });
+beforeEach(async () => {
+  fixture = await createG3HumanFixture(); db = fixture.db;
+  configsRepo = fixture.configs; proposalsRepo = fixture.proposals; eventsRepo = fixture.events;
+  fixture.project(configsRepo.insert({ id: 'profile-1', label: 'Profile 1', icon: 'x', isAgent: true,
+    systemPrompt: 'Public test instructions', modelProvider: 'anthropic', modelId: 'before' }));
 });
+
+async function approveQueuedRepair(proposalId: string, attempt: number, sweepAt: Date) {
+  const before = configsRepo.getById('profile-1')!; const file = fixture.bytes(before.id);
+  const queued = (await proposalsRepo.findByDedupKeyAsync(`post-apply-repair:${proposalId}:attempt:${attempt}`))!;
+  expect(queued).toMatchObject({ status: 'proposed', ownerUserId: fixture.actor.id });
+  expect((await eventsRepo.findByProposalIdAsync(proposalId))?.repairAttemptCount).toBe(attempt - 1);
+  expect(configsRepo.getById(before.id)).toEqual(before); expect(fixture.bytes(before.id)).toBe(file);
+  await fixture.approve(queued);
+  expect((await proposalsRepo.findByIdAsync(queued.id))?.status).toBe('measuring');
+  expect(await eventsRepo.findByProposalIdAsync(queued.id)).toBeNull();
+  await (await lifecycle()).sweepPostApplyLifecycleAsync({ now: sweepAt });
+}
 
 afterEach(async () => {
   try {
@@ -110,7 +115,7 @@ afterEach(async () => {
     // Expected during the required pre-implementation red run.
   }
   vi.restoreAllMocks();
-  db.close();
+  fixture.restore();
 });
 
 describe('D2.5 post-apply lifecycle integration', () => {
@@ -135,14 +140,15 @@ describe('D2.5 post-apply lifecycle integration', () => {
       now: () => sweepAt,
     });
 
-    // Sweep 1: trips the guardrail and lands repair attempt 1 — no REAL
+    // Sweep 1 queues only; explicit signed approval below lands attempt 1. No REAL
     // evidence exists for it yet, so it must NOT be declared clear here.
     await mod.sweepPostApplyLifecycleAsync({ now: sweepAt });
+    await approveQueuedRepair('proposal-repaired', 1, sweepAt);
     const afterAttempt1 = await eventsRepo.findByProposalIdAsync('proposal-repaired');
     expect(afterAttempt1).toMatchObject({ guardrailStatus: 'tripped', revertStatus: 'none' });
     const repairIds = JSON.parse(afterAttempt1!.repairProposalIdsJson) as string[];
     expect(repairIds).toHaveLength(1);
-    expect(await proposalsRepo.findByIdAsync(repairIds[0])).toMatchObject({ status: 'applied' });
+    expect(await proposalsRepo.findByIdAsync(repairIds[0])).toMatchObject({ status: 'measuring' });
     expect(configsRepo.getById('profile-1')).toMatchObject({
       modelProvider: 'anthropic',
       modelId: 'repair-1',
@@ -173,8 +179,9 @@ describe('D2.5 post-apply lifecycle integration', () => {
     });
   });
 
-  it('three failed repairs (each evidence-confirmed) await auto-revert, restore bytes, revert original, and persist a safe alert', async () => {
+  it('three evidence-confirmed repairs hold writes until fresh human rollbacks restore original bytes and preserve a safe alert', async () => {
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    const originalBytes = fixture.bytes('profile-1');
     await approveModelChange('proposal-reverted', 'anthropic/applied');
     const event = await eventsRepo.findByProposalIdAsync('proposal-reverted');
     expect(event).not.toBeNull();
@@ -182,7 +189,7 @@ describe('D2.5 post-apply lifecycle integration', () => {
     for (let index = 0; index < 5; index += 1) {
       insertOutcome(`trip-fail-${index}`, 'profile-1', tripAt, 'error');
     }
-    const sweepAt = new Date(new Date(event!.monitoringWindowStart).getTime() + 60_000);
+    let sweepAt = new Date(new Date(event!.monitoringWindowStart).getTime() + 60_000);
 
     const mod = await lifecycle();
     mod.registerPostApplyLifecycleTriggers({
@@ -191,8 +198,9 @@ describe('D2.5 post-apply lifecycle integration', () => {
       now: () => sweepAt,
     });
 
-    // Sweep 1: trips + lands repair attempt 1.
+    // Sweep 1 trips + queues; a fresh human decision lands attempt 1.
     await mod.sweepPostApplyLifecycleAsync({ now: sweepAt });
+    await approveQueuedRepair('proposal-reverted', 1, sweepAt);
     let current = await eventsRepo.findByProposalIdAsync('proposal-reverted');
     let failSeq = 0;
     for (let attempt = 1; attempt <= 3; attempt += 1) {
@@ -205,7 +213,9 @@ describe('D2.5 post-apply lifecycle integration', () => {
       await mod.sweepPostApplyLifecycleAsync({ now: sweepAt }); // evaluate this attempt
       current = await eventsRepo.findByProposalIdAsync('proposal-reverted');
       if (attempt < 3) {
-        await mod.sweepPostApplyLifecycleAsync({ now: sweepAt }); // land the next attempt
+        sweepAt = new Date(sweepAt.getTime() + 60_000);
+        await mod.sweepPostApplyLifecycleAsync({ now: sweepAt }); // queue the next attempt
+        await approveQueuedRepair('proposal-reverted', attempt + 1, sweepAt);
         current = await eventsRepo.findByProposalIdAsync('proposal-reverted');
       }
     }
@@ -214,8 +224,17 @@ describe('D2.5 post-apply lifecycle integration', () => {
     const repairIds = JSON.parse(settledEvent!.repairProposalIdsJson) as string[];
     expect(repairIds).toHaveLength(3);
     expect(await Promise.all(repairIds.map((id) => proposalsRepo.findByIdAsync(id))))
-      .toSatisfy((rows: unknown[]) => rows.every((row) => (row as { status: string }).status === 'applied'));
-    expect(settledEvent).toMatchObject({ guardrailStatus: 'tripped', revertStatus: 'reverted' });
+      .toSatisfy((rows: unknown[]) => rows.every((row) => (row as { status: string }).status === 'measuring'));
+    expect(settledEvent).toMatchObject({ guardrailStatus: 'tripped', revertStatus: 'revert_failed' });
+    expect(configsRepo.getById('profile-1')?.modelId).toBe('repair-3');
+    expect((await proposalsRepo.findByIdAsync('proposal-reverted'))?.status).toBe('measuring');
+    const heldBytes = fixture.bytes('profile-1');
+    await mod.sweepPostApplyLifecycleAsync({ now: sweepAt });
+    expect(fixture.bytes('profile-1')).toBe(heldBytes);
+    // Each exact current inverse is a separate newly displayed/signed human decision.
+    for (const id of [...repairIds].reverse()) await fixture.rollback(id);
+    await fixture.rollback('proposal-reverted');
+    expect(fixture.bytes('profile-1')).toBe(originalBytes);
     expect((await proposalsRepo.findByIdAsync('proposal-reverted'))?.status).toBe('reverted');
     expect(`${configsRepo.getById('profile-1')?.modelProvider}/${configsRepo.getById('profile-1')?.modelId}`)
       .toBe('anthropic/before');
@@ -314,6 +333,7 @@ describe('D2.5 post-apply lifecycle integration', () => {
     expect(await eventsRepo.findByProposalIdAsync('proposal-trigger-rejects')).toMatchObject({
       guardrailStatus: 'tripped', repairProposalIdsJson: '[]', revertStatus: 'none',
     });
+    await approveQueuedRepair('proposal-after-rejection', 1, sweepAt);
     // Attempt 1 landed for the isolated event, but with no REAL evidence yet
     // it must stay tripped, not be declared clear on the same tick.
     const afterAttempt1 = await eventsRepo.findByProposalIdAsync('proposal-after-rejection');

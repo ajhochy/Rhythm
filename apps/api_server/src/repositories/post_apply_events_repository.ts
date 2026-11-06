@@ -32,6 +32,7 @@ import {
   PostApplyRevertStatus,
   UpdatePostApplyEventPatch,
   parseRepairProposalIds,
+  postApplyObservedRegressionSql,
 } from '../models/post_apply_event';
 
 interface PostApplyEventRow {
@@ -178,7 +179,7 @@ export class PostApplyEventsRepository {
           WHERE (event.guardrail_status IN ('monitoring', 'tripped')
                  AND event.revert_status = 'none')
              OR (
-               event.revert_status = 'reverted'
+               ${postApplyObservedRegressionSql('event')}
                AND (
                  NOT EXISTS (SELECT 1 FROM promotion_trust_state)
                  OR EXISTS (
@@ -194,7 +195,7 @@ export class PostApplyEventsRepository {
                           +
                           (SELECT COUNT(DISTINCT reverted.id)
                              FROM agent_org_post_apply_events reverted
-                            WHERE reverted.revert_status = 'reverted'
+                            WHERE ${postApplyObservedRegressionSql('reverted')}
                               AND NOT EXISTS (
                                 SELECT 1
                                 FROM agent_org_experiments experiment

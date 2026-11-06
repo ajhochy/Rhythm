@@ -1,7 +1,9 @@
+import { holdOrgDecision, confirmHeldOrgDecision } from './helpers/org-human-review';
+import { observePrivateActor } from './helpers/org-human-review';
 import { test as unverified, type Page, type Request } from '@playwright/test';
 import { test, expect, assertResponse, expectOwnedApiErrorLine, localRows, responseFor, type ObservedApi } from './feature-test';
 import { aiSurfaces, openAiSurface } from './ai-surfaces';
-import { manifestPathOrNull, privateActor, sha256, shortNonce, withFixtureDb, type Profile } from './helpers/w2-schedules-fixture';
+import { manifestPathOrNull, sha256, shortNonce, withFixtureDb, type Profile } from './helpers/w2-schedules-fixture';
 
 type Projected = { name: string; prompt?: string };
 
@@ -52,7 +54,7 @@ if (!manifestPathOrNull()) {
   // Seeded state: the guardrail window that settles a measuring change to "active" lasts days; the test
   // performs exactly the lifecycle's own settle transition (measuring -> active, event clear/not_needed).
   test.setTimeout(180_000);
-  const { manifest, api } = await privateActor();
+  const { manifest, api } = await observePrivateActor(page);
   const nonce = shortNonce();
   const profileId = `smoke-revert-${nonce}`;
   const label = `[smoke] revert target ${nonce}`;
@@ -88,7 +90,7 @@ if (!manifestPathOrNull()) {
     // O9: an approval left open across a reload is never sent and remains available.
     await openAiSurface(page, aiSurfaces.find(item => item.slug === 'review')!);
     await page.getByTestId(`proposal-${proposalId}`).click();
-    await page.getByTestId(`proposal-approve-${proposalId}`).click();
+    await holdOrgDecision(page, manifest, proposalId, 'approve');
     await expect(page.getByTestId('proposal-confirm-dialog')).toBeVisible();
     await page.reload();
     await page.getByTestId(`proposal-${proposalId}`).click();
@@ -99,10 +101,9 @@ if (!manifestPathOrNull()) {
       .toEqual([{ status: 'proposed', decided_by_user_id: null }]);
 
     // O3: a double-clicked Confirm applies exactly once, attributed to the signed-in human.
-    const approving = responseFor(page, 'POST', `/agent-org-proposals/${proposalId}/approve`);
-    await page.getByTestId(`proposal-approve-${proposalId}`).click();
-    await page.getByTestId('proposal-confirm').dblclick();
-    await assertResponse(await approving, 'POST', `/agent-org-proposals/${proposalId}/approve`, 200);
+    const approvalHeld = await holdOrgDecision(page, manifest, proposalId, 'approve');
+    const approvalResponse = await confirmHeldOrgDecision(page, approvalHeld, 200, true);
+    await assertResponse(approvalResponse, 'POST', `/agent-org-proposals/${proposalId}/approve`, 200);
     await page.waitForTimeout(1_000);
     expect(decisions, 'one approval, never two').toEqual([`approve ${proposalId}`]);
     expect(localRows('SELECT status,decided_by_user_id FROM agent_org_proposals WHERE id=?', proposalId))
@@ -127,16 +128,14 @@ if (!manifestPathOrNull()) {
 
     // O8: Revert is offered once active; Cancel writes nothing; Confirm restores the exact preimage.
     await reloadToStatus(page, 'active', proposalId);
-    await page.getByTestId(`proposal-revert-${proposalId}`).click();
+    await holdOrgDecision(page, manifest, proposalId, 'revert');
     const dialog = page.getByTestId('proposal-revert-dialog');
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(dialog).toHaveCount(0);
     expect(decisions).toEqual([`approve ${proposalId}`]);
     expect((await api.json<Profile>(`/agent-configs/${profileId}`)).systemPrompt).toBe(applied);
-    const reverting = responseFor(page, 'POST', `/agent-org-proposals/${proposalId}/revert`);
-    await page.getByTestId(`proposal-revert-${proposalId}`).click();
-    await page.getByTestId('proposal-revert-confirm').click();
-    const reverted = await reverting;
+    const rollbackHeld = await holdOrgDecision(page, manifest, proposalId, 'revert');
+    const reverted = await confirmHeldOrgDecision(page, rollbackHeld);
     await assertResponse(reverted, 'POST', `/agent-org-proposals/${proposalId}/revert`, 200);
     expect(await reverted.json()).toMatchObject({ id: proposalId, status: 'reverted' });
     expect(decisions).toEqual([`approve ${proposalId}`, `revert ${proposalId}`]);
@@ -188,7 +187,7 @@ if (!manifestPathOrNull()) {
   // The original case above retains the independent successful-Revert control unchanged.
   // As above, only the owned monitoring event is settled to active; no model or clock hook is used.
   test.setTimeout(180_000);
-  const { manifest, api } = await privateActor();
+  const { manifest, api } = await observePrivateActor(page);
   const nonce = shortNonce();
   const profileId = `smoke-revert-conflict-${nonce}`;
   const label = `[smoke] revert conflict target ${nonce}`;
@@ -223,10 +222,8 @@ if (!manifestPathOrNull()) {
     seeded = true;
     await openAiSurface(page, aiSurfaces.find(item => item.slug === 'review')!);
     await page.getByTestId(`proposal-${proposalId}`).click();
-    const approving = responseFor(page, 'POST', `/agent-org-proposals/${proposalId}/approve`);
-    await page.getByTestId(`proposal-approve-${proposalId}`).click();
-    await page.getByTestId('proposal-confirm').click();
-    await assertResponse(await approving, 'POST', `/agent-org-proposals/${proposalId}/approve`, 200);
+    const approvalHeld = await holdOrgDecision(page, manifest, proposalId, 'approve');
+    await assertResponse(await confirmHeldOrgDecision(page, approvalHeld), 'POST', `/agent-org-proposals/${proposalId}/approve`, 200);
     expect(decisions).toEqual([`approve ${proposalId}`]);
     const deployed = await api.json<Profile>(`/agent-configs/${profileId}`);
     expect(deployed.systemPrompt).toBe(applied);
@@ -243,6 +240,8 @@ if (!manifestPathOrNull()) {
       if (db.prepare("UPDATE agent_org_proposals SET status='active', revision=revision+1, updated_at=? WHERE id=? AND status='measuring' AND owner_user_id=?")
         .run(new Date().toISOString(), proposalId, manifest.ownerUserId).changes !== 1) throw new Error('owned proposal was not measuring');
     })());
+    await reloadToStatus(page, 'active', proposalId);
+    const rollbackHeld = await holdOrgDecision(page, manifest, proposalId, 'revert');
     const edited = await api.fetch(`/agent-configs/${profileId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ expectedRevision: deployed.revision, systemPrompt: human }) });
     expect(edited.status).toBe(200);
@@ -256,13 +255,9 @@ if (!manifestPathOrNull()) {
     const proposalRows = localRows('SELECT * FROM agent_org_proposals WHERE id=?', proposalId);
     const eventRows = localRows('SELECT * FROM agent_org_post_apply_events WHERE proposal_id=? ORDER BY id', proposalId);
     expect(profileRows).toHaveLength(1); expect(proposalRows).toHaveLength(1); expect(eventRows).toHaveLength(1);
-    await reloadToStatus(page, 'active', proposalId);
-    const refusal = `Proposal ${proposalId} no longer matches its exact post-apply scope; no changes were made and operator reconciliation is required`;
+    const refusal = 'rollback-current-postimage-changed';
     expectOwnedApiErrorLine(`[api_server] [ERROR] Handled CONFLICT POST /agent-org-proposals/${proposalId}/revert — ${refusal} { authUserId: ${manifest.ownerUserId} }`);
-    const reverting = responseFor(page, 'POST', `/agent-org-proposals/${proposalId}/revert`);
-    await page.getByTestId(`proposal-revert-${proposalId}`).click();
-    await page.getByTestId('proposal-revert-confirm').click();
-    const refused = await reverting;
+    const refused = await confirmHeldOrgDecision(page, rollbackHeld, 409);
     await assertResponse(refused, 'POST', `/agent-org-proposals/${proposalId}/revert`, 409);
     expect(await refused.json()).toEqual({ error: { code: 'CONFLICT', message: refusal } });
     await expect(page.getByTestId('review-action-error')).toHaveText('Proposal cannot be changed in its current state');

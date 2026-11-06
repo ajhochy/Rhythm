@@ -1,3 +1,7 @@
+import { runAutoRevertAsync } from './auto_revert_service';
+import { createHash } from 'node:crypto';
+import { agentOrgProposalToJson } from '../models/agent_org_proposal';
+import { logger } from '../utils/logger';
 /**
  * D2.3 (#1433) — the bounded 3-strike auto-repair service.
  *
@@ -51,10 +55,8 @@ import {
   type GuardrailEvaluation,
   type GuardrailName,
 } from '../models/guardrail_registry';
-import { classifyProposalRisk } from './org_risk_classifier';
 import {
   isConfigFieldSnapshot,
-  landConfigFieldWithProjection,
   readAgentConfigField,
   UNSAFE_WHOLE_FIELD_SCOPE_FIELDS,
   type ConfigFieldSnapshot,
@@ -69,7 +71,6 @@ import {
 } from './generators/workflow_signal_generator';
 import { CONFIG_PATCH_FIELDS, type ConfigPatch, type DiagnosisResult } from './org_diagnosis_types';
 import { DEFAULT_MIN_GUARDRAIL_SAMPLE_COUNT } from './post_apply_monitor';
-import { createHash } from 'node:crypto';
 import type { WorkflowFailureSignal } from './workflow_failure_signal_extractor';
 
 // ---------------------------------------------------------------------------
@@ -295,27 +296,12 @@ async function landAndClaimRepairAttempt(
   proposal: AgentOrgProposal,
   snapshot: ConfigFieldSnapshot,
   deps: ApplyAttemptDeps,
-): Promise<{ proposalId: string } | 'conflict'> {
-  if (proposal.status === 'proposed') {
-    const result = landConfigFieldWithProjection(
-      deps.configsRepo,
-      snapshot.agentConfigId,
-      snapshot.field,
-      snapshot.priorValue,
-      snapshot.expectedAppliedValue ?? null,
-      'config-update',
-    );
-    if (result.status !== 'landed') return 'conflict';
-    // Landed AND confirmed projected — claim exactly once, same order and
-    // the same primitive (`claimAppliedWithSnapshotAsync`) the human-approval
-    // path (org_proposals_controller.ts's approve()) uses.
-    await deps.proposalsRepo.claimAppliedWithSnapshotAsync(
-      proposal.id,
-      AUTO_REPAIR_ACTOR_ID,
-      proposal.beforeSnapshotJson,
-      proposal.changeJson,
-    );
-  }
+): Promise<{ proposalId: string } | 'conflict' | 'awaiting-human'> {
+  if (proposal.status === 'proposed' || proposal.status === 'pending' || proposal.status === 'approved') return 'awaiting-human';
+  // Monitoring existing landed history is not permission to land a new repair.
+  if (!['applied', 'measuring', 'active'].includes(proposal.status)) return 'conflict';
+  const config = deps.configsRepo.getById(snapshot.agentConfigId);
+  if (!config || readAgentConfigField(config, snapshot.field) !== snapshot.expectedAppliedValue) return 'conflict';
   return { proposalId: proposal.id };
 }
 
@@ -328,7 +314,7 @@ async function landAndClaimRepairAttempt(
 async function resumeRepairAttempt(
   proposal: AgentOrgProposal,
   deps: ApplyAttemptDeps,
-): Promise<{ proposalId: string } | 'conflict'> {
+): Promise<{ proposalId: string } | 'conflict' | 'awaiting-human'> {
   const parsed = proposal.beforeSnapshotJson ? JSON.parse(proposal.beforeSnapshotJson) : null;
   if (!isConfigFieldSnapshot(parsed)) return 'conflict';
   return landAndClaimRepairAttempt(proposal, parsed, deps);
@@ -336,7 +322,7 @@ async function resumeRepairAttempt(
 
 /**
  * Create a brand-new repair attempt's durable proposal (snapshotted BEFORE
- * any mutation) from a fresh diagnosis, then land + claim it. Only reached
+ * any mutation) from a fresh diagnosis, then await human approval. Only reached
  * when {@link resumeRepairAttempt}'s dedup-key lookup found nothing for this
  * exact attempt number.
  */
@@ -346,7 +332,7 @@ async function createRepairAttempt(
   patch: ConfigPatch,
   diagnosisResult: DiagnosisResult,
   deps: ApplyAttemptDeps,
-): Promise<{ proposalId: string } | 'conflict'> {
+): Promise<{ proposalId: string } | 'conflict' | 'awaiting-human'> {
   const { configsRepo, proposalsRepo } = deps;
   const config = configsRepo.getById(patch.agentConfigId);
   if (!config) return 'conflict';
@@ -356,20 +342,22 @@ async function createRepairAttempt(
     priorValue: readAgentConfigField(config, patch.field),
     expectedAppliedValue: patch.value,
   };
-  const kind = diagnosisToProposalKind(diagnosisResult) ?? 'refine-config';
-  const auditChangeJson = JSON.stringify({
-    source: 'auto-repair-service',
-    profileId: event.profileId,
-    field: patch.field,
-    valueSha256: createHash('sha256').update(patch.value).digest('hex'),
-  });
+  const kind = 'refine-config' as const; // This branch has an exact config patch, never a skill/prose target.
+  const original = await proposalsRepo.findByIdAsync(event.proposalId);
+  if (!original) return 'conflict';
+  const auditChangeJson = JSON.stringify({ configPatch: patch });
   const proposal = await proposalsRepo.createAsync({
     kind,
-    risk: classifyProposalRisk({ kind, changeJson: auditChangeJson }),
+    risk: 'high',
+    ownerUserId: original.ownerUserId,
+    provenanceJson: JSON.stringify({ source: 'post-apply-repair', humanReviewRequired: true, originalProposalId: original.id,
+      originalProposalRevision: original.revision, originalProposalOwnerUserId: original.ownerUserId, originalProposalTargetRef: original.targetRef,
+      originalProposalDigest: createHash('sha256').update(JSON.stringify(agentOrgProposalToJson(original))).digest('hex'),
+      expectedTargetRevision: config.revision ?? 0 }),
     status: 'proposed',
     title: `Post-apply repair attempt ${attempt}`,
-    rationale: 'Automated post-apply guardrail repair',
-    targetRef: `profile:${event.profileId}`,
+    rationale: 'Post-apply guardrail repair candidate awaiting exact human approval',
+    targetRef: `agent_config:${event.profileId}`,
     changeJson: auditChangeJson,
     beforeSnapshotJson: JSON.stringify(snapshot),
     dedupKey: repairAttemptDedupKey(event.proposalId, attempt),
@@ -399,7 +387,7 @@ export interface RunAutoRepairAsyncOptions {
 export type RunAutoRepairOutcome =
   /** Guardrail cleared with sufficient post-repair evidence; original stays. */
   | 'repaired'
-  /** All MAX_REPAIR_ATTEMPTS consumed and still breaching; auto-revert triggered. */
+  /** All MAX_REPAIR_ATTEMPTS consumed; rollback remains held for exact authority. */
   | 'exhausted'
   /** Diagnosis unavailable (throw/timeout/null) or a write conflict — no strike consumed. */
   | 'deferred'
@@ -409,6 +397,7 @@ export type RunAutoRepairOutcome =
    *  is impossible by definition; this is "still breaching, attempts remain"
    *  OR "non-actionable diagnosis, attempts remain") — the NEXT tick starts a new attempt. */
   | 'advancing'
+  | 'awaiting-human'
   | 'not-tripped';
 
 export interface RunAutoRepairAsyncResult {
@@ -442,9 +431,9 @@ export async function runAutoRepairAsync(
   const enrollmentsRepo = options.enrollmentsRepo ?? new AgentOrgExperimentEnrollmentsRepository();
 
   const triggerRevert = async (fallback: PostApplyEvent): Promise<PostApplyEvent> => {
-    const trigger = triggerAutoRevert ?? globalAutoRevertTrigger;
-    if (trigger) await trigger({ proposalId: event.proposalId });
-    return (await eventsRepo.findByProposalIdAsync(event.proposalId)) ?? fallback;
+    // This fixed service records a human-held observed regression and feedback.
+    // It has no target restore authority; do not invoke an arbitrary restore callback.
+    return (await runAutoRevertAsync(fallback, { proposalsRepo, eventsRepo, configsRepo })).event;
   };
 
   // ── Awaiting evidence for the most recently applied attempt ─────────────
@@ -521,6 +510,7 @@ export async function runAutoRepairAsync(
   );
   if (existingAttempt) {
     const resumed = await resumeRepairAttempt(existingAttempt, { configsRepo, proposalsRepo });
+    if (resumed === 'awaiting-human') return { outcome: 'awaiting-human', attempts: event.repairAttemptCount, event };
     if (resumed === 'conflict') {
       return { outcome: 'deferred', attempts: event.repairAttemptCount, event };
     }
@@ -557,6 +547,7 @@ export async function runAutoRepairAsync(
     const patch = resolveRepairConfigPatch(result.configPatch, event.profileId, configsRepo);
     if (patch) {
       const applied = await createRepairAttempt(event, nextAttempt, patch, result, { configsRepo, proposalsRepo });
+      if (applied === 'awaiting-human') return { outcome: 'awaiting-human', attempts: event.repairAttemptCount, event };
       if (applied === 'conflict') {
         // Nothing was mutated this tick (target vanished, or the live
         // value/revision drifted since it was last observed) — no strike

@@ -1,12 +1,12 @@
 import { Router } from 'express';
-import { requireAuth } from '../middleware/auth_middleware';
+import { requireAuth, authenticateIfPresent } from '../middleware/auth_middleware';
 import { env } from '../config/env';
 import { AgentDesignsController } from '../controllers/agentDesignsController';
 
 const router = Router();
 const controller = new AgentDesignsController();
 
-if (!env.agentLocal) router.use(requireAuth);
+router.use(env.agentLocal ? authenticateIfPresent : requireAuth);
 
 router.get('/', (req, res, next) => controller.list(req, res, next));
 // Folder routes precede /:id so "folders" is never read as a design id.

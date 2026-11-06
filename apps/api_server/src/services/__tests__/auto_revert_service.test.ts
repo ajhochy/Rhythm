@@ -1,36 +1,21 @@
 /**
- * D2.4 (#1434) — auto-revert with alert after failed repairs.
- *
- * CONTRACT TEST — must fail before implementation (module does not exist
- * yet), then pass once `../auto_revert_service` exists. See
- * docs/ai/contracts/issue-1434.json for the criterion mapping.
- *
- * Covers:
- *  - issue-1434-c1: all 3 repairs fail -> auto-revert -> profile restored to
- *    its pre-change state -> `reverted` recorded.
- *  - issue-1434-c2: CAS revert fails (the original proposal drifted away
- *    from `applied` during the repair loop) -> `revert_failed` recorded with
- *    conflict details, and the live profile is left untouched.
- *  - issue-1434-c3: the alert carries the full trail (original change, all 3
- *    repair attempts, revert outcome).
- *  - issue-1434-c4: no raw secrets in the alert payload.
- *  - issue-1434-c5 (sharp-edge pin): `AgentOrgProposal.beforeSnapshotJson`
- *    (the value-bearing snapshot this service restores from) is NEVER routed
- *    through `redactSecrets` — restoring a secret-shaped priorValue must
- *    reproduce it byte-exact, not a "[redacted]" placeholder. This pins the
- *    finding that `PostApplyEvent.preChangeSnapshotJson` (which IS redacted
- *    at write time) is deliberately NOT the restoration source.
- *  - issue-1434-c6 (security fix pin): a whole-field revert of a
- *    legacy-scope field (`allowedMcpsJson` / `allowedSkillsJson` /
- *    `corePermissionsJson`) is refused even after all 3 repairs are
-  *    exhausted — enforced by the shared `revertProposal` path. Without this,
-  *    auto-revert could silently clobber a later operator scope edit with no
-  *    human in the loop. The live config is asserted byte-for-byte unchanged.
+ * Original #1434 trail, concurrent edit, secret preimage and projection scenarios
+ * composed with explicit human rollback. Exhausted/legacy histories remain held
+ * with exact audit evidence and untouched targets, never inferred actor authority.
+ * Current scalar fixtures exercise actual signed rollback CAS, canonical files,
+ * projection compensation, fresh review retry and byte-exact secret restoration.
+ * Historical repair-chain restoration is not represented as a supported adapter.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
 
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { createOrgProposalApplicationHuman, type OrgProposalApplicationHuman } from '../../__tests__/helpers/org_proposal_application_human';
+import { revertProposal } from '../org_proposal_apply';
+import { orgProposalRollbackView } from '../../security/org_proposal_rollback_authority';
 import { runMigrations } from '../../database/migrations';
 import { setDb } from '../../database/db';
 import { AgentConfigsRepository } from '../../repositories/agent_configs_repository';
@@ -43,6 +28,8 @@ let db: Database.Database;
 let configsRepo: AgentConfigsRepository;
 let proposalsRepo: AgentOrgProposalsRepository;
 let eventsRepo: PostApplyEventsRepository;
+let human: OrgProposalApplicationHuman | undefined;
+vi.mock('../opencode_engine', () => ({ opencodeClient: { isReady: false, reloadConfig: vi.fn(async () => true) } }));
 
 /** Mirrors auto_revert_service.ts's `fingerprintOf` — independent computation for exact-hash assertions. */
 function sha256Hex(material: string): string {
@@ -54,13 +41,15 @@ beforeEach(() => {
   db.pragma('foreign_keys = ON');
   runMigrations(db);
   setDb(db);
+  db.prepare('INSERT INTO users(id,name,email) VALUES(1,?,?)').run('Synthetic rollback human', 'rollback-human@fixture.invalid');
   configsRepo = new AgentConfigsRepository();
   proposalsRepo = new AgentOrgProposalsRepository(db);
   eventsRepo = new PostApplyEventsRepository(db);
 });
 
 afterEach(() => {
-  vi.restoreAllMocks();
+  human?.restore(); human = undefined;
+  vi.unstubAllEnvs(); vi.restoreAllMocks();
 });
 
 /**
@@ -204,15 +193,42 @@ async function seedCasProtectedRepairScenario(finalLiveModel = 'anthropic/claude
   return { event: event!, priorModel, appliedModel, repairIds };
 }
 
+/** Prepare exact canonical fixture bytes BEFORE the human review, never during restore. */
+async function prepareHumanRollback(profileId: string) {
+  const root = mkdtempSync(join(tmpdir(), 'automatic-held-manual-rollback-'));
+  vi.stubEnv('HOME', root); vi.stubEnv('VITEST', 'false'); vi.stubEnv('NODE_ENV', 'development');
+  for (const name of ['RHYTHM_QUALIFICATION_FIXTURE_MANIFEST', 'RHYTHM_OPENCODE_CONFIG_PATH', 'OPENCODE_CONFIG_DIR', 'MCP_ROLES_DIR', 'RHYTHM_MANAGED_SKILLS_DIR', 'RHYTHM_ORG_INSTRUCTIONS_FILE']) vi.stubEnv(name, '');
+  expect(homedir()).toBe(root);
+  const writer = await import('../opencode_agent_writer');
+  const snapshot = writer.readAgentProfileProjectionSnapshot(profileId);
+  const config = configsRepo.getById(profileId)!;
+  mkdirSync(dirname(snapshot.path), { recursive: true, mode: 0o700 });
+  writeFileSync(snapshot.path, writer.renderAgentProfileContents(config, null, writer.agentProfileRenderInputs(config)), { flag: 'wx', mode: 0o600 });
+  human ??= await createOrgProposalApplicationHuman(1, 'admin');
+  return snapshot.path;
+}
+async function currentScalarScenario(id = 'manual-current') {
+  const profileId = `profile-${id}`;
+  configsRepo.insert({ id: profileId, label: 'Current scalar rollback', icon: 'x', isAgent: true, systemPrompt: 'NEW' });
+  const proposal = await proposalsRepo.createAsync({ id, kind: 'refine-config', risk: 'high', status: 'measuring', title: 'Current scalar rollback', ownerUserId: 1,
+    targetRef: `agent_config:${profileId}`, changeJson: JSON.stringify({ configPatch: { agentConfigId: profileId, field: 'system_prompt', value: 'NEW' } }),
+    beforeSnapshotJson: JSON.stringify({ agentConfigId: profileId, field: 'system_prompt', priorValue: 'OLD', expectedAppliedValue: 'NEW' }) });
+  await eventsRepo.createAsync({ proposalId: id, profileId, changeType: 'prompt', preChangeSnapshotJson: '{}', monitoringWindowStart: '2026-08-19T00:00:00Z', monitoringWindowEnd: '2026-08-19T01:00:00Z' });
+  const event = (await eventsRepo.updateStatusAsync(id, { guardrailStatus: 'tripped' }))!;
+  const file = await prepareHumanRollback(profileId);
+  return { proposal, event, profileId, file };
+}
+
 describe('D2.4 runAutoRevertAsync', () => {
-  it('CAS override (second pass): reverts past a whole repair chain, anchoring on the LAST repair\'s own applied value', async () => {
-    const { event, priorModel } = await seedCasProtectedRepairScenario();
+  it('CAS override (second pass): an exhausted repair chain is held without guessing current human rollback authority', async () => {
+    const { event } = await seedCasProtectedRepairScenario();
+    const before = configsRepo.getById('profile-cas');
 
     const result = await runAutoRevertAsync(event, {});
 
-    expect(result.outcome).toBe('reverted');
+    expect(result.outcome).toBe('awaiting-human');
     const restored = configsRepo.getById('profile-cas');
-    expect(`${restored?.modelProvider}/${restored?.modelId}`).toBe(priorModel);
+    expect(restored).toEqual(before);
   });
 
   it('CAS override (second pass): a genuine concurrent edit AFTER the repair chain is detected and refused, never overwritten', async () => {
@@ -224,120 +240,70 @@ describe('D2.4 runAutoRevertAsync', () => {
 
     const result = await runAutoRevertAsync(event, {});
 
-    expect(result.outcome).toBe('revert_failed');
-    expect(result.conflict?.reason).toBe('revert-conflict');
+    expect(result.outcome).toBe('awaiting-human');
+    expect(result.conflict?.reason).toBe('human-approval-required');
     const untouched = configsRepo.getById('profile-cas');
     expect(`${untouched?.modelProvider}/${untouched?.modelId}`).toBe('openai/human-edit');
   });
 
 
-  it('finding #3: a config-field revert that lands in the DB but whose profile-file projection is blocked never marks the proposal reverted (never reverted+revert_failed); a retry that projects cleanly then settles without re-writing', async () => {
-    const writer = await import('../../services/opencode_agent_writer');
-    const writeSpy = vi.spyOn(writer, 'writeAgentProfileFile');
-    writeSpy.mockReturnValueOnce('blocked');
-
-    configsRepo.insert({
-      id: 'profile-gate',
-      label: 'Profile gate',
-      icon: 'x',
-      isAgent: true,
-      systemPrompt: 'Safely verify configuration changes.',
-      modelProvider: 'anthropic',
-      modelId: 'claude-opus',
-    });
-    await proposalsRepo.createAsync({
-      id: 'proposal-gate',
-      kind: 'refine-config',
-      risk: 'high',
-      status: 'applied',
-      title: 'Swap model for profile-gate',
-      targetRef: 'agent_config:profile-gate',
-      changeJson: JSON.stringify({
-        configPatch: { agentConfigId: 'profile-gate', field: 'model', value: 'anthropic/claude-opus' },
-      }),
-      beforeSnapshotJson: JSON.stringify({
-        agentConfigId: 'profile-gate',
-        field: 'model',
-        priorValue: 'anthropic/claude-haiku',
-        expectedAppliedValue: 'anthropic/claude-opus',
-      }),
-    });
-    await eventsRepo.createAsync({
-      proposalId: 'proposal-gate',
-      profileId: 'profile-gate',
-      changeType: 'prompt',
-      preChangeSnapshotJson: '{}',
-      monitoringWindowStart: '2026-08-19T00:00:00.000Z',
-      monitoringWindowEnd: '2026-08-19T01:00:00.000Z',
-    });
-    await eventsRepo.updateStatusAsync('proposal-gate', { guardrailStatus: 'tripped' });
-    const event = await eventsRepo.findByProposalIdAsync('proposal-gate');
-
-    const first = await runAutoRevertAsync(event!, {});
-    expect(first.outcome).toBe('revert_failed');
-    expect(first.conflict?.reason).toBe('revert-conflict');
-    // The DB half of the restore DID land...
-    const afterFirstConfig = configsRepo.getById('profile-gate');
-    expect(`${afterFirstConfig?.modelProvider}/${afterFirstConfig?.modelId}`).toBe('anthropic/claude-haiku');
-    // ...but the proposal must NOT be terminal — never 'reverted' at the same
-    // time the event says 'revert_failed'.
-    const afterFirstProposal = await proposalsRepo.findByIdAsync('proposal-gate');
-    expect(afterFirstProposal?.status).toBe('measuring');
-    expect(first.event.revertStatus).toBe('revert_failed');
-
-    const revisionAfterFirst = afterFirstConfig?.revision;
-    writeSpy.mockReturnValueOnce('written');
-    const second = await runAutoRevertAsync(first.event, {});
-    expect(second.outcome).toBe('reverted');
-    expect(configsRepo.getById('profile-gate')?.revision).toBe(revisionAfterFirst);
-    expect((await proposalsRepo.findByIdAsync('proposal-gate'))?.status).toBe('reverted');
-    expect(second.event.revertStatus).toBe('reverted');
+  it('finding #3: held automation never projects; signed manual rollback compensates a blocked projection and requires a fresh signed retry', async () => {
+    const { event, proposal, profileId, file } = await currentScalarScenario();
+    const before = configsRepo.getById(profileId), bytes = readFileSync(file);
+    const held = await runAutoRevertAsync(event, {});
+    expect(held.outcome).toBe('awaiting-human'); expect(configsRepo.getById(profileId)).toEqual(before);
+    expect(readFileSync(file)).toEqual(bytes);
+    const writer = await import('../opencode_agent_writer');
+    const projection = vi.spyOn(writer, 'compareAndSetAgentProfileProjection').mockImplementationOnce(() => ({ status: 'blocked' }));
+    const token = await human!.rollbackAuthority(proposal);
+    expect(await revertProposal(proposal, { rollbackAuthority: token })).toBe('conflict');
+    expect(projection).toHaveBeenCalledTimes(1);
+    expect(configsRepo.getById(profileId)?.systemPrompt).toBe('NEW');
+    expect((await proposalsRepo.findByIdAsync(proposal.id))?.status).toBe('measuring');
+    expect(readFileSync(file)).toEqual(bytes);
+    const current = (await proposalsRepo.findByIdAsync(proposal.id))!;
+    const revisionBeforeRetry = configsRepo.getById(profileId)!.revision;
+    expect(await revertProposal(current, { rollbackAuthority: await human!.rollbackAuthority(current) })).toBe('reverted');
+    expect(configsRepo.getById(profileId)?.revision).toBe(revisionBeforeRetry + 1);
+    expect(configsRepo.getById(profileId)?.systemPrompt).toBe('OLD');
+    expect(readFileSync(file, 'utf8')).toContain('OLD');
   });
 
-  it('all 3 repairs fail: reverts the original proposal and restores the profile to its pre-change state', async () => {
-    const { event, priorModel } = await seedExhaustedRepairScenario();
+  it('all 3 repairs fail: holds legacy restoration and preserves the last repair value and full trail', async () => {
+    const { event, lastRepairModel } = await seedExhaustedRepairScenario();
+    const before = configsRepo.getById('profile-1');
 
     const result = await runAutoRevertAsync(event, {});
 
-    expect(result.outcome).toBe('reverted');
-    expect(result.event.revertStatus).toBe('reverted');
+    expect(result.outcome).toBe('awaiting-human');
+    expect(result.event.revertStatus).toBe('revert_failed');
 
     const restored = configsRepo.getById('profile-1');
-    expect(`${restored?.modelProvider}/${restored?.modelId}`).toBe(priorModel);
+    expect(`${restored?.modelProvider}/${restored?.modelId}`).toBe(lastRepairModel);
+    expect(restored).toEqual(before);
 
     const originalProposal = await proposalsRepo.findByIdAsync('proposal-original');
-    expect(originalProposal?.status).toBe('reverted');
-
-    const persisted = await eventsRepo.findByProposalIdAsync('proposal-original');
-    expect(persisted?.revertStatus).toBe('reverted');
-  });
-
-  it('proposal CAS race: records proposal-cas-conflict, leaves the live profile byte-exact, and persists the alert', async () => {
-    const { event } = await seedExhaustedRepairScenario();
-    const profileBefore = JSON.stringify(configsRepo.getById('profile-1'));
-    const originalUpdateStatusAsync = proposalsRepo.updateStatusAsync.bind(proposalsRepo);
-    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
-    vi.spyOn(proposalsRepo, 'updateStatusAsync').mockImplementationOnce(
-      async (proposalId, status, reason, expectedRevision) => {
-        const concurrentRepo = new AgentOrgProposalsRepository(db);
-        await concurrentRepo.updateStatusAsync(proposalId, 'measuring', undefined, expectedRevision);
-        return await originalUpdateStatusAsync(proposalId, status, reason, expectedRevision);
-      },
-    );
-
-    const result = await runAutoRevertAsync(event, { proposalsRepo, configsRepo, eventsRepo });
-
-    expect(result.outcome).toBe('revert_failed');
-    expect(result.conflict?.reason).toBe('proposal-cas-conflict');
-    expect(JSON.stringify(configsRepo.getById('profile-1'))).toBe(profileBefore);
+    expect(originalProposal?.status).toBe('applied');
 
     const persisted = await eventsRepo.findByProposalIdAsync('proposal-original');
     expect(persisted?.revertStatus).toBe('revert_failed');
-    expect(persisted?.alertPayloadJson).toBeTruthy();
+  });
+
+  it('proposal CAS race after an actual displayed human rollback decision leaves target/file untouched and retains the held alert', async () => {
+    const { event, proposal, profileId, file } = await currentScalarScenario('manual-race');
+    const before = configsRepo.getById(profileId), bytes = readFileSync(file);
+    const held = await runAutoRevertAsync(event, { proposalsRepo, configsRepo, eventsRepo });
+    expect(held.outcome).toBe('awaiting-human');
+    const authority = await human!.rollbackAuthority(proposal);
+    // Real durable competing proposal transition; no mock result or actor shortcut.
+    await proposalsRepo.updateStatusAsync(proposal.id, 'active', undefined, proposal.revision);
+    expect(await revertProposal(proposal, { rollbackAuthority: authority })).toBe('conflict');
+    expect(configsRepo.getById(profileId)).toEqual(before); expect(readFileSync(file)).toEqual(bytes);
+    const persisted = await eventsRepo.findByProposalIdAsync(proposal.id);
+    expect(persisted?.revertStatus).toBe('revert_failed');
     const alert = JSON.parse(persisted!.alertPayloadJson!);
     expect(alert.revert.outcome).toBe('revert_failed');
-    expect(alert.revert.conflict.reason).toBe('proposal-cas-conflict');
-    expect(warn).toHaveBeenCalledWith("[auto-revert] revert_failed for proposal 'proposal-original'");
+    expect(alert.revert.conflict.reason).toBe('human-approval-required');
   });
 
   it('generates an alert with the full trail: original change, all 3 repair attempts, and the revert outcome', async () => {
@@ -365,7 +331,8 @@ describe('D2.4 runAutoRevertAsync', () => {
         status: 'applied',
       });
     }
-    expect(alert.revert.outcome).toBe('reverted');
+    expect(alert.revert.outcome).toBe('revert_failed');
+    expect(alert.revert.conflict.reason).toBe('human-approval-required');
   });
 
   it('issue-1434 full-trail fingerprints: alert carries exact SHA-256 target/change fingerprints for the original and a field + value fingerprint for each repair, with no raw values', async () => {
@@ -439,11 +406,11 @@ describe('D2.4 runAutoRevertAsync', () => {
       id: 'proposal-secret',
       kind: 'refine-config',
       risk: 'high',
-      status: 'applied',
+      status: 'measuring',
       title: 'Swap prompt for profile-2',
       targetRef: 'agent_config:profile-2',
       changeJson: JSON.stringify({ configPatch: { agentConfigId: 'profile-2', field: 'system_prompt', value: 'current prompt' } }),
-      beforeSnapshotJson: JSON.stringify({ agentConfigId: 'profile-2', field: 'system_prompt', priorValue: secretPrompt }),
+      beforeSnapshotJson: JSON.stringify({ agentConfigId: 'profile-2', field: 'system_prompt', priorValue: secretPrompt, expectedAppliedValue: 'current prompt' }),
     });
     await eventsRepo.createAsync({
       proposalId: 'proposal-secret',
@@ -456,9 +423,15 @@ describe('D2.4 runAutoRevertAsync', () => {
     await eventsRepo.updateStatusAsync('proposal-secret', { guardrailStatus: 'tripped' });
     const event = await eventsRepo.findByProposalIdAsync('proposal-secret');
 
+    const file = await prepareHumanRollback('profile-2');
+    const bytes = readFileSync(file);
     const result = await runAutoRevertAsync(event!, {});
 
-    expect(result.outcome).toBe('reverted');
+    expect(result.outcome).toBe('awaiting-human');
+    expect(configsRepo.getById('profile-2')?.systemPrompt).toBe('current prompt');
+    expect(readFileSync(file)).toEqual(bytes);
+    const proposal = (await proposalsRepo.findByIdAsync('proposal-secret'))!;
+    expect(await revertProposal(proposal, { rollbackAuthority: await human!.rollbackAuthority(proposal) })).toBe('reverted');
     const restored = configsRepo.getById('profile-2');
     expect(restored?.systemPrompt).toBe(secretPrompt);
     expect(restored?.systemPrompt).not.toContain('[redacted]');
@@ -534,11 +507,11 @@ describe('D2.4 runAutoRevertAsync', () => {
 
     const result = await runAutoRevertAsync(event!, {});
 
-    expect(result.outcome).toBe('revert_failed');
+    expect(result.outcome).toBe('awaiting-human');
     expect(result.event.revertStatus).toBe('revert_failed');
     expect(result.conflict).toBeTruthy();
-    expect(JSON.stringify(result.conflict)).toMatch(/allowedSkillsJson/);
-    expect(JSON.stringify(result.conflict)).toMatch(/unsafe-legacy-scope/);
+    expect(result.conflict).toMatchObject({ reason: 'human-approval-required', adapterReason: 'rollback-proposal-not-restorable' });
+    expect(JSON.parse((await proposalsRepo.findByIdAsync('proposal-scope'))!.beforeSnapshotJson!)).toEqual({ agentConfigId: 'profile-3', field: 'allowedSkillsJson', priorValue: priorSkills });
 
     // The actual security property: the live config was NEVER touched — not
     // reverted to priorSkills, and not left partway through a write.

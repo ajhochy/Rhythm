@@ -1,3 +1,6 @@
+import {createBodyHumanFixture,type BodyHumanFixture} from './helpers/body_human_fixture';
+let humanFixture:BodyHumanFixture;
+vi.mock('../services/opencode_engine',()=>({opencodeClient:{isReady:false,hasOwnedEngine:false,reloadConfig:vi.fn(async()=>true),reloadSkills:vi.fn(async()=>[])}}));
 /**
  * CONTRACT TEST for issue #1082 — org-optimizer skill revert must NOT restore a
  * stale DB body over a user's on-disk edit.
@@ -13,7 +16,7 @@
  * revert restores the ON-DISK bytes, not the stale DB body.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { mkdtempSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
@@ -45,23 +48,8 @@ function makeDb() {
 let managedDir: string;
 let savedManagedDir: string | undefined;
 
-beforeEach(async () => {
-  managedDir = mkdtempSync(join(tmpdir(), 'rhythm-1082-'));
-  savedManagedDir = process.env.RHYTHM_MANAGED_SKILLS_DIR;
-  process.env.RHYTHM_MANAGED_SKILLS_DIR = managedDir;
-  setDb(makeDb());
-  resetProposalPluginsForTests();
-  const { registerAllProposalAppliers } = await import(
-    '../services/org_proposal_appliers_wiring'
-  );
-  registerAllProposalAppliers({ registerProposalApplier, registerProposalValidator });
-});
-
-afterEach(() => {
-  rmSync(managedDir, { recursive: true, force: true });
-  if (savedManagedDir === undefined) delete process.env.RHYTHM_MANAGED_SKILLS_DIR;
-  else process.env.RHYTHM_MANAGED_SKILLS_DIR = savedManagedDir;
-});
+beforeEach(async()=>{setDb(makeDb());resetProposalPluginsForTests();humanFixture=await createBodyHumanFixture();managedDir=humanFixture.managed;});
+afterEach(()=>{humanFixture.dispose();resetProposalPluginsForTests();vi.restoreAllMocks();});
 
 describe('#1082: revert restores the ON-DISK body, not the stale DB body', () => {
   it('snapshots the on-disk body at apply time and restores it on revert', async () => {
@@ -99,7 +87,7 @@ describe('#1082: revert restores the ON-DISK body, not the stale DB body', () =>
     });
 
     // Apply: the beforeSnapshotJson MUST carry the on-disk body, not the DB body.
-    const result = await applyProposal(proposal);
+    const result = await humanFixture.apply(proposal);
     expect(result.measurable).toBe(true);
     const snapshot = JSON.parse(result.beforeSnapshotJson!);
     expect(snapshot.priorBody).toBe(onDiskBody);
@@ -109,12 +97,8 @@ describe('#1082: revert restores the ON-DISK body, not the stale DB body', () =>
     expect(Buffer.from(snapshot.managedFileBytesBase64, 'base64')).toEqual(onDiskBytes);
 
     // Drive the real approve-flow persistence, then revert from the snapshot.
-    await proposalsRepo.updateStatusAsync(proposal.id, 'applied', {
-      beforeSnapshotJson: result.beforeSnapshotJson,
-      changeJson: result.changeJson,
-    });
-    const measuring = await proposalsRepo.updateStatusAsync(proposal.id, 'measuring');
-    const outcome = await revertProposal(measuring!);
+    const measuring = await proposalsRepo.findByIdAsync(proposal.id);expect(measuring?.status).toBe('measuring');
+    const outcome = await revertProposal(measuring!,{rollbackAuthority:await humanFixture.human.rollbackAuthority(measuring!)});
     expect(outcome).toBe('reverted');
 
     // The user's on-disk edit is preserved — NOT clobbered by the stale DB body.

@@ -82,7 +82,7 @@ afterEach(() => { setDb(prev); db.close(); delete process.env.AGENT_DECISION_CAP
 async function call(method: 'create' | 'update', body: Record<string, unknown>, id?: string) {
   let result: any; const next = vi.fn();
   const res: any = { status: vi.fn().mockReturnThis(), json: (value: any) => { result = value; } };
-  await controller[method]({ body, params: { id } } as any, res, next);
+  await controller[method]({ body, params: { id }, header: () => undefined } as any, res, next);
   expect(next.mock.calls).toEqual([]); return result;
 }
 it.each(['requested', 'profile', 'default'])('c11: %s account provenance reaches the plugin store', async source => {
@@ -123,7 +123,7 @@ it('explicit same-account pin fails truthfully when durable provenance insert fa
     { kind: 'route', model: 'anthropic/fake', provider: 'anthropic', effortRequested: 'low', effortApplied: 'low', accountId: account, accountSource: 'router', tierUsed: 4, reason: 'ok', degraded: false, applied: true, trace: [] });
   const spy = vi.spyOn((await import('../../services/decision/router_grid_attempts_repository')).RouterGridAttemptsRepository.prototype, 'append').mockRejectedValueOnce(new Error('synthetic durable insert failure'));
   const next = vi.fn(); const res: any = { status: vi.fn().mockReturnThis(), json: vi.fn() };
-  await controller.update({ body: { anthropicAccountId: account }, params: { id: row.id } } as any, res, next);
+  await controller.update({ body: { anthropicAccountId: account }, params: { id: row.id }, header: () => undefined } as any, res, next);
   expect(next).toHaveBeenCalledOnce(); expect(String(next.mock.calls[0][0]?.message)).toContain('synthetic durable insert failure');
   expect(isAutoAccountSession(row.id, 'anthropic')).toBe(false);
   expect(new AgentSessionsRepository().findById(row.id)?.anthropicAccountSource).toBe('pinned');

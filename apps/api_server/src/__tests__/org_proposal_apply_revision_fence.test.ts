@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { evaluationCanonicalJson, evaluationDigest } from '../services/org_evaluation_integrity';
 import { startTestServer } from './helpers/real_server';
+import { createOrgProposalRouteHuman, type OrgProposalRouteHuman } from './helpers/org_proposal_route_human';
 
 const timestamp = '2026-10-23T00:00:00.000Z';
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -15,6 +16,8 @@ let close: (() => Promise<void>) | undefined;
 let previousDb: ReturnType<typeof import('../database/db')['setDb']>;
 let profileId: string;
 let ownerUserId: number;
+let approvalHeaders: Record<string, string>;
+let humanProof: OrgProposalRouteHuman;
 
 async function createEvaluatedProposal() {
   const { AgentOrgProposalsRepository } = await import('../repositories/agent_org_proposals_repository');
@@ -82,21 +85,16 @@ beforeEach(async () => {
   ownerUserId = new UsersRepository().create({
     name: 'Revision fence owner', email: 'revision-fence@example.test', role: 'admin',
   }).id;
+  const { SessionsRepository } = await import('../repositories/sessions_repository');
+  humanProof = await createOrgProposalRouteHuman();
+  const ownerSession = await new SessionsRepository().createAsync(ownerUserId);
+  approvalHeaders = { Authorization: `Bearer ${ownerSession.token}`, ...humanProof.capabilityHeader };
   profileId = new AgentConfigsRepository().insert({
     label: 'Revision fence profile', icon: 'shield', modelProvider: 'anthropic',
     modelId: 'anthropic/original', allowedSkillsJson: '[]',
   }).id;
   const app = express();
   app.use(express.json());
-  app.use((req, _res, next) => {
-    if (req.header('x-revision-fence-owner')) {
-      req.auth = {
-        sessionToken: 'revision-fence-fixture',
-        user: { id: ownerUserId } as NonNullable<typeof req.auth>['user'],
-      };
-    }
-    next();
-  });
   app.use('/agent-org-proposals', orgProposalsRouter);
   app.use(errorHandler);
   ({ baseUrl, close } = await startTestServer(app));
@@ -104,6 +102,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await close?.();
+  humanProof?.restore();
   const { setDb } = await import('../database/db');
   const { resetProposalPluginsForTests } = await import('../services/org_proposal_apply_service');
   resetProposalPluginsForTests();
@@ -132,22 +131,32 @@ describe('proposal apply revision fence', () => {
 
     const headers = {
       'content-type': 'application/json',
-      'x-revision-fence-owner': String(ownerUserId),
+      ...approvalHeaders,
     };
+    const decision = await humanProof.displayedDecision(baseUrl, headers, fixture.proposal.id);
+    const pendingApproval = new AbortController();
+    const approvalDeadline = setTimeout(() => pendingApproval.abort(), 4_000);
     const approval = fetch(`${baseUrl}/agent-org-proposals/${fixture.proposal.id}/approve`, {
       method: 'POST',
+      signal: pendingApproval.signal,
       headers,
       body: JSON.stringify({
+        ...decision,
         expectedEvaluationId: 'revision-fence-job',
         originalHash: fixture.originalHash,
         finalCandidateHash: fixture.finalCandidateHash,
       }),
     });
-    await applierEntered;
     let released = false;
     try {
+      await Promise.race([
+        applierEntered,
+        approval.then((response) => {
+          throw new Error(`Approval finished before the fenced applier: HTTP ${response.status}`);
+        }),
+      ]);
       const revise = await fetch(`${baseUrl}/agent-org-proposals/${fixture.proposal.id}/revise`, {
-        method: 'POST', headers, body: JSON.stringify({ note: 'Keep the qualified target unchanged.' }),
+        method: 'POST', signal: pendingApproval.signal, headers, body: JSON.stringify({ note: 'Keep the qualified target unchanged.' }),
       });
       releaseApplier();
       released = true;
@@ -161,7 +170,9 @@ describe('proposal apply revision fence', () => {
       expect(db.prepare('SELECT count(*) AS count FROM org_proposal_revision_requests WHERE proposal_id = ?')
         .get(fixture.proposal.id)).toEqual({ count: 0 });
     } finally {
+      clearTimeout(approvalDeadline);
       if (!released) releaseApplier();
+      pendingApproval.abort();
       await approval.catch(() => undefined);
     }
   });

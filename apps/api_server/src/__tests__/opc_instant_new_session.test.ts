@@ -5,7 +5,8 @@
  * c4(server): createSession accepts empty name
  *
  * Wires the REAL bridge._relayEvent through a real DB + real session-map.
- * The ONLY fake is the SDK client shape (real SDK shape: EventSessionUpdated).
+ * The event source uses the real SDK shape (EventSessionUpdated); unrelated
+ * connect-time recovery uses empty fixture responses and never a real transport.
  *
  * Run with:
  *   cd apps/api_server && npx vitest run src/__tests__/opc_instant_new_session.test.ts
@@ -75,6 +76,19 @@ function injectClient(svc: OpencodeClientService, client: unknown) {
   (svc as unknown as Record<string, unknown>)['client'] = client;
 }
 
+/** These suites exercise real event parsing, not connect-time recovery.
+ * A v1 SDK event double does not intercept these raw-fetch/v2 side channels. */
+function inertRecoveryTransport(svc: OpencodeClientService) {
+  return {
+    questions: vi.spyOn(svc, 'listQuestions').mockResolvedValue([]),
+    permissions: vi.spyOn(svc, 'listPermissions').mockResolvedValue([]),
+    statuses: vi.spyOn(svc, 'getSessionStatuses').mockResolvedValue({}),
+    // Seal the unused global path as well; the assertions still require the
+    // REAL per-directory subscribeToEvents service and real bridge handlers.
+    global: vi.spyOn(svc, 'subscribeToGlobalEvents').mockResolvedValue(null),
+  };
+}
+
 /** Let the fire-and-forget _listen loop drain the async generator. */
 async function flush(): Promise<void> {
   for (let i = 0; i < 10; i++) {
@@ -87,28 +101,40 @@ const CWD = '/Users/test/project';
 describe('OPC-#710 — instant new session / auto-title', () => {
   let repo: AgentSessionsRepository;
   let db: Database.Database;
+  let previousDb: Database.Database | null;
+  let recovery: ReturnType<typeof inertRecoveryTransport>;
 
   beforeEach(() => {
     // OCU-29 (#1070) — this suite drives the REAL per-directory event.subscribe
     // path with an injected fake SDK client; pin the fallback flag so
     // streamSession uses /event (not the new consolidated /global/event).
-    process.env.RHYTHM_SSE_GLOBAL = '0';
+    vi.stubEnv('RHYTHM_SSE_GLOBAL', '0');
     broadcasts.length = 0;
     sessionUpdatedCalls.length = 0;
     sessionMap.clear();
     db = new Database(':memory:');
     db.pragma('foreign_keys = ON');
     runMigrations(db);
-    setDb(db);
+    previousDb = setDb(db);
     repo = new AgentSessionsRepository();
     service.ref = new OpencodeClientService();
+    recovery = inertRecoveryTransport(service.ref);
     streamBridge.dispose();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    // Abort/clear the real bridge's poll before draining finite fixture streams
+    // and restoring methods; no recovery callback may outlive this DB.
     streamBridge.dispose();
-    db.close();
-    delete process.env.RHYTHM_SSE_GLOBAL;
+    await flush();
+    try {
+      expect(recovery.global, 'legacy event fixture unexpectedly selected global transport').not.toHaveBeenCalled();
+    } finally {
+      setDb(previousDb);
+      db.close();
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    }
   });
 
   // c2: bridge session.updated -> updateName + broadcast

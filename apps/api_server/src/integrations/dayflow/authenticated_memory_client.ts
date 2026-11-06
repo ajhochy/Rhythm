@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { parseDayflowDeviceSourceProvenance } from '../../contracts/dayflow_coordinator_reader_contract';
 
 import { AgentMemoryRepository } from '../../repositories/agent_memory_repository';
 import {
@@ -21,7 +22,7 @@ function sameScope(
   left: ReturnType<DayflowPersistedQualificationAuthority['activeScope']>,
   right: ReturnType<DayflowPersistedQualificationAuthority['activeScope']>,
 ): boolean {
-  return !!left && !!right && left.scope.ownerUserId === right.scope.ownerUserId &&
+  return !!left && !!right && left.scope.deviceWide === right.scope.deviceWide && left.scope.ownerUserId === right.scope.ownerUserId &&
     left.scope.projectId === right.scope.projectId &&
     left.scope.namespace === right.scope.namespace &&
     left.scope.sourceInstance === right.scope.sourceInstance &&
@@ -71,10 +72,15 @@ export class AuthenticatedDayflowMemoryClient implements DayflowMemoryClient {
   ): Promise<DayflowCanonicalObservationReceipt> {
     const before = this.authority.activeScope();
     if (!before) throw new Error('Dayflow canonical import has no authenticated source consent.');
+    if (input.sourceProvenance && (!requireExisting || !before.scope.deviceWide)) throw new Error('Dayflow original source provenance requires existing-only device reattestation.');
+    const sourceProvenance = before.scope.deviceWide ? parseDayflowDeviceSourceProvenance(input.sourceProvenance ?? {
+      schemaVersion: 2, canonicalOwnerUserId: before.scope.ownerUserId, canonicalProjectId: before.scope.projectId,
+    }) : undefined;
+    const canonicalOwnerUserId = sourceProvenance?.canonicalOwnerUserId ?? before.scope.ownerUserId;
     const footnoteId = `dayflow_${createHash('sha256').update(input.sourceId).digest('hex').slice(0, 32)}`;
     const importer = this.dependencies.createOnly ?? createObservationIfAbsentInVault;
-    const index = this.dependencies.indexForOwner?.(before.scope.ownerUserId) ??
-      new MemoryIndexService(new AgentMemoryRepository(), before.scope.ownerUserId);
+    const index = this.dependencies.indexForOwner?.(canonicalOwnerUserId) ??
+      new MemoryIndexService(new AgentMemoryRepository(), canonicalOwnerUserId);
     const result = await importer({
       id: input.id,
       kind: 'context',
@@ -109,7 +115,7 @@ export class AuthenticatedDayflowMemoryClient implements DayflowMemoryClient {
     // owner or a broad memory search.
     const claim = this.dependencies.claimOwner ?? ((source: string, sourceId: string, ownerUserId: number) =>
       new AgentMemoryRepository().claimOwnerForSourceIfNull(source, sourceId, ownerUserId));
-    if (!(await claim('obsidian-memory', result.path, after.scope.ownerUserId))) {
+    if (!(await claim('obsidian-memory', result.path, canonicalOwnerUserId))) {
       throw new Error('Dayflow canonical owner binding is unavailable.');
     }
     if (!sameScope(before, this.authority.activeScope())) {
@@ -120,6 +126,7 @@ export class AuthenticatedDayflowMemoryClient implements DayflowMemoryClient {
       disposition: result.disposition,
       canonicalContentHash: result.canonicalContentHash,
       canonicalSourceKey: result.path,
+      ...(sourceProvenance ? { sourceProvenance } : {}),
     };
   }
 

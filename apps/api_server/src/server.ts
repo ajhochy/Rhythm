@@ -1,3 +1,4 @@
+import { canUseWorkspaceProject } from './security/workspace_project_access';
 import { loadQualificationFixtureAuthority } from './services/qualification_fixture_authority';
 import http from 'http';
 import path from 'path';
@@ -282,15 +283,13 @@ async function main() {
     const conversationWorkstreams = new AgentWorkstreamsRepository();
     const conversationJobs = new AgentBridgeJobsRepository(getDb());
     const conversationRepository = new CoordinatorConversationsRepository(getDb());
-    // Generic projects carry no owner column or membership ACL in this local
-    // schema. Do not treat catalog presence as access. The one additional C2
-    // proof is an explicit server-created fresh workspace receipt, which has
-    // an owner/key/profile provenance in this same store; it never claims an
-    // existing generic project or turns a caller path into authority.
+    // New local workspace rows use explicit owner/membership. Legacy rows retain
+    // the existing C2 receipt/session provenance proof without ownership inference.
     const ownerProjectAccess = (ownerUserId: number, projectId: string): boolean => {
       try {
         const project = conversationProjects.findById(projectId);
         if (!project || project.archivedAt !== null) return false;
+        if (project.ownerUserId != null) return canUseWorkspaceProject(project, ownerUserId, conversationProjects);
         if (conversationProjects.isCoordinatorOwnedBy(ownerUserId, projectId)) return true;
         return listAgentSessionsPage({
           scope: 'chats', projectId, ownerUserId, limit: 100,

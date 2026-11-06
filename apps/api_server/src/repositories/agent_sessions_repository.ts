@@ -1,3 +1,7 @@
+import { isDeepStrictEqual } from 'node:util';
+import { env } from '../config/env';
+import { workspaceArtifactAccess } from '../security/workspace_artifact_access';
+import { canReadWorkspaceSession } from '../security/workspace_project_access';
 import { getDb } from '../database/db';
 import { randomUUID } from 'node:crypto';
 import { AppError } from '../errors/app_error';
@@ -890,9 +894,49 @@ export class AgentSessionsRepository {
     const db = getDb();
     initializeMobileOpenCodeOwnershipSchema(db);
     db.transaction(() => {
+      let verifyAnchors: (() => void) | undefined;
+      const original = db.prepare('SELECT * FROM agent_sessions WHERE id=?').get(id) as Record<string, unknown> | undefined;
+      const oldSdk = typeof original?.sdk_session_id === 'string' ? original.sdk_session_id : null;
+      if (original && oldSdk && oldSdk !== sdkSessionId) {
+        const decision = workspaceArtifactAccess(db, { sessionId: id, projectId: original.project_id as string | null }, original.owner_user_id as number | undefined);
+        if (decision.privateScope) {
+          const designs = db.prepare('SELECT * FROM agent_designs WHERE session_id IN (?,?) ORDER BY id').all(oldSdk,id) as Array<Record<string,unknown>>;
+          const media = db.prepare('SELECT * FROM media_artifacts WHERE session IN (?,?) ORDER BY id').all(oldSdk,id) as Array<Record<string,unknown>>;
+          const linked = designs.some(row=>row.session_id===oldSdk) || media.some(row=>row.session===oldSdk);
+          if (linked) {
+            const association = db.prepare('SELECT id FROM agent_sessions WHERE id=? OR sdk_session_id=? LIMIT 2').all(oldSdk,oldSdk) as Array<{id:string}>;
+            if (!decision.allowed || association.length!==1 || association[0].id!==id) throw AppError.conflict('Private artifact session association is unavailable');
+            for (const row of media.filter(row=>row.session===oldSdk)) {
+              if (db.prepare('SELECT 1 FROM media_artifacts WHERE project=? AND session=? AND checksum=? AND id<>?').get(row.project,id,row.checksum,row.id)) throw AppError.conflict('Private artifact references conflict with the local session');
+            }
+            const assertRotationContext = (): void => {
+              if (env.dbClient !== 'sqlite' || getDb() !== db) throw AppError.conflict('Private artifact rotation context changed');
+              const current = workspaceArtifactAccess(db, { sessionId: id, projectId: original.project_id as string | null }, original.owner_user_id as number | undefined);
+              if (!current.privateScope || !current.allowed) throw AppError.conflict('Private artifact rotation access changed');
+            };
+            const expectedDesigns = designs.map(row=>row.session_id===oldSdk?{...row,session_id:id}:row);
+            const expectedMedia = media.map(row=>row.session===oldSdk?{...row,session:id}:row);
+            const referencesCurrent = (): boolean =>
+              isDeepStrictEqual(db.prepare('SELECT * FROM agent_designs WHERE session_id IN (?,?) ORDER BY id').all(oldSdk,id),expectedDesigns) &&
+              isDeepStrictEqual(db.prepare('SELECT * FROM media_artifacts WHERE session IN (?,?) ORDER BY id').all(oldSdk,id),expectedMedia);
+            assertRotationContext();
+            db.prepare('UPDATE agent_designs SET session_id=? WHERE session_id=?').run(id,oldSdk);
+            assertRotationContext();
+            db.prepare('UPDATE media_artifacts SET session=? WHERE session=?').run(id,oldSdk);
+            assertRotationContext();
+            if (!referencesCurrent() || !isDeepStrictEqual(db.prepare('SELECT * FROM agent_sessions WHERE id=?').get(id),original)) throw AppError.conflict('Private artifact binding changed during session rotation');
+            const expectedSession = { ...original, sdk_session_id: sdkSessionId, updated_at: now };
+            verifyAnchors = () => {
+              assertRotationContext();
+              if (!referencesCurrent() || !isDeepStrictEqual(db.prepare('SELECT * FROM agent_sessions WHERE id=?').get(id),expectedSession)) throw AppError.conflict('Private artifact binding changed during session rotation');
+            };
+          }
+        }
+      }
       db.prepare(
         `UPDATE agent_sessions SET sdk_session_id = ?, updated_at = ? WHERE id = ?`,
       ).run(sdkSessionId, now, id);
+      verifyAnchors?.();
       appendRelayUpsert(db, 'agent_sessions', id);
       this.upsertMobileOwnershipForPersistedSession(
         db,
@@ -901,7 +945,7 @@ export class AgentSessionsRepository {
         now,
       );
       const parentRow = this.findParentScopeBySdkSessionId(db, sdkSessionId);
-      if (!parentRow) return;
+      if (!parentRow) { verifyAnchors?.(); return; }
       const pendingChildren = db
         .prepare(
           `SELECT child_sdk_session_id, parent_sdk_session_id, title, cwd,
@@ -926,6 +970,7 @@ export class AgentSessionsRepository {
             WHERE child_sdk_session_id = ?`,
         ).run(pending.child_sdk_session_id);
       }
+      verifyAnchors?.();
     })();
   }
 
@@ -1232,10 +1277,22 @@ export class AgentSessionsRepository {
     return rows.map(rowToModel);
   }
 
+  /** Retain the only durable private design/media owner/project authorization link. */
+  assertPrivateArtifactDeletionAllowed(id: string): void {
+    const session = this.findById(id);
+    if (!session || canReadWorkspaceSession(session, undefined)) return;
+    const db = getDb();
+    const ids = [session.id, session.sdkSessionId];
+    const referenced = db.prepare('SELECT 1 FROM agent_designs WHERE session_id IN (?,?) LIMIT 1').get(...ids) ||
+      db.prepare('SELECT 1 FROM media_artifacts WHERE session IN (?,?) LIMIT 1').get(...ids);
+    if (referenced) throw AppError.conflict('Remove the private session artifact records before deleting its authorization link');
+  }
+
   deleteById(id: string): number {
     const db = getDb();
     initializeMobileOpenCodeOwnershipSchema(db);
     return db.transaction(() => {
+      this.assertPrivateArtifactDeletionAllowed(id);
       const session = db.prepare(
         `SELECT sdk_session_id, owner_user_id, project_id
            FROM agent_sessions
@@ -1527,6 +1584,8 @@ export class AgentSessionsRepository {
       const rows = db
         .prepare(`SELECT id FROM agent_sessions WHERE status = 'closed' AND created_at < ?`)
         .all(cutoffIso) as Array<{ id: string }>;
+      // Preflight the entire set before any deletion: no partial count or quiet skip.
+      for (const row of rows) this.assertPrivateArtifactDeletionAllowed(row.id);
       const changes = db
         .prepare(`DELETE FROM agent_sessions WHERE status = 'closed' AND created_at < ?`)
         .run(cutoffIso).changes;

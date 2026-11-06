@@ -1397,6 +1397,17 @@ export function runMigrations(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_projects_archived ON projects(archived_at);
   `);
+  // Only new external creations receive an owner. NULL legacy rows retain their prior behavior.
+  const workspaceProjectCols = (db.pragma('table_info(projects)') as { name: string }[]).map(c => c.name);
+  if (!workspaceProjectCols.includes('owner_user_id')) db.exec('ALTER TABLE projects ADD COLUMN owner_user_id INTEGER REFERENCES users(id)');
+  db.exec(`CREATE TABLE IF NOT EXISTS workspace_project_members (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (project_id,user_id)
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_private_active_cwd ON projects(cwd)
+    WHERE archived_at IS NULL AND owner_user_id IS NOT NULL;`);
+
   // C2 fresh coordinator setup is the one explicit way to establish project
   // provenance without adopting a generic catalog row or hunting a chat. The
   // fields are additive; NULL continues to mean an ordinary unproved project.

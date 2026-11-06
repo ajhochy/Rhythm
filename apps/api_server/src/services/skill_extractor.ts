@@ -4,8 +4,8 @@
  * Background auto-extraction of a DRAFT skill from a rich agent session.
  * Mirrors Odysseus `services/memory/skill_extractor.py`: when an agent run was
  * non-trivial (>= 2 rounds), ask a cheap LLM to distill the approach into a
- * reusable computer procedure and persist it to the shared agent_skills store
- * as a `draft` for later human review.
+ * reusable procedure and retain its bytes in an owned proposal for human review.
+ * No engine-scanned file or skill retrieval row is created.
  *
  * Design constraints (see issue P2-1):
  *  • isTestEnv() short-circuits to null with ZERO LLM/DB side effects (mirrors
@@ -14,7 +14,7 @@
  *    local-SQLite-only, never synced to production.
  *  • NEVER throws — the P2-2 caller is fire-and-forget and depends on this.
  *  • Conservative: confidence floor 0.6, dedup by title, null for non-reusable.
- *  • Shared skills (no owner scoping).
+ *  • Candidate ownership comes from the immutable source session; unknown owners defer.
  *
  * OQ-3 (rounds/tools signal): agent_session_messages stores plain role+text
  * rows (role ∈ 'input' | 'output' | 'system') — the base schema has no
@@ -36,14 +36,11 @@ import { AgentSkillsRepository } from '../repositories/agent_skills_repository';
 import { AgentConfigsRepository } from '../repositories/agent_configs_repository';
 import { AgentSessionMessagesRepository } from '../repositories/agent_session_messages_repository';
 import { AgentSessionsRepository } from '../repositories/agent_sessions_repository';
-import { refineExistingSkill, type RefineCandidate } from './skill_refiner';
-import { tryAutoWireLibrarySkill } from './skill_reuse';
+import { refineExistingSkill, queueSkillReviewCandidate, type RefineCandidate } from './skill_refiner';
+import { findAdequateLibraryMatch } from './skill_reuse';
+import { AgentOrgProposalsRepository } from '../repositories/agent_org_proposals_repository';
+import { createHash } from 'node:crypto';
 import { AgentCapabilityGapsRepository } from '../repositories/agent_capability_gaps_repository';
-import {
-  draftSkillExists,
-  managedSkillsRoot,
-  writeDraftManagedSkill,
-} from './rhythm_managed_skills';
 import { checkLearningSessionEligibility } from './learning_session_eligibility';
 import type { AgentSkill } from '../models/agent_skill';
 
@@ -396,7 +393,7 @@ function resolveExtractingAgentConfigId(sessionId: string): string | null {
     const session = sessions.findById(sessionId);
     if (!session) return null;
     const configs = new AgentConfigsRepository();
-    for (const candidate of [session.mcpRole, session.agentKind]) {
+    for (const candidate of [session.profileId, session.mcpRole, session.agentKind]) {
       if (typeof candidate !== 'string') continue;
       const trimmed = candidate.trim();
       if (!trimmed) continue;
@@ -408,74 +405,31 @@ function resolveExtractingAgentConfigId(sessionId: string): string | null {
   return null;
 }
 
-/**
- * #949 — Append the draft skill name to the extracting agent's
- * allowedSkillsJson. Skips (returns false) when the agent is unrestricted
- * (allowedSkillsJson === null) — the draft is already loadable to an
- * unrestricted agent and writing a single-element array would WRONGLY lock it
- * down to only the draft. Also skips when the name is already present or no
- * profile can be attributed to the session. Returns true when a bind was
- * written.
- */
-async function autoBindDraftToExtractingAgent(sessionId: string, skillName: string): Promise<boolean> {
-  const agentConfigId = resolveExtractingAgentConfigId(sessionId);
-  if (!agentConfigId) return false;
-
-  const configs = new AgentConfigsRepository();
-  const config = configs.getById(agentConfigId);
-  if (!config) return false;
-
-  // null = unrestricted → draft already loadable; do NOT lock down.
-  if (config.allowedSkillsJson === null) return false;
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(config.allowedSkillsJson);
-  } catch {
-    // Malformed existing value — leave it alone (normalize path will deny-all).
-    return false;
-  }
-  if (!Array.isArray(parsed)) return false;
-
-  const skills = parsed.filter((e): e is string => typeof e === 'string' && e.trim().length > 0);
-  const cleanName = skillName.trim();
-  if (!cleanName) return false;
-  if (skills.includes(cleanName)) return false; // already bound
-
-  skills.push(cleanName);
-  configs.update(agentConfigId, { allowedSkillsJson: JSON.stringify(skills) });
-  return true;
+/** Queue an exact scope delta for human review; never bind from model judgment. */
+async function queueLibrarySkillReuse(sessionId: string, intent: RefineCandidate): Promise<{ skillName: string } | null> {
+  const source = new AgentSessionsRepository().findById(sessionId);
+  if (source?.ownerUserId == null) return null;
+  const configId = resolveExtractingAgentConfigId(sessionId);
+  const config = configId ? new AgentConfigsRepository().getById(configId) : null;
+  if (!config || config.allowedSkillsJson == null) return null;
+  let current: unknown;
+  try { current = JSON.parse(config.allowedSkillsJson); } catch { return null; }
+  if (!Array.isArray(current) || !current.every(value => typeof value === 'string')) return null;
+  const match = findAdequateLibraryMatch(intent);
+  if (!match || current.includes(match.name)) return null;
+  const change = { agentConfigId: config.id, field: 'allowedSkillsJson', add: [match.name] };
+  const key = createHash('sha256').update(JSON.stringify({ owner: source.ownerUserId, change, prior: config.allowedSkillsJson })).digest('hex');
+  await new AgentOrgProposalsRepository().createAsync({ kind: 'broaden-scope', risk: 'high', status: 'proposed',
+    ownerUserId: source.ownerUserId, title: `Use existing skill '${match.name}'`, targetRef: `agent_config:${config.id}`,
+    changeJson: JSON.stringify(change), dedupKey: `human-skill-reuse:${key}`,
+    provenanceJson: JSON.stringify({ source: 'automatic-skill-reuse', humanReviewRequired: true,
+      sourceSessionId: source.id, expectedSourceOwnerUserId: source.ownerUserId, expectedSourceConfigId: config.id,
+      expectedTargetRevision: config.revision ?? 0, expectedPriorValue: config.allowedSkillsJson }),
+  });
+  return { skillName: match.name };
 }
 
-/**
- * #949 — Fire-and-forget trigger of the engine's skill reload so a freshly-
- * written draft is discoverable without a restart. Reuses the Unify-2
- * OpencodeClientService.reloadSkills pattern. Lazy-imported to keep the
- * extractor's hot path free of the opencode client. Never throws.
- */
-async function triggerSkillReload(): Promise<void> {
-  try {
-    const { opencodeClient } = await import('./opencode_engine');
-    // The fork's /skill/reload `directory` param keys the ENGINE INSTANCE
-    // (per-directory InstanceState = session cwd), NOT the skills path.
-    // Passing managedSkillsRoot() invalidated an instance no session runs in,
-    // so fresh drafts stayed invisible until an unrelated /system/refresh.
-    // Argless = homedir(), the instance sessions actually use (#949 live).
-    await opencodeClient.reloadSkills();
-  } catch (err) {
-    // Non-fatal: the draft file exists on disk and will be discovered on next
-    // engine restart even if this reload fails.
-    logger.warn(`[skill-extract] skill reload failed (non-fatal): ${String(err)}`);
-  }
-}
-
-/**
- * Distill a DRAFT skill from a session's recent messages. Returns the created
- * AgentSkill on success, or null in every other case (test env, postgres, too
- * few rounds, model declined, low confidence, duplicate title, any error).
- *
- * NEVER throws.
- */
+/** Distill a quarantined, owned review candidate. A queued proposal returns null. */
 export async function distillFromSession(
   sessionId: string,
   opts?: DistillOptions,
@@ -603,9 +557,9 @@ export async function distillFromSession(
     const refineSource = source === 'teacher-escalation' ? 'teacher-refined' : 'auto-refined';
     const outcome = await refineExistingSkill(
       { title, description, steps, tags, confidence },
-      { repo, source: refineSource },
+      { repo, source: refineSource, sourceSessionId: sessionId },
     );
-    if (outcome === 'revised') {
+    if (outcome === 'proposed' || outcome === 'revised') {
       // Existing skill improved in place — do NOT also create a new draft.
       return null;
     }
@@ -634,7 +588,7 @@ export async function distillFromSession(
       confidence,
     };
     try {
-      const wired = await tryAutoWireLibrarySkill(sessionId, intentCandidate);
+      const wired = await queueLibrarySkillReuse(sessionId, intentCandidate);
       if (wired) {
         logger.info(
           `[skill-extract] '${title}' covered by library skill '${wired.skillName}' — auto-wired, no draft`,
@@ -678,82 +632,11 @@ export async function distillFromSession(
       logger.warn(`[skill-extract] capability-gap emit failed for '${title}' (non-fatal): ${String(gapErr)}`);
     }
 
-    // #949 — Harvest directly to a draft SKILL.md file under the Rhythm-managed
-    // skills drafts namespace (instead of a DB row). The engine scans the
-    // managed dir, so the draft is immediately discoverable by GET /opencode/skills
-    // and visible in the Flutter Skills UI. See decision doc
-    // 2026-07-08-harvest-to-file-autobind.md.
-    const skillName = skillNameFromTitle(title);
-    if (draftSkillExists(skillName)) {
-      logger.info(`[skill-extract] draft '${skillName}' already exists on disk — dup skipped`);
-      return null;
-    }
-
-    const body = renderDraftBody(title, description, steps);
-    const extractedAt = new Date().toISOString();
-    let draftLocation: string;
-    try {
-      draftLocation = writeDraftManagedSkill({
-        name: skillName,
-        description: description ?? title,
-        body,
-        sourceSessionId: sessionId,
-        confidence,
-        provenance: source,
-        extractedAt,
-      });
-    } catch (writeErr) {
-      // ContextInjectionBlockedError, InvalidSkillNameError, or fs error.
-      logger.warn(`[skill-extract] draft write failed for '${skillName}' (non-fatal): ${String(writeErr)}`);
-      return null;
-    }
-    logger.info(`[skill-extract] drafted skill '${skillName}' at ${draftLocation}`);
-
-    // #949 — Auto-bind the draft to the agent whose session produced it, so it
-    // gets exercised in that agent's next real session before human review.
-    // Skip silently when the agent is unrestricted (allowedSkillsJson === null)
-    // — the draft is already loadable to an unrestricted agent, and writing a
-    // single-element array would WRONGLY lock it down to only the draft.
-    try {
-      const bound = await autoBindDraftToExtractingAgent(sessionId, skillName);
-      if (bound) {
-        logger.info(`[skill-extract] auto-bound draft '${skillName}' to extracting agent`);
-      }
-    } catch (bindErr) {
-      // Non-fatal: the draft file exists and is loadable regardless of binding.
-      logger.warn(`[skill-extract] auto-bind failed for '${skillName}' (non-fatal): ${String(bindErr)}`);
-    }
-
-    // #949 — Trigger a skill reload so the engine picks up the new draft file
-    // without a restart. Reuses the Unify-2 reloadSkills pattern. Fire-and-
-    // forget: the draft is already on disk; reload just makes it visible sooner.
-    void triggerSkillReload();
-
-    return {
-      id: skillName,
-      title,
-      whenToUse: null,
-      description,
-      steps,
-      tags,
-      stepsJson: steps ? JSON.stringify(steps) : null,
-      tagsJson: tags ? JSON.stringify(tags) : null,
-      body: null,
-      confidence,
-      status: 'draft',
-      source: 'harvested',
-      uses: 0,
-      version: 1,
-      appliedForName: null,
-      baseVersion: null,
-      originLocation: draftLocation,
-      isExternal: 0,
-      baselineScore: null,
-      postScore: null,
-      measureReason: null,
-      createdAt: extractedAt,
-      updatedAt: extractedAt,
-    };
+    await queueSkillReviewCandidate({ name: skillNameFromTitle(title),
+      body: renderDraftBody(title, description, steps), description, confidence,
+      sourceSessionId: sessionId, source });
+    // A queued candidate is not a live skill, sidecar row or successful apply.
+    return null;
   } catch (err) {
     // NEVER throw — fire-and-forget caller (P2-2) depends on this.
     logger.warn(`[skill-extract] FAILED (non-fatal): ${String(err)}`);

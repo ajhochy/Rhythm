@@ -38,7 +38,9 @@ const transcriptSource = compile(new URL('../src/components/Transcript.tsx', imp
   .replace('function RichBlock(', 'export function RichBlock(');
 const renderer = await import(dataModule(transcriptSource));
 
-const sessionsUrl = dataModule(compile(new URL('../src/gateway/sessions.ts', import.meta.url)));
+const workspaceAccessUrl = dataModule(compile(new URL('../src/gateway/workspace-access.ts', import.meta.url)));
+const sessionsUrl = dataModule(compile(new URL('../src/gateway/sessions.ts', import.meta.url))
+  .replace("from './workspace-access'", `from '${workspaceAccessUrl}'`));
 const reducerSource = compile(new URL('../src/gateway/transcript-reducer.ts', import.meta.url))
   .replace("from './sessions'", `from '${sessionsUrl}'`);
 const reducer = await import(dataModule(reducerSource));

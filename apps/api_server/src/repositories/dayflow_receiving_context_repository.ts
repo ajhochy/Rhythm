@@ -1,7 +1,9 @@
+import { canReadWorkspaceSession } from '../security/workspace_project_access';
 import type Database from 'better-sqlite3';
 
 import {
   parseDayflowCanonicalSourceKey,
+  parseDayflowDeviceSourceProvenance,
   sameDayflowQualifiedEvidenceCandidate,
   type DayflowQualifiedEvidenceCandidate,
 } from '../contracts/dayflow_coordinator_reader_contract';
@@ -131,7 +133,8 @@ function exactRecord(value: unknown, keys: readonly string[]): Record<string, un
 }
 
 function parseCandidate(value: unknown): DayflowQualifiedEvidenceCandidate {
-  const raw = exactRecord(value, ['reference', 'canonicalContentHash', 'contentHash', 'canonicalSourceKey']);
+  const device = !!value && typeof value === 'object' && Object.prototype.hasOwnProperty.call(value, 'sourceProvenance');
+  const raw = exactRecord(value, ['reference', 'canonicalContentHash', 'contentHash', 'canonicalSourceKey', ...(device ? ['sourceProvenance'] : [])]);
   if (typeof raw.canonicalContentHash !== 'string' || !HASH.test(raw.canonicalContentHash) ||
       typeof raw.contentHash !== 'string' || !HASH.test(raw.contentHash)) {
     throw new Error('dayflow manifest malformed');
@@ -141,6 +144,7 @@ function parseCandidate(value: unknown): DayflowQualifiedEvidenceCandidate {
     canonicalContentHash: raw.canonicalContentHash,
     contentHash: raw.contentHash,
     canonicalSourceKey: parseDayflowCanonicalSourceKey(raw.canonicalSourceKey),
+    ...(device ? { sourceProvenance: parseDayflowDeviceSourceProvenance(raw.sourceProvenance) } : {}),
   };
 }
 
@@ -245,6 +249,7 @@ export class DayflowReceivingContextRepository {
           typeof row.cwd !== 'string' || row.cwd.length === 0 || row.cwd.length > 4096 ||
           row.is_system !== 0 || row.category !== 'chat' ||
           row.dayflow_context_nonreuse_code !== null || row.dayflow_context_nonreuse_at !== null) return null;
+      if (!canReadWorkspaceSession({ ownerUserId: row.owner_user_id, projectId: row.project_id, cwd: row.cwd }, Number(row.owner_user_id))) return null;
       return { ownerUserId: row.owner_user_id as number, projectId: row.project_id, directory: row.cwd };
     } catch {
       return null;
@@ -498,6 +503,7 @@ export class DayflowReceivingContextRepository {
           // typeof first: RegExp#test coerces null to the string 'null', which matches ID.
           row.cwd.length > 4096 || typeof row.id !== 'string' || !ID.test(row.id) || !ID.test(sdkSessionId)) return { kind: 'ambiguous' };
 
+      if (!canReadWorkspaceSession({ ownerUserId: row.owner_user_id, projectId: row.project_id, cwd: row.cwd }, row.owner_user_id ?? undefined)) return { kind: 'ambiguous' };
       // System runs (scheduled roots, their children, self-improvement) may lack an
       // owner; an interactive chat needs its owner and may only lack a project.
       // A present scheduled task id must be well formed. Ownerless interactive,
@@ -818,7 +824,8 @@ export class DayflowReceivingContextRepository {
       (row.outcome === 'pending' || row.outcome === 'accepted') &&
       row.session_owner_user_id === input.ownerUserId && row.session_project_id === input.projectId &&
       row.session_sdk_session_id === input.sdkSessionId && row.session_parent_session_id === null &&
-      row.session_is_system === 0 && row.session_category === 'chat';
+      row.session_is_system === 0 && row.session_category === 'chat' &&
+      canReadWorkspaceSession({ ownerUserId: row.session_owner_user_id, projectId: row.session_project_id, cwd: row.session_cwd ?? undefined }, input.ownerUserId);
   }
 
   private matchesStoredBinding(row: Row, input: DayflowReceivingBinding): boolean {

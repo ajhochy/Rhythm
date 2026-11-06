@@ -1,3 +1,4 @@
+import { deriveDayflowQualificationBinding } from '../integrations/dayflow/qualification_binding';
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -37,11 +38,13 @@ import {
 } from '../services/memoryVaultWriteService';
 
 const roots: string[] = [];
+const migratedServices: DayflowIntegrationService[] = [];
 const NOW = Date.parse('2026-10-04T12:00:00.000Z');
 const HASH_A = 'a'.repeat(64);
 const HASH_B = 'b'.repeat(64);
 
 afterEach(() => {
+  for(const service of migratedServices.splice(0))service.dispose();
   vi.useRealTimers();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -522,11 +525,19 @@ describe('qualified Dayflow producer', () => {
         };
       },
     });
-    const service = new DayflowIntegrationService({
+    const build = () => { const owned = new DayflowIntegrationService({
       source: dayflowSource, memoryClient, ledger, configStore: store, now: () => now,
       qualificationAuthority: persistedAuthority, ...verifiedJournalBinding(dayflowSource),
-    });
+    }); migratedServices.push(owned);return owned; };
+    let service = build();
     service.grantAuthenticatedSourceConsent({ ownerUserId: 7, projectId: 'project:dayflow', authorizingSessionId: 'session:mixed-renewal' });
+    // This is the original account/project-scoped V1 recovery contract.
+    // Persist an actual legacy protocol record and reconstruct its reader;
+    // new device V2 unknown-pending custody refusals are covered separately.
+    service.dispose();
+    const consentConfig=store.read();expect(consentConfig.sourceConsent).toBeDefined();
+    store.write({...consentConfig,sourceConsent:{...consentConfig.sourceConsent!,schemaVersion:1}});
+    service=build();
     const initialPreview = await service.preview();
     const currentCandidate = initialPreview.candidates.find((candidate) => candidate.recordId === 'renew-current-scope')!;
     await service.commit(initialPreview.token, [currentCandidate.candidateId]);
@@ -929,7 +940,7 @@ describe('qualified Dayflow producer', () => {
     service.dispose();
   });
 
-  it('does not transfer a fenced canonical observation to a different explicit owner or project', async () => {
+  it('does not transfer a legacy fenced canonical observation to a different explicit owner or project', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW);
     const stage = root();
@@ -954,7 +965,12 @@ describe('qualified Dayflow producer', () => {
         };
       },
     });
-    const service = new DayflowIntegrationService({
+    const pinLegacyConsent = (ownerUserId: number, projectId: string, authorizingSessionId: string): void => {
+      const config = store.read(), binding = deriveDayflowQualificationBinding(config)!;
+      store.write({ ...config, sourceConsent: { schemaVersion: 1, ownerUserId, projectId, authorizingSessionId, ...binding, consentGeneration: `legacy:explicit:${ownerUserId}`, grantedAt: new Date(NOW).toISOString() } });
+    };
+    pinLegacyConsent(7, 'project:dayflow', 'session:initial-owner');
+    const build = () => new DayflowIntegrationService({
       source: dayflowSource,
       memoryClient,
       ledger,
@@ -963,12 +979,14 @@ describe('qualified Dayflow producer', () => {
       qualificationAuthority: persistedAuthority,
       ...verifiedJournalBinding(dayflowSource),
     });
-    service.grantAuthenticatedSourceConsent({ ownerUserId: 7, projectId: 'project:dayflow', authorizingSessionId: 'session:initial-owner' });
+    let service = build();
     await importOne(service);
     const oldReceipt = structuredClone(ledger.currentEntries()[0]!.qualification!);
 
     await service.updateConfig({ exclusions: ['category:private'] });
-    service.grantAuthenticatedSourceConsent({ ownerUserId: 8, projectId: 'project:other', authorizingSessionId: 'session:foreign-owner' });
+    service.dispose();
+    pinLegacyConsent(8, 'project:other', 'session:foreign-owner');
+    service = build();
     await vi.advanceTimersByTimeAsync(15 * 60_000);
 
     expect(canonicalWrites).toBe(1);
@@ -1004,7 +1022,7 @@ describe('qualified Dayflow producer', () => {
         };
       },
     });
-    const service = new DayflowIntegrationService({
+    const build = () => { const owned = new DayflowIntegrationService({
       source: dayflowSource,
       memoryClient,
       ledger,
@@ -1012,7 +1030,8 @@ describe('qualified Dayflow producer', () => {
       now: () => NOW,
       qualificationAuthority: persistedAuthority,
       ...verifiedJournalBinding(dayflowSource),
-    });
+    }); migratedServices.push(owned);return owned; };
+    let service = build();
     const preview = await service.preview();
     const initial = await service.commit(preview.token, preview.candidates.map((candidate) => candidate.candidateId));
     const pending = structuredClone(ledger.currentEntries()[0]!);
@@ -1022,6 +1041,13 @@ describe('qualified Dayflow producer', () => {
     expect(pending.qualification).toBeUndefined();
 
     service.grantAuthenticatedSourceConsent({ ownerUserId: 7, projectId: 'project:dayflow', authorizingSessionId: 'session:pending-recovery' });
+    // This is the original account/project-scoped V1 recovery contract.
+    // Persist an actual legacy protocol record and reconstruct its reader;
+    // new device V2 unknown-pending custody refusals are covered separately.
+    service.dispose();
+    const consentConfig=store.read();expect(consentConfig.sourceConsent).toBeDefined();
+    store.write({...consentConfig,sourceConsent:{...consentConfig.sourceConsent!,schemaVersion:1}});
+    service=build();
     await vi.advanceTimersByTimeAsync(15 * 60_000);
 
     const recovered = ledger.currentEntries()[0]!;

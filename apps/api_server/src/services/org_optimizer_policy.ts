@@ -134,9 +134,9 @@ export function isGenerationAllowedForKind(policy: OptimizerPolicy, kind: string
   return isChangeFamilyEnabled(policy, changeFamilyForKind(kind));
 }
 
-/** Only `auto` may write to a target on the loop's own authority. */
-export function mayAutoApply(policy: OptimizerPolicy): boolean {
-  return policy.mode === 'auto';
+/** Generation and monitoring never grant authority to apply an improvement. */
+export function mayAutoApply(_policy: OptimizerPolicy): boolean {
+  return false;
 }
 
 /**

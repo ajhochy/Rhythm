@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { env } from '../../config/env';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setDb } from '../../database/db';
 import { runMigrations } from '../../database/migrations';
@@ -143,7 +145,7 @@ vi.mock('../opencode_client_service', () => ({
 
 import { executeOrgEvaluationTaskAsync, materializeOrgEvaluationCandidateAsync,
   readEvaluationEffectiveManifest } from '../org_evaluation_worker';
-import { scoreEvaluationExecution } from '../org_evaluation_runtime';
+import { scoreEvaluationExecution, buildEvaluationWorkerEnvironment, prepareEvaluationWorkerFilesystem, type EvaluationWorkerInput } from '../org_evaluation_runtime';
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const heldoutArgumentsHash = digest(JSON.stringify({ key: 'held-fixture-case' }));
@@ -151,6 +153,14 @@ const heldoutOutputHash = digest('heldout-secret');
 
 const originalFetch = globalThis.fetch;
 const originalKill = process.kill;
+const isolatedOutputEnvNames = [
+  'RHYTHM_MANAGED_SKILLS_DIR', 'RHYTHM_LEGACY_MANAGED_SKILLS_DIR', 'RHYTHM_MANAGED_COMMANDS_DIR',
+  'RHYTHM_MANAGED_TOOL_ROOT', 'RHYTHM_TOOL_ARTIFACT_ROOT', 'RHYTHM_EVALUATION_WORKER_ROOT',
+  'RHYTHM_EVALUATION_NPM_ROOT', 'RHYTHM_QUALIFICATION_FIXTURE_MANIFEST', 'XDG_STATE_HOME',
+  'OPENCODE_TEST_HOME', 'RHYTHM_API_LOG_PATH', 'RHYTHM_ORG_INSTRUCTIONS_FILE', 'MEMORY_VAULT_PATH',
+  'MEMORY_VAULT_SUBDIR', 'ENGRAPH_MEMORY_VAULT_ROOT', 'LIVE_ARTIFACT_STORAGE_DIR', 'ARTIFACT_STORAGE_ROOT',
+  'RHYTHM_ACCOUNTS_FILE', 'RHYTHM_OPENAI_ACCOUNTS_FILE', 'RHYTHM_DECISION_ROUTER_FILE', 'VITEST', 'NODE_ENV',
+] as const;
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
@@ -162,16 +172,26 @@ afterEach(() => {
 describe('evaluation worker runtime receipt contract', () => {
   it('returns reloaded-engine history, ledger identity, and ordered scored-answer proof', async () => {
     // Bug: newest-first cursor pages made an earlier held-out call sort after the terminal answer.
-    const root = mkdtempSync('/private/tmp/rhythm-evaluation-worker-contract-');
-    const dbPath = join(root, 'rhythm.db');
-    const home = join(root, 'home');
-    const workspace = join(root, 'workspace');
+    const parentTmp = realpathSync(tmpdir());
+    if (parentTmp !== '/private/tmp' && !parentTmp.startsWith('/private/tmp/')) throw new Error('Parent must provide an owned private TMPDIR');
+    const root = mkdtempSync(join(parentTmp, 'rhythm-evaluation-worker-contract-'));
+    chmodSync(root, 0o700);
+    const fixtureRoot = join(root, 'fixture');
+    const fixtureDb = join(fixtureRoot, 'rhythm.db');
+    const fixtureConfig = join(fixtureRoot, 'opencode-config');
+    const workerRoot = join(root, 'worker');
+    const dbPath = join(workerRoot, 'rhythm.db');
+    const home = join(workerRoot, 'home');
+    const workspace = join(workerRoot, 'workspace');
     const sentinel = join(root, 'sentinel');
     const binary = join(root, 'opencode');
+    const previousNativeHome = homedir();
+    const previousDbClient = env.dbClient;
+    const guardNodeOptions = process.env.NODE_OPTIONS;
     let frontmatterSkillId = '';
-    const previous = new Map(['HOME', 'DB_CLIENT', 'DB_PATH', 'RHYTHM_EVALUATION_WORKER',
-      'RHYTHM_OPENCODE_BIN', 'MCP_ROLES_DIR', 'RHYTHM_MANAGED_SKILLS_DIR', 'VITEST', 'NODE_ENV'].map((name) => [name, process.env[name]]));
-    const db = new Database(dbPath);
+    const previous = new Map<string, string | undefined>();
+    mkdirSync(fixtureConfig, { recursive: true, mode: 0o700 });
+    const db = new Database(fixtureDb);
     try {
       runMigrations(db);
       const old = setDb(db);
@@ -188,16 +208,30 @@ describe('evaluation worker runtime receipt contract', () => {
         }).id;
       } finally { setDb(old); }
       db.close();
-      mkdirSync(workspace, { recursive: true });
-      mkdirSync(join(home, '.config', 'opencode'), { recursive: true });
-      const configPath = join(home, '.config', 'opencode', 'opencode.json');
-      const managedSkillPath = join(root, 'managed-skills', 'frontmatter-fixture', 'SKILL.md');
-      mkdirSync(join(root, 'managed-skills', 'frontmatter-fixture'), { recursive: true });
-      writeFileSync(managedSkillPath, `---\nname: frontmatter-fixture\ndescription: Test frontmatter.\n---\n\n# Frontmatter Skill\n\nFollow this procedure.\n`);
+      chmodSync(fixtureDb, 0o400);
       const ordinaryConfig = {
-        mcp: { 'evaluation-fixture': { type: 'local', command: ['fixture'] } },
+        mcp: { 'evaluation-fixture': { type: 'local', command: ['/usr/bin/true'] } },
       };
-      writeFileSync(configPath, JSON.stringify(ordinaryConfig));
+      writeFileSync(join(fixtureConfig, 'opencode.json'), JSON.stringify(ordinaryConfig), { mode: 0o400 });
+      const sourceSkill = join(fixtureConfig, 'skills', 'frontmatter-fixture', 'SKILL.md');
+      mkdirSync(join(fixtureConfig, 'skills', 'frontmatter-fixture'), { recursive: true, mode: 0o700 });
+      writeFileSync(sourceSkill, `---\nname: frontmatter-fixture\ndescription: Test frontmatter.\n---\n\n# Frontmatter Skill\n\nFollow this procedure.\n`, { mode: 0o400 });
+      const sourceBytes = readFileSync(fixtureDb);
+      const sourceSkillBytes = readFileSync(sourceSkill);
+      const input: EvaluationWorkerInput = { candidateId: 'contract-fixture', kind: 'expand-delegation',
+        targetRef: 'agent_config:manager', fixtureRoot, fixtureDb, fixtureConfig, workerRoot,
+        enginePort: 62101, providerRelayUrl: 'http://127.0.0.1:62102/agent-org-proposals/evaluations/provider/fixture_only/v1' };
+      const preparedFs = prepareEvaluationWorkerFilesystem(input);
+      const workerEnvironment = buildEvaluationWorkerEnvironment(input, preparedFs, binary, 'synthetic-worker-relay-never-used');
+      for (const name of new Set([...Object.keys(workerEnvironment), ...isolatedOutputEnvNames])) {
+        previous.set(name, process.env[name]); delete process.env[name];
+      }
+      for (const [name, value] of Object.entries(workerEnvironment)) if (value !== undefined) process.env[name] = value;
+      Object.assign(env, { dbClient: 'sqlite' });
+      if (resolve(homedir()) !== preparedFs.homePath) throw new Error('Worker fixture requires forked native HOME alignment');
+      expect(process.env.NODE_OPTIONS).toBe(guardNodeOptions);
+      const configPath = join(preparedFs.configPath, 'opencode.json');
+      const managedSkillPath = join(preparedFs.configPath, 'skills', 'frontmatter-fixture', 'SKILL.md');
       const manifestDb = new Database(dbPath, { readonly: true });
       const expectedManifestHash = readEvaluationEffectiveManifest(manifestDb, home,
         { providerID: 'anthropic', modelID: 'claude-sonnet-4-6' },
@@ -216,24 +250,15 @@ describe('evaluation worker runtime receipt contract', () => {
         { server: 'evaluation-heldout', tool: 'read_heldout', taskKey: 'held-fixture-case' }).manifestHash)
         .toBe(expectedManifestHash);
       normalizedManifestDb.close();
-      mkdirSync(join(root, 'mcp-fixture'), { recursive: true });
-      writeFileSync(join(root, 'mcp-fixture', 'effects.jsonl'), JSON.stringify({
+      mkdirSync(join(workerRoot, 'mcp-fixture'), { recursive: true });
+      writeFileSync(join(workerRoot, 'mcp-fixture', 'effects.jsonl'), JSON.stringify({
         server: 'evaluation-heldout', tool: 'read_heldout', callId: 'read-heldout',
         argumentsHash: heldoutArgumentsHash, outputHash: heldoutOutputHash,
       }) + '\n');
-      engineState.ledgerPath = join(root, 'mcp-fixture', 'effects.jsonl');
+      engineState.ledgerPath = join(workerRoot, 'mcp-fixture', 'effects.jsonl');
       writeFileSync(sentinel, 'blocked');
       chmodSync(sentinel, 0o000);
       writeFileSync(binary, 'private engine');
-      process.env.HOME = home;
-      process.env.DB_CLIENT = 'sqlite';
-      process.env.DB_PATH = dbPath;
-      process.env.RHYTHM_EVALUATION_WORKER = '1';
-      process.env.RHYTHM_OPENCODE_BIN = binary;
-      process.env.MCP_ROLES_DIR = join(root, 'mcp-roles');
-      process.env.RHYTHM_MANAGED_SKILLS_DIR = join(root, 'managed-skills');
-      process.env.VITEST = 'false';
-      process.env.NODE_ENV = 'development';
       globalThis.fetch = vi.fn(async () => { throw Object.assign(new Error('blocked'), { cause: { code: 'EPERM' } }); }) as typeof fetch;
       process.kill = (() => { throw Object.assign(new Error('blocked'), { code: 'EPERM' }); }) as typeof process.kill;
       engineState.reloaded = false;
@@ -241,7 +266,7 @@ describe('evaluation worker runtime receipt contract', () => {
       const base = {
         candidateId: 'delegation-original', kind: 'expand-delegation' as const, targetRef: 'agent_config:manager',
         changeJson: JSON.stringify({ agentConfigId: 'manager', allowed_delegates_json: { add: ['granted-delegate'] } }),
-        baseline: true, dbPath, workerRoot: root, profileIds: ['manager', 'granted-delegate'],
+        baseline: true, dbPath, workerRoot, profileIds: ['manager', 'granted-delegate'],
         executionModel: { providerID: 'anthropic', modelID: 'claude-sonnet-4-6' },
         proposal: { title: 'Allow delegation', rationale: 'Fixture validation', securityNote: null },
         validationHeldout: { server: 'evaluation-heldout' as const, tool: 'read_heldout' as const,
@@ -360,12 +385,17 @@ describe('evaluation worker runtime receipt contract', () => {
           evidenceHash: digest(readFileSync(managedSkillPath, 'utf8')) }),
         expect.objectContaining({ kind: 'skill-loaded', subject: 'frontmatter-fixture' }),
       ]));
+      expect(readFileSync(fixtureDb)).toEqual(sourceBytes);
+      expect(readFileSync(sourceSkill)).toEqual(sourceSkillBytes);
     } finally {
       try { db.close(); } catch { /* already closed after fixture setup */ }
       for (const [name, value] of previous) {
         if (value === undefined) delete process.env[name]; else process.env[name] = value;
       }
-      chmodSync(sentinel, 0o600);
+      Object.assign(env, { dbClient: previousDbClient });
+      expect(homedir()).toBe(previousNativeHome);
+      expect(process.env.NODE_OPTIONS).toBe(guardNodeOptions);
+      if (existsSync(sentinel)) chmodSync(sentinel, 0o600);
       rmSync(root, { recursive: true, force: true });
     }
   });

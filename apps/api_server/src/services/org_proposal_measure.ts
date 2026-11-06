@@ -1,3 +1,5 @@
+import { orgProposalBodyMeasurementFromReceipt } from './org_proposal_body_rollback';
+import { canonicalOrgProposalBodyMaterial } from './org_proposal_body_targets';
 /**
  * org_proposal_measure.ts — #821 (org-optimizer-05)
  *
@@ -25,22 +27,13 @@
  *     or an unparseable score is NO improvement -> revert (fail-closed) —
  *     `scoreSkillBody` itself already fail-closes a throwing scorer to 0.
  *
- *     #852 — `consolidate-skill` specifically: `scope_hygiene_generator.ts`
- *     only ever emits the bare pairing signal ({skillIdA, skillIdB, titleA,
- *     titleB, similarity}), never a body. `org_proposal_apply.applyProposal`
- *     is where the body gets DRAFTED — see `skill_consolidation_drafter.ts`
- *     — reshaping `change_json` into this same `BodyRefinementChange` shape
- *     BEFORE the row ever reaches `measuring`. By the time `measureProposal`
- *     runs, a consolidate-skill row's `change_json` is indistinguishable
- *     from a `refine-skill` row's, so no kind-specific branch is needed
- *     here: `isBodyRefinementChange()` / `measureBodyRefinement()` below
- *     handle it via the exact same generic path. If a consolidate-skill
- *     proposal ever reaches this function still carrying the undrafted
- *     pairing shape (e.g. a caller invoked `measureProposal` directly,
- *     skipping `applyProposal`), `isBodyRefinementChange()` correctly
- *     returns false and this resolves to `'skipped'` — left in `measuring`
- *     rather than guessing, exactly like any other malformed payload.
+ *     Signed workflow and consolidation inputs retain their original exact
+ *     change_json. The committed human-attested body receipt supplies the
+ *     actual file preimage and deployed body for passive scoring. Invalid
+ *     marked receipts hold without falling back to proposal prose. Legacy
+ *     rows without a receipt retain their evidence-only compatibility path.
  *
+
  * Every other kind (nothing should reach here outside those five — the
  * caller only invokes this on a row whose proposal is already `risk='low'`)
  * is treated as `skipped`: not enough information to safely decide, so we
@@ -57,7 +50,6 @@ import { logger } from '../utils/logger';
 import { alignMcpName } from './mcp_name_alignment';
 import {
   readAgentConfigField,
-  revertProposal,
   type ApplyDeps,
   type RevertPatch,
 } from './org_proposal_apply';
@@ -69,13 +61,18 @@ import {
   type VerifiedScopeSnapshot,
 } from './scope_mutation_contract';
 import { parseStrictJson } from './strict_json';
-import type { AgentOrgProposal } from '../models/agent_org_proposal';
+import { agentOrgProposalFromJson, agentOrgProposalToJson, type AgentOrgProposal, type RevisionedAgentOrgProposal } from '../models/agent_org_proposal';
+import { randomUUID } from 'node:crypto';
+import { getDb, getPostgresPool } from '../database/db';
+import { AgentOrgExperimentsRepository } from '../repositories/agent_org_experiments_repository';
+import { postDeployRegressionObservationInput } from './calibration_observation_service';
 import type { ScoreCall, SkillPurpose } from './skill_refiner';
 import type { ExercisedToolsTelemetry } from './org_exercised_tools_resolver';
 import { PostApplyEventsRepository } from '../repositories/post_apply_events_repository';
 import { env } from '../config/env';
 
 export type MeasureOutcome =
+  | 'awaiting-human'
   | 'kept'
   | 'reverted'
   /** Retryable: nothing is durably wrong, a later pass may decide. */
@@ -131,7 +128,150 @@ function isBodyRefinementChange(v: unknown): v is BodyRefinementChange {
   return typeof c.priorBody === 'string' && typeof c.revisedBody === 'string';
 }
 
+type PassiveRawRow = Record<string, unknown>;
+const passiveEvidence = Symbol('exact passive measurement evidence');
+const bodyReceiptEvidence = Symbol('exact committed body measurement evidence');
+const passiveBytes = (value: unknown): string => JSON.stringify(value, (_key, item) =>
+  item && typeof item === 'object' && !Array.isArray(item) && !(item instanceof Date)
+    ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
+const proposalFromRaw = (row: PassiveRawRow): RevisionedAgentOrgProposal => agentOrgProposalFromJson(
+  Object.fromEntries(Object.entries(row).map(([key, value]) => [
+    key.replace(/_([a-z])/g, (_all, letter: string) => letter.toUpperCase()),
+    value instanceof Date ? value.toISOString() : value,
+  ])),
+);
+
+/** Capture before any telemetry/scorer/rerun await. This is evidence custody,
+ * not an application/rollback capability and never writes a target or file. */
+async function capturePassiveRegression(proposal: AgentOrgProposal) {
+  const mode = env.dbClient;
+  const db = mode === 'postgres' ? null : getDb();
+  const pool = mode === 'postgres' ? getPostgresPool() : null;
+  const assertContext = () => {
+    if (env.dbClient !== mode || (db ? getDb() !== db : getPostgresPool() !== pool))
+      throw new Error('Passive measurement database context retired');
+  };
+  const read = async () => {
+    assertContext();
+    const raw = db
+      ? db.prepare('SELECT * FROM agent_org_proposals WHERE id=?').get(proposal.id) as PassiveRawRow | undefined
+      : (await pool!.query('SELECT * FROM agent_org_proposals WHERE id=$1', [proposal.id])).rows[0] as PassiveRawRow | undefined;
+    assertContext();
+    const experiments = db
+      ? db.prepare('SELECT * FROM agent_org_experiments WHERE proposal_id=? ORDER BY declared_at,id').all(proposal.id) as PassiveRawRow[]
+      : (await pool!.query('SELECT * FROM agent_org_experiments WHERE proposal_id=$1 ORDER BY declared_at,id', [proposal.id])).rows as PassiveRawRow[];
+    assertContext();
+    return { raw, experiments };
+  };
+  const captured = await read();
+  if (!captured.raw || passiveBytes(agentOrgProposalToJson(proposalFromRaw(captured.raw))) !== passiveBytes(agentOrgProposalToJson(proposal)))
+    throw new Error('Passive measurement proposal changed before capture');
+  const original = proposalFromRaw(captured.raw);
+  // Use the existing actual model decoder; compare its source again after await.
+  const last = captured.experiments.at(-1);
+  const experiment = original.outcomeStatus === 'verified' && last
+    ? await new AgentOrgExperimentsRepository(db ?? undefined).findByIdAsync(String(last.id)) : null;
+  assertContext();
+  const again = await read();
+  if (passiveBytes(again) !== passiveBytes(captured)) throw new Error('Passive evidence changed during capture');
+  const observation = experiment ? postDeployRegressionObservationInput(original, experiment) : null;
+  return { db, pool, assertContext, raw: captured.raw, experiments: captured.experiments, observation };
+}
+type PassiveCapture = Awaited<ReturnType<typeof capturePassiveRegression>>;
+
+/** One exact held audit + diagnostic + optional calibration transaction.
+ * The successful revision advances once. A trigger or retired context aborts
+ * the original connection's transaction; it is never retried against getDb(). */
+async function finishPassiveRegression(capture: PassiveCapture, patch: RevertPatch | undefined,
+  observedRegression: boolean, postDeploy: boolean,
+  receiptGuard?: (expected: RevisionedAgentOrgProposal) => void): Promise<boolean> {
+  const { db, pool, raw, assertContext } = capture;
+  assertContext();
+  const finite = (value: unknown): number | null => typeof value === 'number' && Number.isFinite(value) ? value : null;
+  const baseline = patch?.baselineScore === undefined ? raw.baseline_score : finite(patch.baselineScore);
+  const post = patch?.postScore === undefined ? raw.post_score : finite(patch.postScore);
+  const knownRegression = observedRegression || (patch?.baselineScore != null && patch.postScore != null &&
+    Number.isFinite(patch.baselineScore) && Number.isFinite(patch.postScore) && patch.postScore <= patch.baselineScore && !patch.measureReason?.includes('UNKNOWN'));
+  const now = new Date().toISOString();
+  const expected = { ...raw, baseline_score: baseline, post_score: post,
+    measure_reason: `[human-rollback-held] human-approval-required${patch?.measureReason ? `; ${patch.measureReason}` : ''}`,
+    outcome_status: knownRegression && raw.outcome_status !== 'verified' ? 'regressed' : raw.outcome_status,
+    revision: Number(raw.revision) + 1, updated_at: now };
+  const input = postDeploy && knownRegression && env.calibrationEnabled ? capture.observation : null;
+  const observation = input ? {
+    owner_id: input.scope.kind === 'owner' ? input.scope.ownerId : null,
+    source_event_id: input.sourceEventId, observation_type: input.observationType, proposal_id: input.proposalId,
+    experiment_id: input.experimentId ?? null, generator_version: input.generatorVersion, detector_version: input.detectorVersion,
+    kind: input.kind, treatment_version: input.treatmentVersion, metric_version: input.metricVersion,
+    initial_confidence: input.initialConfidence, human_decision: input.humanDecision,
+    experiment_decision: input.experimentDecision ?? null, experiment_effect: input.experimentEffect ?? null,
+    post_deploy_regression: input.postDeployRegression ?? null,
+  } : null;
+  const assertRows = (actual: PassiveRawRow | undefined, experiments: PassiveRawRow[], wanted: PassiveRawRow) => {
+    assertContext();
+    if (passiveBytes(actual) !== passiveBytes(wanted) || passiveBytes(experiments) !== passiveBytes(capture.experiments))
+      throw new Error('Passive evidence exact row or experiment changed');
+    receiptGuard?.(proposalFromRaw(wanted));
+  };
+  const assertObservation = (actual: PassiveRawRow | undefined) => {
+    if (!observation || !actual || actual.revision !== 0 || Object.entries(observation).some(([key, value]) => actual[key] !== value))
+      throw new Error('Passive calibration event material changed');
+  };
+  const values = [baseline, post, expected.measure_reason, expected.outcome_status, now, raw.id, raw.revision, raw.status];
+  const columns = observation ? ['id', ...Object.keys(observation)] : [];
+  const observationValues = observation ? [randomUUID(), ...Object.values(observation)] : [];
+  if (db) return db.transaction(() => {
+    const read = () => db.prepare('SELECT * FROM agent_org_proposals WHERE id=?').get(raw.id) as PassiveRawRow | undefined;
+    const experiments = () => db.prepare('SELECT * FROM agent_org_experiments WHERE proposal_id=? ORDER BY declared_at,id').all(raw.id) as PassiveRawRow[];
+    assertRows(read(), experiments(), raw);
+    const changed = db.prepare('UPDATE agent_org_proposals SET baseline_score=?,post_score=?,measure_reason=?,outcome_status=?,revision=revision+1,updated_at=? WHERE id=? AND revision=? AND status=?').run(...values);
+    if (changed.changes !== 1) throw new Error('Passive held claim lost');
+    assertRows(read(), experiments(), expected);
+    if (observation) {
+      db.prepare(`INSERT INTO calibration_observations (${columns.join(',')}) VALUES (${columns.map(() => '?').join(',')}) ON CONFLICT DO NOTHING`).run(...observationValues);
+      assertObservation(db.prepare('SELECT * FROM calibration_observations WHERE owner_id IS ? AND source_event_id=? AND observation_type=?')
+        .get(observation.owner_id, observation.source_event_id, observation.observation_type) as PassiveRawRow | undefined);
+      assertRows(read(), experiments(), expected);
+    }
+    return true;
+  }).immediate();
+
+  const client = await pool!.connect();
+  let begun = false, committed = false;
+  try {
+    assertContext(); await client.query('BEGIN ISOLATION LEVEL SERIALIZABLE'); begun = true; assertContext();
+    const read = async () => {
+      assertContext();
+      const proposalRows = await client.query('SELECT * FROM agent_org_proposals WHERE id=$1 FOR UPDATE', [raw.id]); assertContext();
+      const experiments = await client.query('SELECT * FROM agent_org_experiments WHERE proposal_id=$1 ORDER BY declared_at,id FOR UPDATE', [raw.id]); assertContext();
+      return { row: proposalRows.rows[0] as PassiveRawRow | undefined, experiments: experiments.rows as PassiveRawRow[] };
+    };
+    let current = await read(); assertRows(current.row, current.experiments, raw);
+    await client.query('UPDATE agent_org_proposals SET baseline_score=$1,post_score=$2,measure_reason=$3,outcome_status=$4,revision=revision+1,updated_at=$5 WHERE id=$6 AND revision=$7 AND status=$8', values);
+    assertContext(); current = await read(); assertRows(current.row, current.experiments, expected);
+    if (observation) {
+      await client.query(`INSERT INTO calibration_observations (${columns.join(',')}) VALUES (${columns.map((_column, index) => `$${index + 1}`).join(',')}) ON CONFLICT DO NOTHING`, observationValues);
+      assertContext();
+      const observed = await client.query('SELECT * FROM calibration_observations WHERE owner_id IS NOT DISTINCT FROM $1 AND source_event_id=$2 AND observation_type=$3',
+        [observation.owner_id, observation.source_event_id, observation.observation_type]);
+      assertContext(); assertObservation(observed.rows[0]);
+      current = await read(); assertRows(current.row, current.experiments, expected);
+    }
+    assertContext(); await client.query('COMMIT'); committed = true;
+    // A post-COMMIT process-context change cannot be undone; report uncertainty,
+    // never replay the committed event in a replacement pool.
+    assertContext(); return true;
+  } catch (primary) {
+    if (begun && !committed) {
+      try { await client.query('ROLLBACK'); } catch (rollback) { throw new AggregateError([primary, rollback], 'Passive evidence transaction failed and rollback was uncertain'); }
+    }
+    throw primary;
+  } finally { client.release(); }
+}
+
 export interface MeasureDeps extends ApplyDeps {
+  [passiveEvidence]?: PassiveCapture;
+  [bodyReceiptEvidence]?: (expected: RevisionedAgentOrgProposal) => void;
   /**
    * Resolve the set of tool/server names ACTUALLY exercised by the target
    * profile in the trailing window — the conservative post-apply functional
@@ -257,6 +397,7 @@ export async function measureProposal(
   deps: MeasureDeps = {},
 ): Promise<MeasureOutcome> {
   try {
+    if (proposal.measureReason?.startsWith('[human-rollback-held]')) return 'awaiting-human';
     if (proposal.status === 'reconciliation-required') return 'reconciliation-required';
     if (proposal.status !== 'measuring') {
       logger.warn(
@@ -265,6 +406,7 @@ export async function measureProposal(
       return 'skipped';
     }
 
+    deps = { ...deps, [passiveEvidence]: await capturePassiveRegression(proposal) };
     if (env.dbClient !== 'postgres') {
       const lifecycle = await new PostApplyEventsRepository().findByProposalIdAsync(proposal.id);
       if (lifecycle?.guardrailStatus === 'monitoring' || lifecycle?.guardrailStatus === 'tripped') {
@@ -320,9 +462,8 @@ export async function measureProposal(
       proposal.kind === 'refine-skill' ||
       proposal.kind === 'consolidate-skill' ||
       proposal.kind === 'refine-recipe' ||
-      // #971-4 — workflow-prompt-fix is a skill-body edit (the applier reshapes
-      // its change_json into a BodyRefinementChange, mirroring consolidate-skill),
-      // so the existing purpose-anchored LLM judge measures it unchanged.
+      // Signed body edits are scored from their committed receipt, preserving
+      // the original decision bytes and both exact consolidation sources.
       proposal.kind === 'workflow-prompt-fix'
     ) {
       return await measureBodyRefinement(proposal, { ...deps, proposalsRepo });
@@ -466,7 +607,7 @@ async function measureScopeChange(
     );
     return await doRevert(proposal, deps, {
       measureReason: `scope-hygiene: functional guard failed — a removed entry (${removed.join(',')}) was exercised in the trailing window`,
-    });
+    }, true);
   }
 
   // Hygiene strictly improved (non-empty removal) and the functional guard
@@ -493,12 +634,35 @@ async function measureBodyRefinement(
   const proposalsRepo = deps.proposalsRepo!;
 
   let change: unknown;
+  let receiptBound = false;
+  let originalMeasurement: ReturnType<typeof orgProposalBodyMeasurementFromReceipt> = null;
   try {
-    change = proposal.changeJson ? JSON.parse(proposal.changeJson) : null;
+    const snapshot = proposal.beforeSnapshotJson
+      ? parseStrictJson(proposal.beforeSnapshotJson, 'body measurement receipt') : null;
+    receiptBound = !!snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot) &&
+      (Object.hasOwn(snapshot, 'bodyReceipt') || Object.hasOwn(snapshot, 'bodyReconciliation'));
+    if (receiptBound) {
+      originalMeasurement = orgProposalBodyMeasurementFromReceipt(proposal);
+      if (!originalMeasurement) return 'skipped';
+      change = { ...originalMeasurement, priorBody: originalMeasurement.priorBody ?? '' };
+    } else {
+      // Historical non-receipt fixtures remain evidence-only compatibility.
+      change = proposal.changeJson ? JSON.parse(proposal.changeJson) : null;
+    }
   } catch (err) {
-    logger.warn(`[org-proposal-measure] malformed changeJson for '${proposal.id}': ${String(err)}`);
+    logger.warn(`[org-proposal-measure] unavailable body measurement for '${proposal.id}': ${String(err)}`);
     return 'skipped';
   }
+  const captured = deps[passiveEvidence];
+  if (receiptBound && !captured?.db) return 'skipped';
+  const receiptGuard = (expected: AgentOrgProposal = proposal) => {
+    captured!.assertContext();
+    if (canonicalOrgProposalBodyMaterial(orgProposalBodyMeasurementFromReceipt(expected)) !==
+        canonicalOrgProposalBodyMaterial(originalMeasurement))
+      throw new Error('Committed body measurement evidence changed');
+  };
+  const assertReceiptCurrent = () => { if (receiptBound) receiptGuard(); };
+  if (receiptBound) deps = { ...deps, [bodyReceiptEvidence]: receiptGuard };
 
   if (!isBodyRefinementChange(change)) {
     // Stored bytes of the wrong shape do not start being the right shape, so
@@ -518,8 +682,11 @@ async function measureBodyRefinement(
     whenToUse: change.whenToUse ?? null,
   };
 
+  assertReceiptCurrent();
   const baseline = await scoreFn(purpose, change.priorBody ?? '');
+  assertReceiptCurrent();
   const post = await scoreFn(purpose, change.revisedBody ?? '');
+  assertReceiptCurrent();
 
   // 2026-07-11 incident — UNKNOWN IS NOT ZERO. Same hole skill_measurement.ts had: an
   // unknown BASELINE coerced to 0 made any post score look like an improvement
@@ -534,6 +701,10 @@ async function measureBodyRefinement(
     : `baseline=${baseline.score} (${baseline.reason}); post=${post.score} (${post.reason}); decision=${improved ? 'keep' : 'revert'}`;
 
   if (improved) {
+    if (receiptBound) {
+      finishReceiptBoundBodyKeep(captured!, baseline.score, post.score, reason, receiptGuard);
+      return 'kept';
+    }
     await proposalsRepo.updateStatusAsync(proposal.id, 'active', {
       baselineScore: baseline.score,
       postScore: post.score,
@@ -597,20 +768,42 @@ async function doRevert(
   proposal: AgentOrgProposal,
   deps: MeasureDeps,
   patch?: RevertPatch,
+  observedRegression = false,
+  postDeploy = false,
 ): Promise<MeasureOutcome> {
-  const outcome = await revertProposal(proposal, deps, patch);
-  if (outcome === 'reverted') {
-    // W6-c7 / P1-2 — a completed revert is the record that a guard CAUGHT
-    // something, and it must be distinguishable from the `unproven` default,
-    // which means nobody ever looked. `regressed` is not a promotion, so a
-    // proxy may establish it; only `verified` is fenced behind an experiment.
-    // Every revert path routes through here, so this is the one place it goes.
-    await recordDiagnosticOutcome(proposal.id, deps, 'regressed');
-    return 'reverted';
-  }
-  // Never collapse a durable unresolved state into the retryable one.
-  if (outcome === 'reconciliation-required') return 'reconciliation-required';
-  return 'skipped';
+  const captured = deps[passiveEvidence];
+  if (!captured || passiveBytes(agentOrgProposalToJson(proposal)) !== passiveBytes(agentOrgProposalToJson(proposalFromRaw(captured.raw)))) return 'skipped';
+  return await finishPassiveRegression(captured, patch, observedRegression, postDeploy, deps[bodyReceiptEvidence]) ? 'awaiting-human' : 'skipped';
+}
+
+/** Receipt-scored success is evidence metadata only. Keep the original exact
+ * connection/row/experiments and actual files fenced inside one local SQL span.
+ * No asynchronous repository lookup can rebase the successful assessment. */
+function finishReceiptBoundBodyKeep(capture: PassiveCapture, baseline: number, post: number,
+  reason: string, receiptGuard: (expected: RevisionedAgentOrgProposal) => void): void {
+  const { db, raw, assertContext } = capture;
+  if (!db || !Number.isFinite(baseline) || !Number.isFinite(post) || post <= baseline || db.inTransaction)
+    throw new Error('Exact local body assessment required');
+  const stamp = new Date().toISOString();
+  const expected = { ...raw, status: 'active', baseline_score: baseline, post_score: post,
+    measure_reason: reason, outcome_status: raw.outcome_status === 'verified' ? 'verified' : 'inconclusive',
+    revision: Number(raw.revision) + 1, updated_at: stamp };
+  const check = (wanted: PassiveRawRow) => {
+    assertContext();
+    const current = db.prepare('SELECT * FROM agent_org_proposals WHERE id=?').get(raw.id);
+    const experiments = db.prepare('SELECT * FROM agent_org_experiments WHERE proposal_id=? ORDER BY declared_at,id').all(raw.id);
+    if (passiveBytes(current) !== passiveBytes(wanted) || passiveBytes(experiments) !== passiveBytes(capture.experiments))
+      throw new Error('Exact body assessment row changed');
+    receiptGuard(proposalFromRaw(wanted));
+    assertContext();
+  };
+  db.transaction(() => {
+    check(raw);
+    const changed = db.prepare("UPDATE agent_org_proposals SET status='active',baseline_score=?,post_score=?,measure_reason=?,outcome_status=?,revision=revision+1,updated_at=? WHERE id=? AND revision=? AND status=?")
+      .run(baseline, post, reason, expected.outcome_status, stamp, raw.id, raw.revision, raw.status);
+    if (changed.changes !== 1) throw new Error('Exact body assessment claim lost');
+    check(expected);
+  }).immediate();
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -710,11 +903,7 @@ async function measureBehavioralRerun(
   if (outcome.status === 'failed') {
     const reverted = await doRevert(proposal, deps, {
       measureReason: `behavioral re-run reproduced the original failure: ${outcome.reason}`,
-    });
-    if (reverted === 'reverted' && proposal.outcomeStatus === 'verified') {
-      const { recordPostDeployRegressionObservationAsync } = await import('./calibration_observation_service');
-      await recordPostDeployRegressionObservationAsync(proposal.id);
-    }
+    }, true, true);
     return reverted;
   }
 

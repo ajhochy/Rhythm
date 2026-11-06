@@ -1,3 +1,9 @@
+import { captureGeneratedSkillReview } from './generated_skill_review';
+import { createHash } from 'node:crypto';
+import { getDb } from '../database/db';
+import { AgentOrgProposalsRepository } from '../repositories/agent_org_proposals_repository';
+import { AgentSessionsRepository } from '../repositories/agent_sessions_repository';
+import { readManagedSkillBody } from './rhythm_managed_skills';
 /**
  * skill_refiner.ts — P5-2
  *
@@ -13,8 +19,8 @@
  *      "better". FAIL-CLOSED: equal / worse / uncertain / a thrown judge → keep
  *      the existing skill untouched.
  *   2. We additionally require candidate.confidence >= existing.confidence.
- *   3. On "better": call reviseInPlace(...) (auto-applied, no human approval —
- *      version history + rollback make it non-destructive).
+ *   3. On "better": retain the exact candidate and prior body for owner human review.
+ *      The judge never authorizes a live write.
  *
  * Design constraints (mirror the rest of the loop):
  *   • isTestEnv() short-circuits the real judge LLM to ZERO side effects.
@@ -28,7 +34,7 @@ import { logger } from '../utils/logger';
 import { env } from '../config/env';
 import { AgentSkillsRepository } from '../repositories/agent_skills_repository';
 import { getRelevantSkills } from './skill_retrieval';
-import { applyAndMeasure, type ApplyCandidate, type ApplyOutcome } from './skill_apply';
+import { type ApplyCandidate, type ApplyOutcome } from './skill_apply';
 import type { AgentSkill } from '../models/agent_skill';
 
 /** Mirrors opencode_agent_writer.ts isTestEnv() VERBATIM. */
@@ -210,6 +216,8 @@ export interface ScoreResult {
    * `harvest-eval: disabled (score=0 < 40); unparseable score — treated as 0`.
    */
   unknown?: true;
+  /** Transport/throw failure is terminal, unlike a settled unreadable answer. */
+  assessmentError?: true;
 }
 
 /**
@@ -273,7 +281,7 @@ function buildScoreSystemPrompt(): string {
  * the BOTTOM of the rubric — the caller could not tell "the body is garbage"
  * from "I never got an answer", and acted destructively on both.
  */
-const defaultScorer: ScoreCall = async (purpose, body) => {
+const defaultScorer = async (purpose: SkillPurpose, body: string, ownerUserId?: number): Promise<ScoreResult> => {
   const system = buildScoreSystemPrompt();
   const user =
     `PURPOSE:\n${purposeText(purpose)}\n\n` +
@@ -287,6 +295,8 @@ const defaultScorer: ScoreCall = async (purpose, body) => {
   const res = await run({
     prompt: `${system}\n\n${user}`,
     sessionName: 'skill-measure-score',
+    ownerUserId,
+    suppressTeacherEscalation: true,
     category: 'self_improvement',
     taskKind: SELF_IMPROVEMENT_TASK_KIND,
     mcpRole: 'skill-measure-score',
@@ -299,6 +309,7 @@ const defaultScorer: ScoreCall = async (purpose, body) => {
       score: 0,
       reason: `unparseable scorer response: ${text || 'empty scorer response'}`,
       unknown: true,
+      ...(res.status === 'error' ? { assessmentError: true as const } : {}),
     };
   }
   return parseScoreResponse(text);
@@ -332,12 +343,16 @@ export async function scoreSkillBody(
   purpose: SkillPurpose,
   body: string | null,
   scorer: ScoreCall = defaultScorer,
+  ownerUserId?: number,
 ): Promise<ScoreResult> {
   try {
-    return await scorer(purpose, body ?? '');
+    if (ownerUserId !== undefined && (!Number.isSafeInteger(ownerUserId) || ownerUserId <= 0)) {
+      return { score: 0, reason: 'Assessment owner is unavailable', unknown: true, assessmentError: true };
+    }
+    return await (scorer === defaultScorer ? defaultScorer(purpose, body ?? '', ownerUserId) : scorer(purpose, body ?? ''));
   } catch (err) {
     logger.warn(`[skill-measure] scorer threw — score UNKNOWN (not 0): ${String(err)}`);
-    return { score: 0, reason: `scorer error: ${String(err)}`, unknown: true };
+    return { score: 0, reason: `scorer error: ${String(err)}`, unknown: true, assessmentError: true };
   }
 }
 
@@ -428,6 +443,8 @@ export interface RefineDeps {
   getRelevant?: (query: string, topN?: number) => AgentSkill[];
   /** Source label written on a successful revision. Defaults to 'auto-refined'. */
   source?: string;
+  /** The immutable source session supplies the owner; active account is never guessed. */
+  sourceSessionId?: string;
   /**
    * #794 + #795 — Injectable apply step over the LIVE engine skill set (defaults
    * to {@link applyAndMeasure}). On a 'better' verdict the refiner hands the
@@ -523,7 +540,7 @@ export function isSameSkill(candidate: RefineCandidate, existing: AgentSkill): b
 /**
  * P5-2 core: given a freshly distilled candidate, attempt an in-place refinement
  * of a matching existing skill. Returns one of:
- *   - 'revised'   — the existing skill was improved in place (version bumped).
+ *   - 'proposed'  — the exact candidate awaits human review; existing unchanged.
  *   - 'kept'      — a match existed but the quality bar failed; existing unchanged.
  *   - 'no-match'  — no existing skill matched; caller should draft a new skill.
  *   - 'skipped'   — disabled / test env / postgres; caller should draft normally.
@@ -534,7 +551,7 @@ export function isSameSkill(candidate: RefineCandidate, existing: AgentSkill): b
 export async function refineExistingSkill(
   candidate: RefineCandidate,
   deps: RefineDeps = {},
-): Promise<'revised' | 'kept' | 'no-match' | 'skipped'> {
+): Promise<'proposed' | 'revised' | 'kept' | 'no-match' | 'skipped'> {
   try {
     if (!isSkillRefinementEnabled()) return 'skipped';
     // Hard guard: the REAL judge must never run under test. A test that wants to
@@ -572,38 +589,93 @@ export async function refineExistingSkill(
       return 'kept';
     }
 
-    // #794 — AUTO-APPLY to the LIVE engine skill set (not just the DB row). The
-    // matched skill's `name` is its title (the sidecar join key #775/#778 align
-    // on). applyToEngineSkill resolves it against the live set, re-checks the
-    // pre-apply gate + duplicate guard, then writes a SKILL.md (managed in-place
-    // OR external fork-to-shadow) and moves the sidecar row to 'measuring'.
-    const source = deps.source ?? 'auto-refined';
-    // #794 + #795 — default to applyAndMeasure so a 'better' verdict runs the
-    // full apply → measure → (keep | auto-revert) pass in one fire-and-forget
-    // step (the row never stays stuck 'measuring'). Tests inject a double.
-    const applyToEngine = deps.applyToEngine ?? ((c: ApplyCandidate) => applyAndMeasure(c));
-    const outcome = await applyToEngine({
-      name: existing.title,
-      body: renderCandidateBody(candidate),
+    const priorBody = readManagedSkillBody(existing.title);
+    if (priorBody === null || !deps.sourceSessionId) return 'kept';
+    const queued = await queueSkillReviewCandidate({ name: existing.title, priorBody,
+      body: renderCandidateBody(candidate), sourceSessionId: deps.sourceSessionId,
       description: candidate.description ?? candidate.whenToUse ?? null,
-      confidence: candidate.confidence,
-      source,
-    });
-
-    if (outcome === 'applied-managed' || outcome === 'applied-external-fork') {
-      logger.info(
-        `[skill-refine] applied '${existing.title}' to live engine skill (${outcome}, source=${source}): ${verdict.reason}`,
-      );
-      return 'revised';
-    }
-    // no-target / skipped-gate / skipped-duplicate / skipped → existing untouched.
-    logger.info(
-      `[skill-refine] apply outcome '${outcome}' for '${existing.title}' — keeping existing`,
-    );
-    return 'kept';
+      confidence: candidate.confidence, source: deps.source ?? 'auto-refined' });
+    return queued ? 'proposed' : 'kept';
   } catch (err) {
     // NEVER throw — the loop callers are fire-and-forget.
     logger.warn(`[skill-refine] FAILED (non-fatal): ${String(err)}`);
     return 'kept';
   }
+}
+
+
+export interface SkillReviewCandidate {
+  name: string;
+  body: string;
+  priorBody?: string;
+  sourceSessionId: string;
+  description?: string | null;
+  confidence?: number;
+  source: string;
+  review?: Record<string, unknown>;
+}
+
+export async function queueSkillReviewCandidate(input: SkillReviewCandidate) {
+  const source = new AgentSessionsRepository().findById(input.sourceSessionId);
+  if (source?.ownerUserId == null || !input.name.trim() || !input.body.trim()) return null;
+  const creating = input.priorBody === undefined;
+  const change: Record<string, unknown> = creating
+    ? { rootCause: 'skill', skillName: input.name, concreteFix: input.body,
+        generatedSkillReview: { version: 1, intent: 'create', expectedAbsent: true } }
+    : { skillName: input.name, priorBody: input.priorBody, revisedBody: input.body,
+        description: input.description ?? null,
+        generatedSkillReview: { version: 1, intent: 'refine', expectedPriorBody: input.priorBody } };
+  // Existing legacy recommendations stay held until the human chooses an exact action.
+  // A recommendation is never silently promoted into a publish/replace/disable instruction.
+  if (input.source !== 'legacy-harvest-review' && input.source !== 'harvested-rewrite' && input.source !== 'bounded-harvest-review') {
+    const exact = captureGeneratedSkillReview({ intent: creating ? 'create' : 'refine',
+      skillName: input.name, sourceSessionId: source.id, sourceOwnerUserId: source.ownerUserId,
+      body: input.body, description: input.description });
+    if (!creating && exact.expectedPriorBody !== input.priorBody) return null;
+    change.generatedSkillReview = exact;
+    if (!creating) change.description = exact.description;
+  }
+  const key = createHash('sha256').update(JSON.stringify({ owner: source.ownerUserId, session: source.id, change, review: input.review ?? null })).digest('hex');
+  return new AgentOrgProposalsRepository().createAsync({
+    kind: creating ? 'workflow-prompt-fix' : 'refine-skill', risk: 'high', status: 'proposed',
+    ownerUserId: source.ownerUserId, targetRef: `skill:${input.name}`,
+    title: `${creating ? 'Create' : 'Refine'} generated skill '${input.name}'`,
+    rationale: 'Generated candidate retained for exact human review. No live skill or scope changed.',
+    changeJson: JSON.stringify(change), dedupKey: `human-skill-review:${key}`,
+    provenanceJson: JSON.stringify({ source: 'automatic-skill-review', humanReviewRequired: true,
+      sourceSessionId: source.id, generatedBy: input.source, confidence: input.confidence ?? null,
+      review: input.review ?? null }),
+  });
+}
+
+/** Evidence-only CAS invalidates any stale displayed approval revision. */
+export function recordSkillReviewScore(proposalId: string, expectedRevision: number, ownerUserId: number,
+  review: Record<string, unknown>, expectedSourceSessionId?: string): boolean {
+  if (env.dbClient !== 'sqlite' || !Number.isSafeInteger(ownerUserId) || ownerUserId <= 0) return false;
+  const db = getDb();
+  try {
+    return db.transaction(() => {
+      const row = db.prepare("SELECT provenance_json FROM agent_org_proposals WHERE id=? AND owner_user_id=? AND revision=? AND status='proposed'")
+        .get(proposalId, ownerUserId, expectedRevision) as { provenance_json: string | null } | undefined;
+      if (!row) return false;
+      const provenance = JSON.parse(row.provenance_json ?? '{}');
+      const sourceId = provenance.sourceSessionId;
+      if (provenance.source !== 'automatic-skill-review' || provenance.humanReviewRequired !== true ||
+          typeof sourceId !== 'string' || !sourceId || expectedSourceSessionId !== undefined && sourceId !== expectedSourceSessionId) return false;
+      const sourceIsCurrent = () => env.dbClient === 'sqlite' && getDb() === db &&
+        new AgentSessionsRepository().findById(sourceId)?.ownerUserId === ownerUserId;
+      if (!sourceIsCurrent()) return false;
+      const next = JSON.stringify({ ...provenance, review });
+      const updated = db.prepare("UPDATE agent_org_proposals SET provenance_json=?,revision=revision+1,updated_at=? WHERE id=? AND owner_user_id=? AND revision=? AND status='proposed' AND provenance_json IS ?")
+        .run(next, new Date().toISOString(), proposalId, ownerUserId, expectedRevision, row.provenance_json);
+      if (updated.changes !== 1) throw new Error('Candidate evidence metadata CAS lost');
+      if (!sourceIsCurrent()) throw new Error('Candidate evidence source changed during metadata CAS');
+      const settled = db.prepare('SELECT owner_user_id,status,revision,provenance_json FROM agent_org_proposals WHERE id=?').get(proposalId) as
+        { owner_user_id: number; status: string; revision: number; provenance_json: string } | undefined;
+      if (!settled || settled.owner_user_id !== ownerUserId || settled.status !== 'proposed' ||
+          settled.revision !== expectedRevision + 1 || settled.provenance_json !== next)
+        throw new Error('Candidate evidence metadata changed during CAS');
+      return true;
+    }).immediate();
+  } catch { return false; }
 }

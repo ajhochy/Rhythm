@@ -276,6 +276,7 @@ async function ownedSessionVerifierFixture(t, { runtime = 'electron' } = {}) {
     stopForQuit() { return Promise.resolve() }
   }
   const local = {
+    './smoke-network-isolation.mjs': { ...await import(new URL('../src/smoke-network-isolation.mjs', import.meta.url).href) },
     './agent-server.mjs': { AGENT_SERVER_BASE_URL: 'http://127.0.0.1:4001', AGENT_SERVER_ENGINE_PORT: 4096,
       AgentServerService: FixtureAgentServer, electronDbPath: () => '/fixture/electron.db', legacyFlutterDbPath: () => '/fixture/legacy.db', loadQualificationSyntheticActor: () => null },
     './artifact-frame-protocol.mjs': { injectArtifactFrameBridge() {}, isAllowedArtifactFrameNavigation: () => false, parseArtifactFrameRequest: () => null },

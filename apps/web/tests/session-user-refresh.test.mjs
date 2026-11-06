@@ -39,6 +39,6 @@ test('session user: every refresh failure keeps the cached user instead of signi
 test('session user: the authenticated render path uses the refreshed user', () => {
   const source = readFileSync(new URL('../src/main.tsx', import.meta.url), 'utf8');
   const handler = source.slice(source.indexOf('const onAuthenticated'), source.indexOf('const renderSignIn'));
-  assert.match(handler, /refreshSessionUser\(login, productionApiBase\)\.then\(\(user\) => \{\s*try \{ renderGateway\(login\.sessionToken, user, mcpReady\)/);
+  assert.match(handler, /refreshSessionUser\(login, productionApiBase\)\.then\(\(user\) => \{\s*if \(expected !== authGeneration\) return;\s*try \{ renderGateway\(login\.sessionToken, user, mcpReady\)/);
   assert.doesNotMatch(handler, /renderGateway\(login\.sessionToken, login\.user/);
 });

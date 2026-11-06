@@ -96,7 +96,7 @@ const drainDeps: DrainDeps = {
       ...(parts ? { parts } : { data: turn.inputText }),
       ...(o.modelOverride ? { modelOverride: o.modelOverride } : {}), ...(o.thinking ? { thinking: o.thinking } : {}),
       ...(typeof o.fastMode === 'boolean' ? { fastMode: o.fastMode } : {}), ...(typeof o.agent === 'string' ? { agent: o.agent } : {}) },
-    { agent: session?.profileId ?? undefined, origin: 'prompt_api' });
+    { agent: session?.profileId ?? undefined, origin: 'prompt_api', actorUserId: turn.ownerUserId ?? undefined });
     return errors;
   },
 };

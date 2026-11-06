@@ -8,7 +8,7 @@
 // string and a file it copied under ~/Downloads/Rhythm Studio. Nothing links a generated media artifact to a
 // Gallery row, so a Gallery "provider" is never provenance. That case stays an explicit UNVERIFIED stub below.
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import path from 'node:path';
 import { test as unverified } from '@playwright/test';
@@ -176,4 +176,135 @@ if (!manifestPath || process.env.RHYTHM_FEATURE_MODEL !== '1') {
     try { await restoreRail?.(); } catch (error) { errors.push(error); }
   }
   if (errors.length) throw errors.length === 1 ? errors[0] : new AggregateError(errors, 'generated media qualification failed');
+});
+
+
+const projectionTitle = '[AI GAP:creative-gallery-media] gallery-c8: a registered project image appears automatically with exact authenticated bytes after reload @tier:no-model';
+if (!manifestPath) unverified(projectionTitle, () => { throw new Error('UNVERIFIED: explicit disposable synthetic actor manifest required'); });
+else test(projectionTitle, async ({ page }) => {
+  // Regression caught: the real packaged Gallery never projects a canonical generated-image artifact,
+  // needs a manual design write, crosses projects, loses owner auth or duplicates rows on reload.
+  // This is a synthetic persisted-output projection test. The unchanged paid sibling proves the
+  // real provider -> completed tool -> registered artifact chain; provider provenance stays separate.
+  test.setTimeout(150_000);
+  const { manifest, api, root } = w2Fixture(manifestPath);
+  await w2AssertOwner(api, manifest);
+  const nonce = randomUUID();
+  const projectName = `[smoke] Gallery image projection ${nonce}`;
+  const artifactId = randomUUID();
+  const bytes = Buffer.concat([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL/nwAAAABJRU5ErkJggg==', 'base64'), Buffer.from(nonce)]);
+  const checksum = sha(bytes);
+  const storageKey = `${checksum.slice(0, 2)}/${checksum}`;
+  const mediaRoot = path.join(root, 'media-artifacts');
+  const blob = path.join(mediaRoot, storageKey);
+  const sessions = new OwnedRecords(page, 'sessions', 'gallery-auto-image');
+  let project: Project | undefined;
+  let session: Row | undefined;
+  let blobIdentity: { dev: number; ino: number } | undefined;
+  let seeded = false;
+  const errors: unknown[] = [];
+  try {
+    await sessions.open();
+    sessions.directory = await mkdtemp('/private/tmp/rhythm-gallery-auto-image-');
+    const createdProject = await api.fetch('/projects', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: projectName, cwd: sessions.directory }) });
+    const projectRow = await createdProject.json() as Project;
+    if (projectRow.id && projectRow.name === projectName) project = projectRow;
+    expect(createdProject.status).toBe(201);
+    const createdSession = await api.fetch('/agent-sessions', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: `${sessions.prefix} generated image`, projectId: project!.id, cwd: sessions.directory, isolateWorktree: false }) });
+    session = await createdSession.json() as Row;
+    if (session.id && sessions.owns(session.name)) sessions.remember(session);
+    expect(createdSession.status).toBe(201);
+    expect(session).toMatchObject({ ownerUserId: manifest.ownerUserId, projectId: project!.id });
+    // Only fixture-owned bytes and metadata are seeded; no provider or engine turn is dispatched.
+    for (const dir of [mediaRoot, path.dirname(blob)]) {
+      if (!existsSync(dir)) mkdirSync(dir, { mode: 0o700 });
+      expect(realpathSync(dir)).toBe(dir);
+      const stat = lstatSync(dir);
+      expect(stat.isDirectory() && !stat.isSymbolicLink() && stat.uid === process.getuid?.()).toBe(true);
+    }
+    expect(existsSync(blob), 'nonce-owned output must not replace an existing artifact').toBe(false);
+    writeFileSync(blob, bytes, { mode: 0o600, flag: 'wx' });
+    blobIdentity = lstatSync(blob);
+    const db = openFixtureDb(manifest.dbPath);
+    try {
+      expect(db.prepare('SELECT id,project_id,owner_user_id FROM agent_sessions WHERE id=?').get(session.id))
+        .toMatchObject({ id: session.id, project_id: project!.id, owner_user_id: manifest.ownerUserId });
+      db.prepare(`INSERT INTO media_artifacts (id,project,session,mime,size,checksum,created_at,storage_key,pinned)
+        VALUES (?,?,?,'image/png',?,?,?, ?,0)`).run(artifactId, project!.id, session.id, bytes.length, checksum, new Date().toISOString(), storageKey);
+      seeded = true;
+      expect(db.prepare('SELECT id FROM agent_designs WHERE session_id=?').all(session.id)).toEqual([]);
+    } finally { db.close(); }
+
+    await page.addInitScript(() => {
+      const bytesByUrl: Record<string, number[]> = Object.create(null);
+      (window as unknown as { galleryBlobBytes: typeof bytesByUrl }).galleryBlobBytes = bytesByUrl;
+      const create = URL.createObjectURL.bind(URL);
+      URL.createObjectURL = blob => {
+        const url = create(blob);
+        if (blob instanceof Blob) void blob.arrayBuffer().then(bytes => { bytesByUrl[url] = Array.from(new Uint8Array(bytes)); });
+        return url;
+      };
+    });
+    const show = async () => {
+      await page.goto('rhythm://app/index.html#/tools/gallery');
+      await page.getByTestId('gallery-project-select').selectOption(project!.id);
+      await expect(page.getByTestId(`generated-image-${artifactId}`)).toHaveCount(1);
+      const preview = page.getByTestId('gallery-generated-preview');
+      await expect.poll(() => preview.evaluate(element => (element as HTMLImageElement).naturalWidth)).toBe(1);
+      const renderedUrl = await preview.getAttribute('src');
+      await expect.poll(() => page.evaluate(url => (window as unknown as { galleryBlobBytes: Record<string, number[]> }).galleryBlobBytes[url!], renderedUrl)).toEqual(Array.from(bytes));
+      for (const id of ['gallery-design-rename', 'gallery-design-delete', 'gallery-move-select', 'gallery-launch']) await expect(page.getByTestId(id)).toHaveCount(0);
+    };
+    const assetRead = page.waitForResponse(response => response.request().method() === 'GET'
+      && new URL(response.url()).pathname === `/artifacts/${artifactId}`);
+    void assetRead.catch(() => {});
+    await show();
+    const served = await assetRead;
+    expect(served.status()).toBe(200);
+    expect(served.request().headers()['x-rhythm-project-id']).toBe(project!.id);
+    expect(served.request().headers().authorization?.startsWith('Bearer ')).toBe(true);
+    expect(sha(await served.body())).toBe(checksum);
+    const discovery = await api.fetch('/artifacts/projects');
+    expect(discovery.status).toBe(200);
+    expect((await discovery.json() as Array<{ id: string; name: string }>).filter(row => row.id === project!.id)).toEqual([{ id: project!.id, name: projectName }]);
+    const listed = await api.fetch('/artifacts', { headers: { 'X-Rhythm-Project-ID': project!.id } });
+    expect(listed.status).toBe(200);
+    expect(await listed.json()).toMatchObject([{ id: artifactId, project: project!.id, session: session.id, checksum }]);
+    await page.reload();
+    await show();
+    expect(localRows('SELECT id FROM media_artifacts WHERE session=?', session.id)).toEqual([{ id: artifactId }]);
+    expect(localRows('SELECT id FROM agent_designs WHERE session_id=?', session.id)).toEqual([]);
+  } catch (error) { errors.push(error); }
+  finally {
+    try { await page.goto('rhythm://app/index.html#/tasks'); } catch (error) { errors.push(error); }
+    if (seeded && session && project) try {
+      const db = openFixtureDb(manifest.dbPath);
+      try {
+        expect(db.prepare('SELECT id,project,session,checksum,storage_key FROM media_artifacts WHERE id=?').get(artifactId))
+          .toEqual({ id: artifactId, project: project.id, session: session.id, checksum, storage_key: storageKey });
+        expect(db.prepare('SELECT id,owner_user_id,project_id FROM agent_sessions WHERE id=?').get(session.id))
+          .toMatchObject({ id: session.id, owner_user_id: manifest.ownerUserId, project_id: project.id });
+        expect(db.prepare('DELETE FROM media_artifacts WHERE id=? AND project=? AND session=?').run(artifactId, project.id, session.id).changes).toBe(1);
+        expect(db.prepare('SELECT id FROM media_artifacts WHERE storage_key=?').all(storageKey)).toEqual([]);
+      } finally { db.close(); }
+    } catch (error) { errors.push(error); }
+    if (blobIdentity && existsSync(blob)) try {
+      const stat = lstatSync(blob);
+      expect(realpathSync(blob)).toBe(blob);
+      expect(stat.isFile() && !stat.isSymbolicLink() && stat.dev === blobIdentity.dev && stat.ino === blobIdentity.ino).toBe(true);
+      expect(sha(readFileSync(blob))).toBe(checksum);
+      // Never remove shared or rebound bytes, including when metadata cleanup failed.
+      expect(localRows('SELECT id FROM media_artifacts WHERE storage_key=?', storageKey)).toEqual([]);
+      unlinkSync(blob);
+    } catch (error) { errors.push(error); }
+    try { await sessions.cleanup(); } catch (error) { errors.push(error); }
+    if (sessions.directory) try {
+      const owned = (await api.json<Project[]>('/projects?includeArchived=true')).filter(row => row.name === projectName && row.cwd === sessions.directory);
+      for (const row of owned) expect((await api.fetch(`/projects/${encodeURIComponent(row.id)}`, { method: 'DELETE' })).status).toBe(204);
+      expect(localRows('SELECT id FROM projects WHERE name=?', projectName)).toEqual([]);
+    } catch (error) { errors.push(error); }
+  }
+  if (errors.length) throw errors.length === 1 ? errors[0] : new AggregateError(errors, 'automatic project Gallery projection failed');
 });

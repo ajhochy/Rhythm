@@ -4,6 +4,7 @@ import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startTestServer } from './helpers/real_server';
 import { evaluationCanonicalJson, evaluationDigest } from '../services/org_evaluation_integrity';
+import { createOrgProposalRouteHuman, type OrgProposalRouteHuman } from './helpers/org_proposal_route_human';
 
 const timestamp = '2026-10-23T00:00:00.000Z';
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -15,6 +16,8 @@ let previousDb: ReturnType<typeof import('../database/db')['setDb']>;
 let profileId: string;
 let ownerUserId: number;
 let foreignOwnerUserId: number;
+let humanProof: OrgProposalRouteHuman;
+let actorHeaders: Map<number, Record<string, string>>;
 
 async function createEvaluatedProposal(ownerUserId: number | null, suffix: string) {
   const { AgentOrgProposalsRepository } = await import('../repositories/agent_org_proposals_repository');
@@ -70,6 +73,8 @@ beforeEach(async () => {
   db = new Database(':memory:');
   runMigrations(db);
   previousDb = setDb(db);
+  humanProof = await createOrgProposalRouteHuman();
+  actorHeaders = new Map();
   registerAllProposalAppliers();
   ownerUserId = new UsersRepository().create({
     name: 'Revision owner', email: 'revision-owner@example.test', role: 'admin',
@@ -83,17 +88,6 @@ beforeEach(async () => {
   }).id;
   const app = express();
   app.use(express.json());
-  app.use((req, _res, next) => {
-    const rawOwner = req.header('x-revision-test-owner');
-    if (rawOwner) {
-      req.auth = { sessionToken: 'revision-fixture',
-        user: {
-          id: Number(rawOwner),
-          role: req.header('x-revision-test-role') ?? 'member',
-        } as NonNullable<typeof req.auth>['user'] };
-    }
-    next();
-  });
   app.use('/agent-org-proposals', orgProposalsRouter);
   app.use(errorHandler);
   ({ baseUrl, close } = await startTestServer(app));
@@ -101,6 +95,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await close?.();
+  humanProof?.restore();
   const { setDb } = await import('../database/db');
   setDb(previousDb ?? null);
   db?.close();
@@ -108,14 +103,19 @@ afterEach(async () => {
   vi.resetModules();
 });
 
-const revise = (proposalId: string, note: unknown, ownerUserId: number, role?: string) => fetch(
+async function headersForActor(userId: number): Promise<Record<string, string>> {
+  const existing = actorHeaders.get(userId);
+  if (existing) return existing;
+  const { SessionsRepository } = await import('../repositories/sessions_repository');
+  const session = await new SessionsRepository().createAsync(userId);
+  const headers = { Authorization: `Bearer ${session.token}`, ...humanProof.capabilityHeader };
+  actorHeaders.set(userId, headers);
+  return headers;
+}
+
+const revise = async (proposalId: string, note: unknown, userId: number) => fetch(
   `${baseUrl}/agent-org-proposals/${proposalId}/revise`, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'x-revision-test-owner': String(ownerUserId),
-      ...(role ? { 'x-revision-test-role': role } : {}),
-    },
+    method: 'POST', headers: { 'content-type': 'application/json', ...await headersForActor(userId) },
     body: JSON.stringify({ note }),
   },
 );
@@ -139,15 +139,20 @@ async function createSolePairedOperator(userId: number): Promise<void> {
 }
 
 describe('evaluated proposal revision route', () => {
-  it('resolves the sole AGENT_LOCAL desktop operator before revising that operator\'s proposal', async () => {
-    // Bug this catches: the normal no-header desktop gateway looked up a non-null-owned proposal as owner NULL and returned 404.
+  it('requires the explicit authenticated owner even when a sole AGENT_LOCAL paired operator exists', async () => {
+    // Paired-device inference must not replace the explicit account required by the private queue.
     const fixture = await createEvaluatedProposal(ownerUserId, 'no-header-local-owner');
     await createSolePairedOperator(ownerUserId);
 
-    const response = await reviseWithoutAuthorization(
+    const anonymous = await reviseWithoutAuthorization(
       fixture.proposal.id,
       'Re-evaluate the exact owned proposal from the desktop Review Queue.',
     );
+    expect(anonymous.status).toBe(401);
+    expect(db.prepare('SELECT count(*) AS count FROM org_proposal_revision_requests WHERE proposal_id=?')
+      .get(fixture.proposal.id)).toEqual({ count: 0 });
+    const response = await revise(fixture.proposal.id,
+      'Re-evaluate the exact owned proposal from the desktop Review Queue.', ownerUserId);
 
     expect(response.status).toBe(201);
     expect(await response.json()).toMatchObject({
@@ -166,7 +171,6 @@ describe('evaluated proposal revision route', () => {
       fixture.proposal.id,
       'Re-evaluate this system-global candidate without assigning it to my personal queue.',
       ownerUserId,
-      'admin',
     );
 
     expect(response.status).toBe(409);
@@ -182,13 +186,14 @@ describe('evaluated proposal revision route', () => {
   it('does not let an unidentified local request revise a system-global proposal', async () => {
     // Bug this catches: the AGENT_LOCAL no-header bypass treated a missing operator identity as authorization for NULL-owned proposals.
     const fixture = await createEvaluatedProposal(null, 'unidentified-global');
+    expect(db.prepare('SELECT count(*) AS count FROM sessions').get()).toEqual({ count: 0 });
 
     const response = await reviseWithoutAuthorization(
       fixture.proposal.id,
       'This request has no paired desktop operator identity.',
     );
 
-    expect(response.status).toBe(404);
+    expect(response.status).toBe(401);
     expect(db.prepare('SELECT status FROM agent_org_proposals WHERE id=?').get(fixture.proposal.id))
       .toEqual({ status: 'proposed' });
     expect(db.prepare('SELECT count(*) AS count FROM org_proposal_revision_requests WHERE proposal_id=?')
@@ -198,6 +203,8 @@ describe('evaluated proposal revision route', () => {
   it('stores an owner-scoped reviewer note and permanently takes the evaluated proposal out of approval', async () => {
     // Bug this catches: a cosmetic Revise action left the old qualified proposal approvable without any durable request.
     const fixture = await createEvaluatedProposal(ownerUserId, 'owned');
+    const approvalHeaders = await headersForActor(ownerUserId);
+    const decision = await humanProof.displayedDecision(baseUrl, approvalHeaders, fixture.proposal.id);
     const { assertOrgEvaluationApprovalAsync } = await import('../services/org_evaluation_approval');
     await expect(assertOrgEvaluationApprovalAsync(fixture.proposal, {
       expectedEvaluationId: 'revision-job-owned', originalHash: fixture.originalHash,
@@ -228,9 +235,11 @@ describe('evaluated proposal revision route', () => {
       target_ref: fixture.targetRef,
       reviewer_note: 'Keep the scope narrow and repair the missing heading.', dispatch_state: 'pending',
     });
+    // Replay the exact pre-revision displayed decision, never sign a replacement after retirement.
     const approval = await fetch(`${baseUrl}/agent-org-proposals/${fixture.proposal.id}/approve`, {
-      method: 'POST', headers: { 'content-type': 'application/json', 'x-revision-test-owner': String(ownerUserId) },
+      method: 'POST', headers: { 'content-type': 'application/json', ...approvalHeaders },
       body: JSON.stringify({
+        ...decision,
         expectedEvaluationId: 'revision-job-owned', originalHash: fixture.originalHash,
         finalCandidateHash: fixture.finalCandidateHash,
       }),
@@ -255,6 +264,7 @@ describe('evaluated proposal revision route', () => {
   it('does not disclose or mutate a proposal owned by another reviewer', async () => {
     // Bug this catches: an ID-guessing reviewer could revise another owner’s evaluated proposal.
     const fixture = await createEvaluatedProposal(ownerUserId, 'foreign');
+    expect(db.prepare('SELECT count(*) AS count FROM sessions').get()).toEqual({ count: 0 });
     const response = await revise(fixture.proposal.id, 'Please reconsider this target.', foreignOwnerUserId);
     expect(response.status).toBe(404);
     expect(db.prepare('SELECT status FROM agent_org_proposals WHERE id=?').get(fixture.proposal.id))

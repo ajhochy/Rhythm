@@ -1,3 +1,4 @@
+import { assertActiveOrgProposalApplicationContext } from '../org_proposal_apply_service';
 /**
  * new_agent_generator.ts — issue #824 (org-optimizer-08).
  *
@@ -459,6 +460,7 @@ async function throwCreateAgentReconciliationRequired(
   let durable = false;
   try {
     let current = await proposalsRepo.findByIdAsync(proposal.id);
+    assertActiveOrgProposalApplicationContext(proposal);
     // `reconciliation-required` is deliberately not reachable directly from
     // `proposed`; take the same durable human-claim edge first, then fence the
     // unresolved operation on that exact revision.
@@ -471,6 +473,7 @@ async function throwCreateAgentReconciliationRequired(
     }
     // Failed retries cannot be claimed as approved by the lifecycle table, so
     // use their allowed applied edge solely to reach the durable quarantine.
+    assertActiveOrgProposalApplicationContext(proposal);
     if (current?.status === 'failed') {
       current = await proposalsRepo.updateStatusAtRevisionAsync(
         current.id,
@@ -480,6 +483,7 @@ async function throwCreateAgentReconciliationRequired(
       );
     }
     for (let attempt = 0; attempt < 3 && current && !durable; attempt += 1) {
+      assertActiveOrgProposalApplicationContext(proposal);
       if (current.status === 'reconciliation-required') {
         durable = true;
         break;
@@ -499,6 +503,8 @@ async function throwCreateAgentReconciliationRequired(
     );
   }
 
+  // The owned reconciliation transition may already have retired the write claim.
+  // The outer apply service separately rechecks process context before handling this result.
   throw AppError.reconciliationRequired(
     `create-agent proposal ${proposal.id}: ${reason}; ` +
       (durable
@@ -513,6 +519,7 @@ async function rollbackCreatedAgentArtifacts(
   roleArtifact: CreatedRoleArtifact,
   profileArtifact?: CreatedProfileArtifact,
 ): Promise<{ complete: boolean; reason: string }> {
+  assertActiveOrgProposalApplicationContext();
   let rowCleared = false;
   try {
     configsRepo.remove(agentId);
@@ -523,6 +530,7 @@ async function rollbackCreatedAgentArtifacts(
     );
   }
 
+  assertActiveOrgProposalApplicationContext();
   let roleCleared = !roleArtifact.writeAttempted;
   try {
     if (roleArtifact.writeAttempted) {
@@ -549,6 +557,7 @@ async function rollbackCreatedAgentArtifacts(
     );
   }
 
+  assertActiveOrgProposalApplicationContext();
   let profileCleared = !profileArtifact?.projectionAttempted;
   let engineReloaded = !profileArtifact?.projectionAttempted;
   try {
@@ -575,6 +584,7 @@ async function rollbackCreatedAgentArtifacts(
       }
 
       if (profileCleared) {
+        assertActiveOrgProposalApplicationContext();
         engineReloaded = await opencodeClient.reloadConfig(process.cwd());
       }
     }
@@ -584,6 +594,7 @@ async function rollbackCreatedAgentArtifacts(
     );
   }
 
+  assertActiveOrgProposalApplicationContext();
   const incomplete = [
     rowCleared ? null : 'agent_configs row',
     roleCleared ? null : 'role file',
@@ -607,7 +618,9 @@ function projectionDescription(outcome: ProjectionOutcome): string {
 }
 
 async function applyCreateAgentChange(proposal: AgentOrgProposal): Promise<{ measurable: boolean }> {
+  assertActiveOrgProposalApplicationContext(proposal);
   const validation = await validateCreateAgentChange(proposal);
+  assertActiveOrgProposalApplicationContext(proposal);
   if (!validation.valid) {
     throw new Error(validation.reason ?? `create-agent apply refused for proposal ${proposal.id}`);
   }

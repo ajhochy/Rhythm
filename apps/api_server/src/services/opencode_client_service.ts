@@ -2958,6 +2958,53 @@ function validFiniteExecutionPermissionRules(
     }
   }
 
+  /** Strict post-write observation. Unlike picker helpers, failure is never an empty catalog. */
+  async reloadSkillsSnapshot(directory: string): Promise<{
+    generation: number; directory: string;
+    skills: Array<{ name: string; description?: string; location: string; content: string }>;
+  }> {
+    if (!this.hasOwnedEngine || !isAbsolute(directory) || resolve(directory) !== directory) {
+      throw new Error('skill_catalog_unverified');
+    }
+    const generation = this.lifecycleGeneration;
+    const owner = this.client;
+    const engineUrl = this.serverUrl;
+    const abort = new AbortController();
+    let timeout: ReturnType<typeof setTimeout>;
+    const deadline = new Promise<never>((_resolve, reject) => {
+      timeout = setTimeout(() => { abort.abort(); reject(new Error('skill_catalog_unverified')); }, 5_000);
+    });
+    const current = () => {
+      if (abort.signal.aborted || !this.hasOwnedEngine || this.client !== owner ||
+          this.lifecycleGeneration !== generation || this.serverUrl !== engineUrl) {
+        throw new Error('skill_catalog_unverified');
+      }
+    };
+    try {
+      return await Promise.race([deadline, (async () => {
+        const client = await this.v2Client();
+        current();
+        const raw = await client.app.skills2.reload({ directory }, { signal: abort.signal });
+        current();
+        if (!raw.response?.ok || raw.error || !Array.isArray(raw.data) || raw.data.length > 4096) {
+          throw new Error('skill_catalog_unverified');
+        }
+        let bytes = 0;
+        const skills = raw.data.map(row => {
+          if (!row || typeof row.name !== 'string' || !row.name.trim() || row.name.length > 120 ||
+              typeof row.location !== 'string' || (!isAbsolute(row.location) && row.location !== '<built-in>') ||
+              typeof row.content !== 'string' || Buffer.byteLength(row.content, 'utf8') > 128_000 ||
+              row.description !== undefined && typeof row.description !== 'string') throw new Error('skill_catalog_unverified');
+          bytes += Buffer.byteLength(row.name + row.location + row.content + (row.description ?? ''), 'utf8');
+          if (bytes > 16 * 1024 * 1024) throw new Error('skill_catalog_unverified');
+          return { name: row.name, description: row.description, location: row.location, content: row.content };
+        });
+        current();
+        return { generation, directory, skills };
+      })()]);
+    } finally { clearTimeout(timeout!); }
+  }
+
   /**
    * #948 — invalidate the fork's memoized global config cache (Duration.infinity
    * TTL) so the next config.get() re-scans ~/.config/opencode/agent(s)/*.md and
@@ -3032,6 +3079,7 @@ function validFiniteExecutionPermissionRules(
     beforeDispatch?: () => Promise<void>,
     provenance?: DispatchInput,
     managed?: ManagedPromptDispatchContext,
+    finalExposure?: () => void,
   ): Promise<{ info: import('@opencode-ai/sdk').Message; parts: Array<import('@opencode-ai/sdk').Part> } | null> {
     if (!this.client) return null;
     let managedDispatchId: string | undefined;
@@ -3169,6 +3217,8 @@ function validFiniteExecutionPermissionRules(
       return null;
     }
     try {
+      // Synchronous private-scope fence after the last await. Treatment commit is not repeated.
+      finalExposure?.();
       qualificationSdkAttempt(sessionId);
       const raw = await this.client.session.prompt(requestArgs);
       if (raw.error || !raw.data) {
@@ -3214,6 +3264,7 @@ function validFiniteExecutionPermissionRules(
     foreground?: CoordinatorForegroundPromptDispatchContext,
     callback?: CoordinatorCallbackPromptDispatchContext,
     approvalResume?: CoordinatorApprovalResumePromptDispatchContext,
+    finalExposure?: () => void,
   ): Promise<boolean> {
     if (!this.client) return false;
     if (foreground && (managed || !isCoordinatorForegroundPromptContext(foreground, sessionId, provenance))) {
@@ -3486,6 +3537,8 @@ function validFiniteExecutionPermissionRules(
       return false;
     }
     try {
+      // No await between current account/project admission and the SDK call expression.
+      finalExposure?.();
       qualificationSdkAttempt(sessionId);
       const raw = await this.client.session.promptAsync(requestArgs);
       if (raw.error) {
@@ -4702,6 +4755,7 @@ function validFiniteExecutionPermissionRules(
     // Session routing: without these the engine falls back to its own cwd and
     // default agent/model instead of the Rhythm session's.
     routing: { directory?: string; agent?: string; model?: string } = {},
+    finalExposure?: () => void,
   ): Promise<{ info: import('@opencode-ai/sdk').Message; parts: import('@opencode-ai/sdk').Part[] } | null> {
     const client = this.requireClient();
     assertOrdinarySdkSessionMayUseHistoryOperation(sdkId, 'session command');
@@ -4717,6 +4771,7 @@ function validFiniteExecutionPermissionRules(
     };
     assertOrdinarySdkSessionMayUseHistoryOperation(sdkId, 'session command');
     await this.assertDayflowSdkHistoryMayBeReused(sdkId);
+    finalExposure?.();
     const raw = await client.session.command(request);
     if (raw.error || !raw.data) {
       logger.error(`[OpencodeClientService] dispatchCommand error for ${sdkId}:`, raw.error);
@@ -5457,6 +5512,8 @@ function validFiniteExecutionPermissionRules(
    * source available); zero-auth servers (PDF Tools) are unaffected.
    */
   async ensureCuratedMcps(opts?: {
+    /** Revalidates an opaque proposal context at mutation handoffs, when supplied. */
+    assertCurrent?: () => void;
     configPath?: string;
     register?: boolean;
     tokenResolver?: CuratedTokenResolver;
@@ -5558,6 +5615,7 @@ function validFiniteExecutionPermissionRules(
       return { [server.tokenEnvKey]: token };
     };
 
+    opts?.assertCurrent?.();
     const curatedServers = opts?.servers ?? CURATED_MCP_SERVERS;
     const deletedServers = this.readMcpDeletions(opts?.deletionPath);
     const changedServers: CuratedMcpServer[] = [];
@@ -5566,6 +5624,7 @@ function validFiniteExecutionPermissionRules(
       // including the org-optimizer installer, share this ensure guard.
       if (deletedServers.has(server.id)) continue;
       const bridgedEnv = await resolveBridgedEnv(server);
+      opts?.assertCurrent?.();
       // null → token-bridged server with no connected account: skip entirely.
       if (bridgedEnv === null) continue;
       const existing = mcpSection[server.id];
@@ -5582,6 +5641,7 @@ function validFiniteExecutionPermissionRules(
 
     const changed = changedServers.length > 0;
     if (changed) {
+      opts?.assertCurrent?.();
       parsed.mcp = mcpSection;
       mkdirSync(dirname(configPath), { recursive: true });
       writeFileSync(configPath, JSON.stringify(parsed, null, 2) + '\n', 'utf8');
@@ -5604,6 +5664,7 @@ function validFiniteExecutionPermissionRules(
         const client = this.requireClient();
         for (const server of changedServers) {
           // Register the entry exactly as persisted (incl. any bridged token).
+          opts?.assertCurrent?.();
           await client.mcp.add({
             body: {
               name: server.id,
@@ -5613,8 +5674,10 @@ function validFiniteExecutionPermissionRules(
             },
           });
         }
+        opts?.assertCurrent?.();
         registered = true;
       } catch (err) {
+        opts?.assertCurrent?.();
         logger.warn(
           `[OpencodeClientService] ensureCuratedMcps: live registration skipped: ${err instanceof Error ? err.message : String(err)}`,
         );

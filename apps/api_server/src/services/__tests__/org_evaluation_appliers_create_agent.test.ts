@@ -1,3 +1,5 @@
+import { createHumanApplierFixture, type HumanApplierFixture } from '../../__tests__/helpers/org_proposal_human_applier_fixture';
+let humanFixture: HumanApplierFixture;
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
@@ -23,6 +25,7 @@ const engine = vi.hoisted(() => ({
 }));
 
 const projection = vi.hoisted(() => ({
+  calls: vi.fn(),
   outcome: { kind: 'projected', revision: 0, write: 'written' } as {
     kind: 'projected' | 'blocked' | 'failed';
     revision: number;
@@ -44,7 +47,7 @@ vi.mock('../opencode_engine', () => ({
 }));
 
 vi.mock('../agent_profile_projection_service', () => ({
-  projectAgentProfileAfterWrite: () => projection.outcome,
+  projectAgentProfileAfterWrite: (...args: unknown[]) => { projection.calls(...args); return projection.outcome; },
   isProjectionSettled: (outcome: { kind: string }) =>
     outcome.kind !== 'blocked' && outcome.kind !== 'failed' && outcome.kind !== 'missing',
 }));
@@ -58,10 +61,12 @@ function makeDb(): Database.Database {
 
 let tmpRolesDir: string;
 
-beforeEach(() => {
+beforeEach(async () => {
   setDb(makeDb());
   resetProposalPluginsForTests();
-  tmpRolesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'create-agent-projection-'));
+  humanFixture=await createHumanApplierFixture();
+  tmpRolesDir=path.join(humanFixture.root,'roles');fs.mkdirSync(tmpRolesDir,{mode:0o700});
+  projection.calls.mockReset();
   process.env.MCP_ROLES_DIR = tmpRolesDir;
   engine.isReady = true;
   engine.listMcp.mockReset();
@@ -75,7 +80,7 @@ beforeEach(() => {
 
 afterEach(() => {
   delete process.env.MCP_ROLES_DIR;
-  fs.rmSync(tmpRolesDir, { recursive: true, force: true });
+  humanFixture.dispose();vi.restoreAllMocks();
 });
 
 async function applyCreateAgentProposal(systemPrompt: string, agentSlug: string) {
@@ -108,11 +113,13 @@ describe('create-agent projection settlement', () => {
       'scanner-blocked-agent',
     );
 
-    await expect(applyApprovedProposalAsync({ proposal, decidedByUserId: 17 })).rejects.toMatchObject({
+    await expect(applyApprovedProposalAsync({ proposal, authority:await humanFixture.human.authority(proposal),decidedByUserId: humanFixture.actorId })).rejects.toMatchObject({
       code: 'RECONCILIATION_REQUIRED',
       statusCode: 409,
     });
 
+    expect(projection.calls).not.toHaveBeenCalled();
+    expect(engine.listMcp).toHaveBeenCalled();
     expect(new AgentConfigsRepository().getById('scanner-blocked-agent')).toBeNull();
     expect(fs.existsSync(path.join(tmpRolesDir, 'scanner-blocked-agent.mcp.json'))).toBe(false);
     await expect(proposalsRepo.findByIdAsync(proposal.id)).resolves.toMatchObject({
@@ -132,11 +139,12 @@ describe('create-agent projection settlement', () => {
         agentSlug,
       );
 
-      await expect(applyApprovedProposalAsync({ proposal, decidedByUserId: 17 })).rejects.toMatchObject({
+      await expect(applyApprovedProposalAsync({ proposal, authority:await humanFixture.human.authority(proposal),decidedByUserId: humanFixture.actorId })).rejects.toMatchObject({
         code: 'RECONCILIATION_REQUIRED',
         statusCode: 409,
       });
 
+      expect(projection.calls).toHaveBeenCalledTimes(1);
       expect(new AgentConfigsRepository().getById(agentSlug)).toBeNull();
       expect(fs.existsSync(path.join(tmpRolesDir, `${agentSlug}.mcp.json`))).toBe(false);
       await expect(proposalsRepo.findByIdAsync(proposal.id)).resolves.toMatchObject({
@@ -156,11 +164,12 @@ describe('create-agent projection settlement', () => {
     );
     const failed = await proposalsRepo.updateStatusAsync(proposal.id, 'failed');
 
-    await expect(applyApprovedProposalAsync({ proposal: failed!, decidedByUserId: 17 })).rejects.toMatchObject({
+    await expect(applyApprovedProposalAsync({ proposal: failed!, authority:await humanFixture.human.authority(failed!),decidedByUserId: humanFixture.actorId })).rejects.toMatchObject({
       code: 'RECONCILIATION_REQUIRED',
       statusCode: 409,
     });
 
+    expect(projection.calls).toHaveBeenCalledTimes(1);
     expect(new AgentConfigsRepository().getById(agentSlug)).toBeNull();
     expect(fs.existsSync(path.join(tmpRolesDir, `${agentSlug}.mcp.json`))).toBe(false);
     await expect(proposalsRepo.findByIdAsync(proposal.id)).resolves.toMatchObject({
@@ -199,13 +208,15 @@ describe('create-agent projection settlement', () => {
       },
     );
 
-    await expect(applyApprovedProposalAsync({ proposal, decidedByUserId: 17 })).rejects.toMatchObject({
+    await expect(applyApprovedProposalAsync({ proposal, authority:await humanFixture.human.authority(proposal),decidedByUserId: humanFixture.actorId })).rejects.toMatchObject({
       code: 'RECONCILIATION_REQUIRED',
       statusCode: 409,
     });
 
+    expect(projection.calls).toHaveBeenCalledTimes(1);
     expect(new AgentConfigsRepository().getById(agentSlug)).toBeNull();
     expect(fs.existsSync(path.join(tmpRolesDir, `${agentSlug}.mcp.json`))).toBe(false);
+    expect(injectedOutcomeRevision).toBe(true);
     await expect(proposalsRepo.findByIdAsync(proposal.id)).resolves.toMatchObject({
       status: 'reconciliation-required',
       outcomeStatus: 'inconclusive',

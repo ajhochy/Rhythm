@@ -39,6 +39,8 @@ import { AgentSessionsRepository } from '../repositories/agent_sessions_reposito
 import { AgentSessionMessagesRepository } from '../repositories/agent_session_messages_repository';
 import { AgentOrgProposalsRepository } from '../repositories/agent_org_proposals_repository';
 import { createScopeDeltaV2Snapshot } from '../services/org_proposal_apply';
+import { createTaskPolicyHumanFixture } from './helpers/task_policy_human_fixture';
+import { resetProposalPluginsForTests } from '../services/org_proposal_apply_service';
 
 function makeDb() {
   const db = new Database(':memory:');
@@ -61,7 +63,7 @@ vi.mock('../services/opencode_engine', () => ({
         return mockIsReady;
       },
       listMcp: (...a: unknown[]) => mockListMcp(...a),
-      listSkills: async () => [],
+      listSkills: async () => [], reloadConfig: async () => true,
     };
   },
   opencodeSessionMap: new Map(),
@@ -246,12 +248,12 @@ describe('issue-857-c5: revertProposal succeeds on an active proposal', () => {
     // rollback from clobbering a later operator edit. This test now drives
     // the same active-proposal-revert scenario through the V2 snapshot the
     // real apply step actually writes.
-    const { revertProposal } = await import('../services/org_proposal_apply');
-
+    const h = await createTaskPolicyHumanFixture();
+    try {
     const configsRepo = new AgentConfigsRepository();
     const priorMcps = JSON.stringify(['rhythm', 'nfl-mcp']);
     const config = configsRepo.insert({
-      label: 'Secretary',
+      label: 'Secretary', isAgent: true, systemPrompt: 'Safely verify exact scope rollback.',
       icon: 'mail',
       allowedMcpsJson: priorMcps,
     });
@@ -269,19 +271,12 @@ describe('issue-857-c5: revertProposal succeeds on an active proposal', () => {
       dedupKey: 'issue-857-c5:active-revert',
     });
 
-    // Drive the row all the way to 'active' (applied -> measuring -> active),
-    // simulating a proposal that already passed measurement and was kept —
-    // exactly the state the maintainer needed to revert by hand.
-    forceAppliedScopeFixture(proposal.id);
-    await proposalsRepo.updateStatusAsync(proposal.id, 'measuring');
-    const active = await proposalsRepo.updateStatusAsync(proposal.id, 'active');
-    expect(active?.status).toBe('active');
-
-    // Mutate the live config to the exact post-apply value, as the real
-    // apply step would have already done before this row reached 'active'.
-    configsRepo.update(config.id, { allowedMcpsJson: snapshot.expectedAppliedValue });
-
-    const outcome = await revertProposal(active!);
+    // Actual signed forward write creates the canonical current file and
+    // durable snapshot before this already-kept change is reviewed for undo.
+    const { measuring } = await h.stage(proposal);
+    const active = (await proposalsRepo.updateStatusAsync(measuring.id, 'active'))!;
+    expect(active.status).toBe('active');
+    const outcome = await h.rollback(active);
     expect(outcome).toBe('reverted');
 
     const finalRow = await proposalsRepo.findByIdAsync(proposal.id);
@@ -291,6 +286,7 @@ describe('issue-857-c5: revertProposal succeeds on an active proposal', () => {
     const restoredConfig = configsRepo.getById(config.id);
     const restoredList = JSON.parse(restoredConfig?.allowedMcpsJson ?? '[]');
     expect(restoredList.sort()).toEqual(['nfl-mcp', 'rhythm'].sort());
+    } finally { h.dispose(); resetProposalPluginsForTests(); }
   });
 });
 

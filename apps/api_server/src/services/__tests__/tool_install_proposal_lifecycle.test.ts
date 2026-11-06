@@ -1,8 +1,9 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createToolInstallHumanFixture, writeToolFixtureArtifact, type ToolInstallHumanFixture } from '../../__tests__/helpers/tool_install_human_fixture';
+vi.mock('../managed_npm_runtime', () => ({ resolvePrivateEvaluationNpmCli: () => '/inert/npm-cli.js' }));
 import Database from 'better-sqlite3';
 
 import { runMigrations } from '../../database/migrations';
-import { setDb } from '../../database/db';
 import { AgentConfigsRepository } from '../../repositories/agent_configs_repository';
 import { AgentOrgProposalsRepository } from '../../repositories/agent_org_proposals_repository';
 import { ToolSafetyReportsRepository } from '../../repositories/tool_safety_reports_repository';
@@ -39,20 +40,23 @@ function vetOutcome(verdict: 'safe' | 'conditional' | 'unsafe' | 'unknown') {
 
 describe('D1.4 tool-install creation → vet → human decision lifecycle', () => {
   let db: Database.Database;
+  let h: ToolInstallHumanFixture;
+  let roots: ReturnType<typeof writeToolFixtureArtifact>;
   let proposals: AgentOrgProposalsRepository;
   let reports: ToolSafetyReportsRepository;
   let input: { title: string; change: Record<string, unknown> };
 
-  beforeEach(() => {
+  beforeEach(async () => {
     db = makeDb();
-    setDb(db);
+    h = await createToolInstallHumanFixture(db);
+    roots = writeToolFixtureArtifact(h.root, 'example-tool');
     proposals = new AgentOrgProposalsRepository(db);
     reports = new ToolSafetyReportsRepository(db);
     const config = new AgentConfigsRepository().insert({ label: 'D1 lifecycle', icon: 'shield' });
     input = {
       title: 'Install example-tool',
       change: {
-        toolName: 'example-tool', packageSource: 'npm:example-tool', installMethod: 'npm install',
+        toolName: 'example-tool', packageSource: roots.source, installMethod: 'local-tarball',
         agentConfigId: config.id, testPrompts: ['version-check', 'help-check'],
         evidenceBundle: {
           version: PROPOSAL_EVIDENCE_BUNDLE_VERSION,
@@ -66,6 +70,8 @@ describe('D1.4 tool-install creation → vet → human decision lifecycle', () =
       },
     };
   });
+
+  afterEach(() => { h.dispose(); db.close(); });
 
   function deps(vet: ToolInstallProposalLifecycleDeps['vet'], installer?: ToolInstallProposalLifecycleDeps['installer']): ToolInstallProposalLifecycleDeps {
     return { proposals, reports, vet, installer };
@@ -135,40 +141,34 @@ describe('D1.4 tool-install creation → vet → human decision lifecycle', () =
   });
 
   it('human denial rejects a vetted proposal and never invokes the installer', async () => {
-    let installs = 0;
     const proposal = await createAndVetToolInstallProposalAsync(input, deps(async () => vetOutcome('safe')));
-    const denied = await denyToolInstallProposalAsync(proposal.id, 7, deps(async () => vetOutcome('safe'), async () => {
-      installs += 1;
-      return { applied: true, reason: null };
-    }));
+    const denied = await denyToolInstallProposalAsync(proposal.id, h.actorId, deps(async () => vetOutcome('safe')));
     expect(denied.status).toBe('rejected');
-    expect(installs).toBe(0);
+    expect(h.actualResults).toHaveLength(0);
+    expect(h.calls).toHaveLength(0);
   });
 
-  it('approves only after durable safety and invokes the injected installer exactly once', async () => {
-    let installs = 0;
+  it('approves only after signed durable safety and invokes the actual installer exactly once', async () => {
     const proposal = await createAndVetToolInstallProposalAsync(input, deps(async () => vetOutcome('safe')));
-    const applied = await approveVettedToolInstallProposalAsync(proposal.id, 7, false, deps(async () => vetOutcome('safe'), async () => {
-      installs += 1;
-      return { applied: true, reason: null };
-    }));
+    const applied = await h.approve(proposal, roots);
     expect(applied.status).toBe('applied');
-    expect(installs).toBe(1);
+    expect(h.calls).toHaveLength(1);
+    expect(h.actualResults).toEqual([{ applied: true, reason: null }]);
   });
 
   it('CAS-claims approval before installation so concurrent approvals invoke the installer once', async () => {
-    let installs = 0;
     const proposal = await createAndVetToolInstallProposalAsync(input, deps(async () => vetOutcome('safe')));
-    const lifecycleDeps = deps(async () => vetOutcome('safe'), async () => {
-      installs += 1;
-      return { applied: true, reason: null };
-    });
+    h.select(roots);
+    // Both real grants bind the same reviewed row/report before either CAS.
+    const first = await h.human.authority(proposal);
+    const second = await h.human.authority(proposal);
     const results = await Promise.allSettled([
-      approveVettedToolInstallProposalAsync(proposal.id, 7, false, lifecycleDeps),
-      approveVettedToolInstallProposalAsync(proposal.id, 7, false, lifecycleDeps),
+      approveVettedToolInstallProposalAsync(proposal.id, h.actorId, false, { proposals, reports, authority: first }),
+      approveVettedToolInstallProposalAsync(proposal.id, h.actorId, false, { proposals, reports, authority: second }),
     ]);
     expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
-    expect(installs).toBe(1);
+    expect(h.calls).toHaveLength(1);
+    expect(h.actualResults).toEqual([{ applied: true, reason: null }]);
     expect((await proposals.findByIdAsync(proposal.id))?.status).toBe('applied');
   });
 

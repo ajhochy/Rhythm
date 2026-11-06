@@ -8,6 +8,7 @@ import {
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 
 import { env } from '../config/env';
+import { canUseWorkspaceProject, requireWorkspacePathUse, workspaceProjectActorId } from '../security/workspace_project_access';
 import { AppError } from '../errors/app_error';
 import { ProjectsRepository } from '../repositories/projects_repository';
 import { canonicalize, containsReal } from '../utils/path_containment';
@@ -15,6 +16,10 @@ import { canonicalize, containsReal } from '../utils/path_containment';
 export interface MobileProjectScope {
   id: string;
   root: string;
+  userId?: number;
+  privacyOwnerUserId?: number;
+  /** Set only by the server scope constructors, never copied from a request body. */
+  workspaceAccessChecked?: true;
 }
 
 export type MobileProjectsReader = Pick<ProjectsRepository, 'findById'>;
@@ -63,7 +68,7 @@ function resolveDefaultSessionScope(): MobileProjectScope {
     // Empty id == "no project", matching how desktop persists an unassigned
     // session (agent_sessions.project_id NULL / ''). It is deliberately not a
     // sentinel that could collide with a real opaque project id.
-    return { id: '', root };
+    return { id: '', root, workspaceAccessChecked: true };
   } catch {
     throw unavailableProject();
   }
@@ -83,20 +88,22 @@ function resolveDefaultSessionScope(): MobileProjectScope {
 export function resolveMobileProject(
   projectId: unknown,
   projects: MobileProjectsReader = new ProjectsRepository(),
+  userId?: number,
 ): MobileProjectScope {
   if (typeof projectId !== 'string' || projectId.trim() === '') {
     throw AppError.badRequest('X-Rhythm-Project-ID is required');
   }
 
   const project = projects.findById(projectId.trim());
-  if (!project || project.archivedAt !== null) throw unavailableProject();
+  if (!project || project.archivedAt !== null || !canUseWorkspaceProject(project, userId)) throw unavailableProject();
 
   try {
     const root = canonicalize(project.cwd);
     if (!statSync(root).isDirectory() || !containsReal(root, root)) {
       throw unavailableProject();
     }
-    return { id: project.id, root };
+    return { id: project.id, root, workspaceAccessChecked: true, ...(userId === undefined ? {} : { userId }),
+      ...(project.ownerUserId == null ? {} : { privacyOwnerUserId: project.ownerUserId }) };
   } catch {
     throw unavailableProject();
   }
@@ -109,11 +116,12 @@ export function resolveMobileProject(
  */
 export function listMobileProjects(
   projects: MobileProjectsCatalogReader = new ProjectsRepository(),
+  userId?: number,
 ): MobileProjectCatalogItem[] {
   const catalog: MobileProjectCatalogItem[] = [];
   for (const project of projects.list()) {
     try {
-      resolveMobileProject(project.id, projects);
+      resolveMobileProject(project.id, projects, userId);
       catalog.push({
         id: project.id,
         name: project.name,
@@ -152,6 +160,7 @@ export function resolveMobileProjectPath(
   if (!containsReal(scope.root, canonicalTarget)) {
     throw AppError.forbidden('Project path is outside the selected project');
   }
+  if (scope.workspaceAccessChecked) requireWorkspacePathUse(canonicalTarget, scope.userId);
   return canonicalTarget;
 }
 
@@ -224,6 +233,7 @@ export function requireMobileProject(
       const scope = resolveMobileProject(
         req.header('X-Rhythm-Project-ID'),
         projects,
+        workspaceProjectActorId(req),
       );
       const requestedPath = hasOwnField(req.body, 'path')
         ? (req.body as Record<string, unknown>).path
@@ -257,8 +267,9 @@ export function requireMobileProjectScope(
       const header = req.header('X-Rhythm-Project-ID');
       req.mobileProject =
         typeof header === 'string' && header.trim() !== ''
-          ? resolveMobileProject(header, projects)
-          : resolveDefaultSessionScope();
+          ? resolveMobileProject(header, projects, workspaceProjectActorId(req))
+          : { ...resolveDefaultSessionScope(), userId: workspaceProjectActorId(req) };
+      requireWorkspacePathUse(req.mobileProject.root, workspaceProjectActorId(req));
       next();
     } catch (error) {
       next(error instanceof AppError ? error : AppError.internal());

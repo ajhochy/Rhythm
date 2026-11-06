@@ -9,6 +9,10 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 
+import Database from 'better-sqlite3';
+import { setDb } from '../../database/db';
+import { runMigrations } from '../../database/migrations';
+
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type { Project } from '../../models/project';
@@ -18,10 +22,19 @@ import {
   resolveMobileProjectPath,
 } from '../mobile_project_scope';
 
+function installMobileScopeDatabase() {
+  const db = new Database(':memory:');
+  const previousDb = setDb(db);
+  try { runMigrations(db); }
+  catch (error) { setDb(previousDb); db.close(); throw error; }
+  return () => { setDb(previousDb); db.close(); };
+}
+
 describe('mobile project scope', () => {
   let boundary: string;
   let root: string;
   let outside: string;
+  let restoreDatabase: (() => void) | undefined;
 
   beforeEach(() => {
     boundary = mkdtempSync(join(tmpdir(), 'mobile-project-scope-'));
@@ -32,9 +45,11 @@ describe('mobile project scope', () => {
     writeFileSync(join(root, 'nested', 'inside.txt'), 'inside');
     writeFileSync(join(outside, 'secret.txt'), 'outside');
     symlinkSync(outside, join(root, 'escape'));
+    restoreDatabase = installMobileScopeDatabase();
   });
 
   afterEach(() => {
+    restoreDatabase?.(); restoreDatabase = undefined;
     rmSync(boundary, { recursive: true, force: true });
   });
 
@@ -59,6 +74,7 @@ describe('mobile project scope', () => {
     expect(scope).toEqual({
       id: project.id,
       root: realpathSync(root),
+      workspaceAccessChecked: true,
     });
     expect(scope.root).not.toBe(project.vcsRoot);
     expect(resolveMobileProjectPath(scope, 'nested/inside.txt'))

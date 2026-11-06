@@ -1,3 +1,4 @@
+import { createOrgProposalApplicationHuman, type OrgProposalApplicationHuman } from './helpers/org_proposal_application_human';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -16,15 +17,17 @@ import { registerAllProposalAppliers } from '../services/org_proposal_appliers_w
 let db: Database.Database;
 let previousDb: Database.Database | null;
 
-beforeEach(() => {
+beforeEach(async () => {
   db = new Database(':memory:');
   db.pragma('foreign_keys = ON');
   runMigrations(db);
   previousDb = setDb(db);
   resetProposalPluginsForTests();
+  human = await createOrgProposalApplicationHuman(5);
 });
 
 afterEach(() => {
+  human?.restore();
   resetProposalPluginsForTests();
   setDb(previousDb);
   db.close();
@@ -69,8 +72,8 @@ describe('non-scope pre-apply crash recovery', () => {
     expect(recovered!.revision).toBeGreaterThan(generic!.revision);
     await expect(proposals.findByIdAsync(scope!.id)).resolves.toMatchObject({ status: 'approved' });
     await expect(proposals.findByIdAsync(toolInstall!.id)).resolves.toMatchObject({ status: 'approved' });
-    await expect(applyApprovedProposalAsync({ proposal: generic!, decidedByUserId: 5 }))
-      .resolves.toMatchObject({ kind: 'conflict' });
+    await expect(approve({ proposal: generic!, decidedByUserId: 5 }))
+      .rejects.toThrow(/authority|human/i);
   });
 });
 
@@ -98,7 +101,7 @@ describe('expand-delegation no-op safety', () => {
       }),
     });
 
-    const outcome = await applyApprovedProposalAsync({ proposal, decidedByUserId: 5 });
+    const outcome = await approve({ proposal, decidedByUserId: 5 });
 
     expect(outcome).toMatchObject({ kind: 'conflict' });
     expect(configs.getById(manager.id)?.allowedDelegatesJson).toBe(JSON.stringify([existing.id]));
@@ -130,9 +133,15 @@ describe('expand-delegation no-op safety', () => {
       }),
     });
 
-    await expect(applyApprovedProposalAsync({ proposal, decidedByUserId: 5 }))
+    await expect(approve({ proposal, decidedByUserId: 5 }))
       .resolves.toMatchObject({ kind: 'applied' });
     expect(JSON.parse(configs.getById(manager.id)?.allowedDelegatesJson ?? '[]'))
       .toEqual([existing.id, added.id]);
   });
 });
+
+async function approve(input: Parameters<typeof applyApprovedProposalAsync>[0]) {
+  return applyApprovedProposalAsync({ ...input, authority: await human.authority(input.proposal) });
+}
+
+let human: OrgProposalApplicationHuman;

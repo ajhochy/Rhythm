@@ -37,7 +37,9 @@ export class NotificationsRepository {
    * identity. The D4.6 partial unique index is the concurrency backstop: a
    * repeated post-commit sweep cannot create a second regression alert.
    */
-  async insertOnceAsync(dto: InsertNotificationDto): Promise<boolean> {
+  async insertOnceAsync(dto: InsertNotificationDto, assertCurrent?: () => void): Promise<boolean> {
+    assertCurrent?.();
+    if (assertCurrent && env.dbClient !== 'sqlite') throw new Error('post-apply-feedback-local-only');
     if (env.dbClient === 'postgres') {
       const result = await getPostgresPool().query(
         `INSERT INTO notifications (recipient_user_id, type, entity_type, entity_id, message)
@@ -48,13 +50,18 @@ export class NotificationsRepository {
       );
       return result.rows.length === 1;
     }
-    const result = getDb()
+    const db = getDb();
+    return db.transaction(() => {
+      assertCurrent?.();
+      const result = db
       .prepare(
         `INSERT OR IGNORE INTO notifications (recipient_user_id, type, entity_type, entity_id, message)
          VALUES (?, ?, ?, ?, ?)`,
       )
       .run(dto.recipientUserId, dto.type, dto.entityType, dto.entityId, dto.message);
-    return result.changes === 1;
+      assertCurrent?.();
+      return result.changes === 1;
+    })();
   }
 
   async insertAsync(dto: InsertNotificationDto): Promise<void> {

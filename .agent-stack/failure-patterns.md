@@ -788,3 +788,11 @@ Bounded owned-session fixture c7 passed, while fresh native UI creation produced
 ## 2026-10-11 installed69 isolated closeout
 
 Actual live proposal hold with installed strict-schema/binding-spread contradiction (C3 inference); native repairedskills absent in fresh HOME (C5); owned unenrolled fixture missed normal ownerNULL UI creation (C2); irrelevant Memory excerpt admitted (C3); Dayflow fixture primary_designation setup refuses after ordinaryroot designation (C5); planning receipt/status display lacks accurate sync coverage (C1); sign-in modelcatalog stale until normal relaunch (C5). Keep current8passes/6setuprefusals separate from earlierfresh14passes. True bare retired Memory continuation abstains but misexplains olderhiddenevidence. Routing choice persists restart; supported Reconnect required, no addedturn. No full deliverable PASS or current platformevaluatorhold; coding artifact/delivery/cancellation gates blocked. Evidence: docs/ai/runs/2026-10-11-installed-69-isolated-closeout.md and private current receipts.
+
+## 2026-11-05 — Qualification ordinary-skill visual checkpoint
+
+- Result: controlled visual smoke PASS at desktop and mobile; no divergence.
+- Category: none.
+- Criteria: OC-U01 exact separate creation/access decisions.
+- Boundary: routed API/native signer; real signed engine/native proof remains pending.
+- Next: current full suite and fresh signed sandbox qualification.

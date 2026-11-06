@@ -29,6 +29,8 @@ import { setDb, getDb } from '../database/db';
 import { AgentOrgProposalsRepository } from '../repositories/agent_org_proposals_repository';
 import { AgentRunOutcomesRepository } from '../repositories/agent_run_outcomes_repository';
 import { AgentConfigsRepository, type RevisionedAgentConfig } from '../repositories/agent_configs_repository';
+import { UsersRepository } from '../repositories/users_repository';
+import type { User } from '../models/user';
 import { OrgProposalsController } from '../controllers/org_proposals_controller';
 import {
   assignCohort,
@@ -86,6 +88,7 @@ function systemPromptSpec(candidateValue: string, profileTargetHash: string): Re
 }
 
 let profileTargetHash: string;
+let reviewer: User;
 
 // The optimizer run loop builds an audit snapshot from the engine. Same mock
 // shape the other full-loop contract tests use (issue_936_contract.test.ts).
@@ -185,6 +188,7 @@ async function declareViaRoute(
   await controller.declareExperiment(
     {
       params: { id: proposalId },
+      auth: { user: reviewer },
       body: {
         evidenceBundle: bundle(),
         baselineSpec: systemPromptSpec(BASELINE_SYSTEM_PROMPT, profileTargetHash),
@@ -266,6 +270,7 @@ let originalTreatmentV2Enabled: boolean;
 
 beforeEach(() => {
   setDb(makeDb());
+  reviewer = new UsersRepository().create({ name: 'Experiment reviewer', email: 'cohort-reviewer@example.invalid', role: 'admin' });
   listMcp.mockReset().mockResolvedValue({});
   listSkills.mockReset().mockResolvedValue([]);
   delete process.env.RHYTHM_OPTIMIZER_MODE;

@@ -5,7 +5,10 @@ import { existsSync, promises as fs } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 
 import { resolveManagedToolArtifactRoot, resolveManagedToolRoot } from '../config/env';
-import type { AgentOrgProposal } from '../models/agent_org_proposal';
+import { assertConsumedToolApplicationAuthority, assertToolApplicationOutputRoots, consumeToolApplicationExecution, assertConsumedOrgProposalApplicationContext, type OrgProposalApplicationAuthority } from '../security/org_proposal_human_authority';
+import { ToolSafetyReportsRepository } from '../repositories/tool_safety_reports_repository';
+import { agentOrgProposalToJson, type AgentOrgProposal } from '../models/agent_org_proposal';
+import { AgentOrgProposalsRepository } from '../repositories/agent_org_proposals_repository';
 import { buildToolInstallProposalFingerprint, evaluateToolInstallSafetyAsync } from './tool_install_safety_policy';
 import { LOCAL_TARBALL_INSTALL_METHOD, MANAGED_TOOL_MAX_ARCHIVE_BYTES, inspectImmutableLocalTarball, parseImmutableLocalTarballSource, validateImmutableLocalTarballBytes } from './tool_install_artifact';
 import { isSafeToolName } from './tool_install_safety';
@@ -27,6 +30,8 @@ export interface ToolInstallApplyResult {
 export type ToolInstallApplier = (proposal: AgentOrgProposal) => Promise<ToolInstallApplyResult>;
 
 export interface ToolInstallApplyDeps {
+  /** Opaque central/worker claim; never accepted as a serialized request value. */
+  authority?: OrgProposalApplicationAuthority;
   /** Code-owned test/sandbox roots. Never accepted from a request. */
   managedRoot?: string;
   artifactRoot?: string;
@@ -190,10 +195,27 @@ async function verifyActivated(toolsRoot: string, destinationName: string, artif
   } catch { return false; }
 }
 
-async function removeOwnedChild(root: string, child: string): Promise<void> {
+async function removeOwnedChild(root: string, child: string, authority: OrgProposalApplicationAuthority | undefined): Promise<void> {
+  assertConsumedOrgProposalApplicationContext(authority);
   const path = join(root, child);
   const canonical = await ownedChildDirectory(root, child);
+  assertConsumedOrgProposalApplicationContext(authority);
   if (canonical) await fs.rm(path, { recursive: true, force: true });
+}
+
+/** The durable report may advance independently of the proposal claim. */
+async function recheckToolExecutionAuthority(proposal: AgentOrgProposal,
+  authority: OrgProposalApplicationAuthority | undefined,
+  roots: { managedRoot: string; artifactRoot: string }): Promise<void> {
+  assertConsumedToolApplicationAuthority(authority, proposal);
+  assertToolApplicationOutputRoots(authority, roots);
+  const report = await new ToolSafetyReportsRepository().findByProposalIdAsync(proposal.id);
+  assertConsumedToolApplicationAuthority(authority, proposal, report);
+  const current = await new AgentOrgProposalsRepository().findByIdAsync(proposal.id);
+  assertConsumedToolApplicationAuthority(authority, proposal, report);
+  assertToolApplicationOutputRoots(authority, roots);
+  if (!current || JSON.stringify(agentOrgProposalToJson(current)) !== JSON.stringify(agentOrgProposalToJson(proposal)))
+    throw new Error('Tool execution no longer has its exact durable approved claim');
 }
 
 /**
@@ -201,6 +223,8 @@ async function removeOwnedChild(root: string, child: string): Promise<void> {
  * not installed: they lack a byte identity shared by sandbox and apply.
  */
 async function applyImmutableLocalTarballAsync(proposal: AgentOrgProposal, deps: ToolInstallApplyDeps): Promise<ToolInstallApplyResult> {
+  const roots = { managedRoot: deps.managedRoot ?? resolveManagedToolRoot(),
+    artifactRoot: deps.artifactRoot ?? resolveManagedToolArtifactRoot() };
   const candidate = inputs(proposal);
   if (!candidate || candidate.method !== LOCAL_TARBALL_INSTALL_METHOD) {
     return { applied: false, reason: 'tool_install_apply_unsupported_method' };
@@ -208,16 +232,21 @@ async function applyImmutableLocalTarballAsync(proposal: AgentOrgProposal, deps:
   if (!isSafeToolName(candidate.toolName)) return { applied: false, reason: 'tool_install_apply_immutable_artifact_refused' };
   const digest = parseImmutableLocalTarballSource(candidate.source);
   if (!digest) return { applied: false, reason: 'tool_install_apply_immutable_artifact_refused' };
+  const explicitHumanConfirmation = assertConsumedToolApplicationAuthority(deps.authority, proposal);
   if (!deps.skipSafetyRecheck) {
-    const safety = await evaluateToolInstallSafetyAsync(proposal);
+    const safety = await evaluateToolInstallSafetyAsync(proposal, { explicitHumanConfirmation });
     if (!safety.allowed) return { applied: false, reason: 'tool_install_apply_safety_refused' };
   }
+  await recheckToolExecutionAuthority(proposal, deps.authority, roots);
+  assertConsumedToolApplicationAuthority(deps.authority, proposal);
   const fingerprint = buildToolInstallProposalFingerprint(proposal);
   if (!fingerprint) return { applied: false, reason: 'tool_install_apply_immutable_artifact_refused' };
-  const artifact = inspectImmutableLocalTarball(deps.artifactRoot ?? resolveManagedToolArtifactRoot(), digest, candidate.toolName);
+  const artifact = inspectImmutableLocalTarball(roots.artifactRoot, digest, candidate.toolName);
   if (!artifact) return { applied: false, reason: 'tool_install_apply_immutable_artifact_refused' };
   await deps.afterArtifactInspection?.();
-  const root = await ownedDirectory(deps.managedRoot ?? resolveManagedToolRoot(), true);
+  await recheckToolExecutionAuthority(proposal, deps.authority, roots);
+  assertConsumedToolApplicationAuthority(deps.authority, proposal);
+  const root = await ownedDirectory(roots.managedRoot, true);
   if (!root) return { applied: false, reason: 'tool_install_apply_failed' };
   const tools = await ownedChildDirectory(root, 'tools', true);
   if (!tools) return { applied: false, reason: 'tool_install_apply_failed' };
@@ -255,11 +284,15 @@ async function applyImmutableLocalTarballAsync(proposal: AgentOrgProposal, deps:
       const stagedArchive = await readOwnedFile(staging, 'artifact.tgz');
       if (!stagedArchive || !validateImmutableLocalTarballBytes(stagedArchive, digest, candidate.toolName)) throw new Error('staged artifact validation failed');
       await fs.writeFile(join(staging, 'package.json'), JSON.stringify({ private: true }), { mode: 0o600, flag: 'wx' });
+      await recheckToolExecutionAuthority(proposal, deps.authority, roots);
+      assertConsumedToolApplicationAuthority(deps.authority, proposal);
       const npm = npmCliPath();
       if (!npm) throw new Error('npm cli unavailable');
       await (deps.runner ?? defaultRunner)([
         process.execPath, npm, 'install', '--ignore-scripts', '--offline', '--no-audit', '--no-fund', '--omit=dev', '--omit=optional', './artifact.tgz',
       ], staging);
+      await recheckToolExecutionAuthority(proposal, deps.authority, roots);
+      assertConsumedToolApplicationAuthority(deps.authority, proposal);
       const now = new Date().toISOString();
       const receipt: ManagedInstallReceipt = { version: 1, ...expected, status: 'active', installedAt: now, verifiedAt: now };
       await fs.writeFile(join(staging, '.rhythm-managed-install.json'), JSON.stringify(receipt), { mode: 0o600, flag: 'wx' });
@@ -269,18 +302,26 @@ async function applyImmutableLocalTarballAsync(proposal: AgentOrgProposal, deps:
         const result: ToolInstallApplyResult = await verifyActivated(tools, leaf, digest, candidate.toolName, expected)
           ? { applied: true, reason: null }
           : { applied: false, reason: 'tool_install_apply_conflict' };
-        await removeOwnedChild(stagingRoot, stagingName);
+        await removeOwnedChild(stagingRoot, stagingName, deps.authority);
         return result;
       }
+      await recheckToolExecutionAuthority(proposal, deps.authority, roots);
+      assertConsumedToolApplicationAuthority(deps.authority, proposal);
       await fs.rename(staging, destination);
       return await verifyActivated(tools, leaf, digest, candidate.toolName, expected)
         ? { applied: true, reason: null }
         : { applied: false, reason: 'tool_install_apply_failed' };
     } catch {
-      await removeOwnedChild(stagingRoot, stagingName);
+      // Context retirement means the path may now name somebody else's state.
+      // Retain staging/lock for the owner instead of deleting through that path.
+      assertConsumedOrgProposalApplicationContext(deps.authority);
+      await removeOwnedChild(stagingRoot, stagingName, deps.authority);
       return { applied: false, reason: 'tool_install_apply_failed' };
     } finally {
-      if (lockHeld) await removeOwnedChild(lockRoot, lockName);
+      if (lockHeld) {
+        assertConsumedOrgProposalApplicationContext(deps.authority);
+        await removeOwnedChild(lockRoot, lockName, deps.authority);
+      }
     }
   } catch { return { applied: false, reason: 'tool_install_apply_failed' }; }
 }
@@ -321,5 +362,11 @@ export async function applyVettedToolInstallAsync(
   applier?: ToolInstallApplier,
   deps: ToolInstallApplyDeps = {},
 ): Promise<ToolInstallApplyResult> {
-  return applier ? applier(proposal) : applyImmutableLocalTarballAsync(proposal, deps);
+  const roots = { managedRoot: deps.managedRoot ?? resolveManagedToolRoot(),
+    artifactRoot: deps.artifactRoot ?? resolveManagedToolArtifactRoot() };
+  await recheckToolExecutionAuthority(proposal, deps.authority, roots);
+  assertConsumedToolApplicationAuthority(deps.authority, proposal);
+  assertToolApplicationOutputRoots(deps.authority, roots);
+  consumeToolApplicationExecution(deps.authority, proposal);
+  return applier ? applier(proposal) : applyImmutableLocalTarballAsync(proposal, { ...deps, ...roots });
 }

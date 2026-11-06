@@ -21,6 +21,7 @@ describe('D1.5 tool safety review projection route', () => {
   let db: Database.Database;
   let baseUrl: string;
   let close: () => Promise<void>;
+  let headers: Record<string, string>;
 
   beforeEach(async () => {
     vi.resetModules();
@@ -32,11 +33,20 @@ describe('D1.5 tool safety review projection route', () => {
     db.pragma('foreign_keys = ON');
     runMigrations(db);
     setDb(db);
+    const { UsersRepository } = await import('../repositories/users_repository');
+    const { SessionsRepository } = await import('../repositories/sessions_repository');
+    // These are system-global fixture proposals, reviewed by a real admin session.
+    const actor = new UsersRepository().create({ name: 'Tool safety reviewer', email: 'tool-reviewer@example.invalid', role: 'admin' });
+    const session = await new SessionsRepository().createAsync(actor.id);
+    headers = { Authorization: `Bearer ${session.token}` };
     ({ baseUrl, close } = await startTestServer(createApp()));
   });
 
   afterEach(async () => {
     await close();
+    const { setDb } = await import('../database/db');
+    setDb(null);
+    db.close();
     vi.unstubAllEnvs();
     vi.resetModules();
   });
@@ -61,7 +71,7 @@ describe('D1.5 tool safety review projection route', () => {
          'sandbox_candidate_failed', '{"stdout":"raw output", "token":"sk-not-for-ui"}')`)
         .run(`report-${status}`, proposalId);
 
-      const response = await fetch(`${baseUrl}/agent-org-proposals?status=${status}`);
+      const response = await fetch(`${baseUrl}/agent-org-proposals?status=${status}`, { headers });
       expect(response.status).toBe(200);
       const [body] = await response.json() as Array<Record<string, unknown>>;
 
@@ -100,7 +110,7 @@ describe('D1.5 tool safety review projection route', () => {
          '[]', '[]', '[]', 0, 'unknown', ?, '{"raw":"sk-not-for-ui"}')`)
         .run(`report-${reason}`, proposalId, reason);
 
-      const response = await fetch(`${baseUrl}/agent-org-proposals?status=pending`);
+      const response = await fetch(`${baseUrl}/agent-org-proposals?status=pending`, { headers });
       expect(response.status).toBe(200);
       const [body] = await response.json() as Array<Record<string, unknown>>;
 
@@ -124,7 +134,7 @@ describe('D1.5 tool safety review projection route', () => {
       VALUES ('bad-report', 'malformed', 'unsafe tool; sk-not-for-ui', 'npm:unsafe', 'npm install', -1, 2,
        'not-json', '[]', '[]', 0, 'safe', 'raw reason sk-not-for-ui', '{"stderr":"raw"}')`).run();
 
-    const response = await fetch(`${baseUrl}/agent-org-proposals?status=pending`);
+    const response = await fetch(`${baseUrl}/agent-org-proposals?status=pending`, { headers });
     const [body] = await response.json() as Array<Record<string, unknown>>;
     expect(body.changeJson).toBeNull();
     expect(body.toolSafety).toEqual({ state: 'malformed', verdict: 'unknown' });

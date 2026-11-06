@@ -13,6 +13,8 @@ const { run } = vi.hoisted(() => ({ run: vi.fn() }));
 vi.mock('../services/agent_runner', () => ({ run }));
 
 import Database from 'better-sqlite3';
+import { createSkillPolicyHumanFixture, type SkillPolicyHumanFixture } from './helpers/skill_policy_human_fixture';
+vi.mock('../services/opencode_engine', () => ({ opencodeClient: { isReady: false, hasOwnedEngine: false, reloadSkills: vi.fn(async () => []), reloadConfig: vi.fn(async () => true) } }));
 import {
   _setRefineRunning,
   getCuratorRefineStatus,
@@ -110,16 +112,18 @@ describe('skill_refiner default rewrite (via AgentRunner, #1110 cheap tier)', ()
 });
 
 describe('skill_refiner default categorical judge (via AgentRunner, #1110 cheap tier)', () => {
+  let fixture: SkillPolicyHumanFixture;
   const REAL_VITEST = process.env.VITEST;
   const REAL_NODE = process.env.NODE_ENV;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.resetAllMocks();
     _setRefineRunning(false);
     const db = new Database(':memory:');
     db.pragma('foreign_keys = ON');
     runMigrations(db);
     setDb(db);
+    fixture = await createSkillPolicyHumanFixture();
     // Lift the test guard so refineExistingSkill runs its REAL default judge
     // (defaultJudge → run()); the mocked run() guarantees no model is hit.
     delete process.env.VITEST;
@@ -127,6 +131,7 @@ describe('skill_refiner default categorical judge (via AgentRunner, #1110 cheap 
   });
 
   afterEach(() => {
+    fixture.dispose();
     _setRefineRunning(false);
     if (REAL_VITEST === undefined) delete process.env.VITEST;
     else process.env.VITEST = REAL_VITEST;
@@ -137,6 +142,7 @@ describe('skill_refiner default categorical judge (via AgentRunner, #1110 cheap 
   it('runs the default judge through run() once, cheap taskKind, zero MCP/skill scope, and consumes .result', async () => {
     const repo = new AgentSkillsRepository();
     repo.create({ title: 'Send the weekly staff email', description: 'old', confidence: 0.7 });
+    fixture.seed('Send the weekly staff email', '# Old exact body\n', 'old');
     run.mockResolvedValue({
       sessionId: 's',
       result: 'better — clearer and more complete',
@@ -152,10 +158,14 @@ describe('skill_refiner default categorical judge (via AgentRunner, #1110 cheap 
         description: 'A clearer, more complete description',
         confidence: 0.8,
       },
-      { repo, applyToEngine },
+      { repo, applyToEngine, sourceSessionId: fixture.sourceId },
     );
 
-    expect(result).toBe('revised');
+    expect(result).toBe('proposed');
+    const queued = await fixture.queued('Send the weekly staff email'); expect(queued).toHaveLength(1);
+    expect(queued[0].ownerUserId).toBe(fixture.ownerId);
+    expect(JSON.parse(queued[0].changeJson!).revisedBody).toContain('A clearer, more complete description');
+    expect(JSON.parse(queued[0].provenanceJson!)).toMatchObject({ sourceSessionId: fixture.sourceId, humanReviewRequired: true });
     expect(run).toHaveBeenCalledTimes(1);
     expect(run.mock.calls[0][0]).toMatchObject({
       sessionName: 'skill-refine-judge',
@@ -166,7 +176,7 @@ describe('skill_refiner default categorical judge (via AgentRunner, #1110 cheap 
     });
     expect(run.mock.calls[0][0].modelOverride).toBeUndefined();
     // The judge parsed run().result ("better …") → 'better' → apply fired.
-    expect(applyToEngine).toHaveBeenCalledTimes(1);
+    expect(applyToEngine).not.toHaveBeenCalled();
     expect(getCuratorRefineStatus().running).toBe(false);
   });
 

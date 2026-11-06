@@ -23,8 +23,13 @@
  *    key introduced by the drafted change_json).
  */
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
+import {createBodyHumanFixture,type BodyHumanFixture} from './helpers/body_human_fixture';
+import {revertProposal} from '../services/org_proposal_apply';
+import {resetProposalPluginsForTests} from '../services/org_proposal_apply_service';
+vi.mock('../services/opencode_engine',()=>({opencodeClient:{isReady:false,hasOwnedEngine:false,reloadConfig:vi.fn(async()=>true)}}));
+let humanFixture:BodyHumanFixture,db:Database.Database,previous:ReturnType<typeof setDb>;
 
 import { runMigrations } from '../database/migrations';
 import { setDb } from '../database/db';
@@ -39,9 +44,10 @@ function makeDb() {
   return db;
 }
 
-beforeEach(() => {
-  setDb(makeDb());
+beforeEach(async () => {
+  db=makeDb();previous=setDb(db);humanFixture=await createBodyHumanFixture();
 });
+afterEach(()=>{humanFixture.dispose();resetProposalPluginsForTests();setDb(previous);db.close();vi.restoreAllMocks();});
 
 /** Build the raw scope_hygiene_generator consolidate-skill pairing payload (no body). */
 function pairingChangeJson(skillIdA: string, skillIdB: string, titleA: string, titleB: string) {
@@ -49,7 +55,7 @@ function pairingChangeJson(skillIdA: string, skillIdB: string, titleA: string, t
 }
 
 describe('issue-852-c1: a consolidate-skill proposal gains a drafted merged body and becomes measurable', () => {
-  it('drafts a merged body onto the proposal changeJson so measureProposal no longer skips it', async () => {
+  it('signed consolidation produces a receipt-bound drafted body so real measurement no longer skips it', async () => {
     // Bug this catches: consolidate-skill proposals carry only the
     // {skillIdA, skillIdB, titleA, titleB, similarity} pairing shape forever,
     // so org_proposal_measure.measureBodyRefinement's isBodyRefinementChange()
@@ -79,10 +85,9 @@ describe('issue-852-c1: a consolidate-skill proposal gains a drafted merged body
       dedupKey: `consolidate-skill:${skillA.id}:${skillB.id}`,
     });
 
-    const { applyProposal } = await import('../services/org_proposal_apply');
     const { measureProposal } = await import('../services/org_proposal_measure');
 
-    await applyProposal(proposal);
+    await humanFixture.apply(proposal);
     const measuring = await proposalsRepo.findByIdAsync(proposal.id);
     expect(measuring?.status).toBe('measuring');
 
@@ -164,9 +169,8 @@ describe('issue-852-c3: measured via scoreSkillBody; kept only on a strictly hig
       dedupKey: `consolidate-skill:${skillA.id}:${skillB.id}:keep`,
     });
 
-    const { applyProposal } = await import('../services/org_proposal_apply');
     const { measureProposal } = await import('../services/org_proposal_measure');
-    await applyProposal(proposal);
+    await humanFixture.apply(proposal);
     const measuring = await proposalsRepo.findByIdAsync(proposal.id);
 
     const outcome = await measureProposal(measuring!, {
@@ -199,16 +203,19 @@ describe('issue-852-c3: measured via scoreSkillBody; kept only on a strictly hig
       dedupKey: `consolidate-skill:${skillA.id}:${skillB.id}:revert`,
     });
 
-    const { applyProposal } = await import('../services/org_proposal_apply');
     const { measureProposal } = await import('../services/org_proposal_measure');
-    await applyProposal(proposal);
+    await humanFixture.apply(proposal);
     const measuring = await proposalsRepo.findByIdAsync(proposal.id);
 
     // Merged (revised) body scores the SAME as baseline -> no improvement.
-    const outcome = await measureProposal(measuring!, {
+    const recommendation = await measureProposal(measuring!, {
       scoreSkillBody: async () => ({ score: 50, reason: 'no improvement' }),
     });
-
+    expect(recommendation).toBe('awaiting-human');
+    // Passive evidence never restores a target. A distinct real signed inverse
+    // owns both rows/files and the terminal proposal status.
+    const held=(await proposalsRepo.findByIdAsync(proposal.id))!;
+    const outcome=await revertProposal(held,{rollbackAuthority:await humanFixture.human.rollbackAuthority(held)});
     expect(outcome).toBe('reverted');
     const finalRow = await proposalsRepo.findByIdAsync(proposal.id);
     expect(finalRow?.status).toBe('reverted');
@@ -235,9 +242,8 @@ describe('issue-852-c4: applying a consolidate-skill proposal writes the merged 
       dedupKey: `consolidate-skill:${skillA.id}:${skillB.id}:apply`,
     });
 
-    const { applyProposal } = await import('../services/org_proposal_apply');
     const { measureProposal } = await import('../services/org_proposal_measure');
-    await applyProposal(proposal);
+    await humanFixture.apply(proposal);
     const measuring = await proposalsRepo.findByIdAsync(proposal.id);
 
     await measureProposal(measuring!, {
@@ -280,14 +286,16 @@ describe('issue-852-c4: applying a consolidate-skill proposal writes the merged 
       dedupKey: `consolidate-skill:${skillA.id}:${skillB.id}:revert-apply`,
     });
 
-    const { applyProposal } = await import('../services/org_proposal_apply');
     const { measureProposal } = await import('../services/org_proposal_measure');
-    await applyProposal(proposal);
+    await humanFixture.apply(proposal);
     const measuring = await proposalsRepo.findByIdAsync(proposal.id);
 
-    await measureProposal(measuring!, {
+    const recommendation=await measureProposal(measuring!, {
       scoreSkillBody: async () => ({ score: 1, reason: 'always worse' }),
     });
+    expect(recommendation).toBe('awaiting-human');
+    const held=(await proposalsRepo.findByIdAsync(proposal.id))!;
+    expect(await revertProposal(held,{rollbackAuthority:await humanFixture.human.rollbackAuthority(held)})).toBe('reverted');
 
     const finalRow = await proposalsRepo.findByIdAsync(proposal.id);
     expect(finalRow?.status).toBe('reverted');

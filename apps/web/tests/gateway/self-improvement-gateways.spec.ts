@@ -35,20 +35,20 @@ test('self-improvement-gateway-a1: org proposals use the local boundary, preserv
 
 test('self-improvement-gateway-a2: tool-install approval only transmits the explicit conditional confirmation', async () => {
   const calls: Array<{ url: string; init?: RequestInit }> = [];
-  const gateway = createLiveOrgProposalsGateway(localBase, undefined, async (url, init) => {
+  const reviewed = { proposalRevision: 2, decisionNonce: `org_2_${'c'.repeat(32)}`, payloadDigest: 'c'.repeat(64) };
+  const gateway = createLiveOrgProposalsGateway(localBase, 'synthetic-owner', async (url, init) => {
     calls.push({ url: String(url), init });
     return json({ id: 'tool id', kind: 'tool-install', status: 'approved' });
-  });
-  await gateway.approve('tool id', true);
+  }, async () => ({ capability: 'synthetic-capability', signature: 'synthetic-signature' }));
+  await gateway.approve('tool id', true, undefined, reviewed);
   expect(calls[0].url).toBe(`${localBase}/agent-org-proposals/tool%20id/approve`);
   expect(calls[0].init?.method).toBe('POST');
-  expect(calls[0].init?.body).toBe(JSON.stringify({ toolSafetyConfirmation: 'approve-conditional-tool-install' }));
+  expect(calls[0].init?.body).toBe(JSON.stringify({ toolSafetyConfirmation: 'approve-conditional-tool-install', ...reviewed, signature: 'synthetic-signature' }));
 
   await gateway.reject('tool id');
-  await gateway.revert('tool id');
+  await expect(gateway.revert('tool id')).rejects.toMatchObject({ status: 409 });
   expect(calls.slice(1).map((call) => [call.url, call.init?.method, call.init?.body])).toEqual([
     [`${localBase}/agent-org-proposals/tool%20id/reject`, 'POST', undefined],
-    [`${localBase}/agent-org-proposals/tool%20id/revert`, 'POST', undefined],
   ]);
 });
 

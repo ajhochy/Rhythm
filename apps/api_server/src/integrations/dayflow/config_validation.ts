@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { DEFAULT_DAYFLOW_CONFIG, type DayflowConfig } from './types';
 
-const configKeys = new Set(['schemaVersion', 'enabled', 'automaticImport', 'journalPath', 'journalBinding', 'executablePath', 'sourceVersion', 'sourceNamespace', 'qualificationGeneration', 'sourceConsent', 'timezone', 'rolloverHour', 'exclusions', 'retentionDays', 'maxRecordsPerRun']);
+const configKeys = new Set(['schemaVersion', 'enabled', 'automaticImport', 'journalPath', 'journalBinding', 'executablePath', 'sourceVersion', 'sourceNamespace', 'qualificationGeneration', 'sourceConsent', 'retiredSourceConsents', 'timezone', 'rolloverHour', 'exclusions', 'retentionDays', 'maxRecordsPerRun']);
 const validNamespace = /^[a-f0-9-]{36}$/i;
 const validQualificationGeneration = /^(?:[a-f0-9-]{36}|legacy:1)$/i;
 const validOpaqueId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/;
@@ -17,7 +17,7 @@ function validSourceConsent(value: unknown): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
   const keys = ['schemaVersion', 'ownerUserId', 'projectId', 'authorizingSessionId', 'namespace', 'sourceInstance', 'configurationGeneration', 'consentGeneration', 'grantedAt', 'revokedAt'];
-  if (Object.keys(record).some((key) => !keys.includes(key)) || record.schemaVersion !== 1 ||
+  if (Object.keys(record).some((key) => !keys.includes(key)) || (record.schemaVersion !== 1 && record.schemaVersion !== 2) ||
       !Number.isSafeInteger(record.ownerUserId) || (record.ownerUserId as number) <= 0 ||
       !validOpaqueId.test(String(record.projectId ?? '')) || !validOpaqueId.test(String(record.authorizingSessionId ?? '')) ||
       !validOpaqueId.test(String(record.namespace ?? '')) || !validOpaqueId.test(String(record.sourceInstance ?? '')) ||
@@ -45,6 +45,7 @@ export function validateDayflowConfig(input: unknown, allowMissing = false): Day
   if (typeof merged.sourceNamespace !== 'string' || !validNamespace.test(merged.sourceNamespace)) throw new Error('Dayflow source namespace is invalid.');
   if (typeof merged.qualificationGeneration !== 'string' || !validQualificationGeneration.test(merged.qualificationGeneration)) throw new Error('Dayflow qualification generation is invalid.');
   if (!validSourceConsent(merged.sourceConsent)) throw new Error('Dayflow source consent is invalid.');
+  if (merged.retiredSourceConsents !== undefined && (!Array.isArray(merged.retiredSourceConsents) || merged.retiredSourceConsents.length > 256 || merged.retiredSourceConsents.some(value => value === null || !validSourceConsent(value)))) throw new Error('Dayflow retired source provenance is invalid.');
   if (merged.timezone !== null && (typeof merged.timezone !== 'string' || !isTimezone(merged.timezone))) throw new Error('Dayflow timezone is invalid.');
   if (!Array.isArray(merged.exclusions) || merged.exclusions.some((item) => typeof item !== 'string' || !/^category:[A-Za-z0-9 _-]{1,80}$/.test(item))) throw new Error('Dayflow exclusions must be supported category rules.');
   if (merged.retentionDays !== null || !Number.isInteger(merged.maxRecordsPerRun) || (merged.maxRecordsPerRun as number) < 1 || (merged.maxRecordsPerRun as number) > 1000) throw new Error('Dayflow configuration has unsafe lifecycle limits.');

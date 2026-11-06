@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { observeOrgReviewOwner } from './helpers/org-human-review';
 import { test as unverified } from '@playwright/test';
-import { test, expect, API, ObservedApi, expectedRevision, responseFor } from './feature-test';
+import { test, expect, API, expectedRevision, responseFor } from './feature-test';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
 
 // RED packaged contract for the first UI slice. It uses only a disposable actor,
@@ -16,8 +16,8 @@ if (!manifestPath) {
   const { manifest } = readQualificationFixture(manifestPath, expectedRevision);
   expect(manifest.syntheticActor, 'configuration write must use a disposable actor').toBeDefined();
   expect(process.env.RHYTHM_FEATURE_MODEL, 'settings contract must not spend a model loan').not.toBe('1');
-  const token = readFileSync(manifest.syntheticActor!.tokenPath, 'utf8');
-  const api = new ObservedApi(API, { authorization: `Bearer ${token}` });
+  const observedOwner = await observeOrgReviewOwner(page, manifest);
+  const api = observedOwner.api;
   expect(await api.json<{ user: { id: number } }>('/auth/me'))
     .toMatchObject({ user: { id: manifest.ownerUserId } });
   const before = await api.json<Settings>('/agent-org-proposals/evaluations/settings');
@@ -36,7 +36,7 @@ if (!manifestPath) {
     await page.goto('rhythm://app/index.html#/tools/review');
     const loadedResponse = await loaded;
     expect(loadedResponse.status()).toBe(200);
-    expect(loadedResponse.request().headers().authorization).toBe(`Bearer ${token}`);
+    expect(Boolean(loadedResponse.request().headers().authorization) && loadedResponse.request().headers().authorization === observedOwner.observedResponse.request().headers().authorization).toBe(true);
     const settings = page.getByRole('region', { name: 'Evaluation settings' });
     await expect(settings).toBeVisible();
     await expect(settings.getByLabel('Whole-run token limit')).toHaveValue(String(before.tokenLimit));

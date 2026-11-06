@@ -72,6 +72,8 @@ const AUTH_PATH = opencodeDataFile('auth.json');
 const ANTHROPIC_PROBE_MODEL = 'claude-haiku-4-5-20251001';
 const CACHE_TTL_MS = 60_000;
 const PROBE_TIMEOUT_MS = 12_000;
+// Startup-only, fixed raw input. No URL, account or request-body override.
+const QUALIFICATION_USAGE_INPUT = process.env.RHYTHM_QUALIFICATION_USAGE_INPUT;
 
 const credsBridge = new CredentialsBridgeService();
 
@@ -301,10 +303,11 @@ async function probeOpenAIAccount(
   access: string,
   accountId: string,
   base: UsageBudgetProvider,
+  fetchUsage: typeof fetch = fetch,
 ): Promise<UsageBudgetProvider> {
   const unavailable = (reason: string): UsageBudgetProvider => ({ ...base, kind: 'unavailable', reason });
   try {
-    const res = await fetch('https://chatgpt.com/backend-api/wham/usage', {
+    const res = await fetchUsage('https://chatgpt.com/backend-api/wham/usage', {
       method: 'GET',
       headers: { Authorization: `Bearer ${access}`, 'ChatGPT-Account-Id': accountId,
         'User-Agent': 'codex-cli', Accept: 'application/json' },
@@ -429,7 +432,29 @@ async function fetchOpenAI(auth: Record<string, unknown>): Promise<UsageBudgetPr
   return [await probeOpenAIAccount(credential.access, accountId, base)];
 }
 
+function assertKnownQualificationUsageInput(): void {
+  if (QUALIFICATION_USAGE_INPUT !== 'openai-used-75-v1' ||
+      process.env.RHYTHM_QUALIFICATION_USAGE_INPUT !== QUALIFICATION_USAGE_INPUT) {
+    throw new Error('Qualification usage input unavailable');
+  }
+  // This is the existing signed-build/private-fixture authority, not a flag grant.
+  const authority = loadQualificationFixtureAuthority();
+  if (!authority?.syntheticActor || authority.syntheticActor.modelLoan) {
+    throw new Error('Qualification usage input unavailable');
+  }
+}
+
 async function buildSnapshot(): Promise<UsageBudgetSnapshot> {
+  if (QUALIFICATION_USAGE_INPUT !== undefined) {
+    assertKnownQualificationUsageInput();
+    const provider = await probeOpenAIAccount('qualification-no-credential', 'qualification-no-account', {
+      provider: 'openai', label: 'OpenAI — [smoke] known usage input', kind: 'window', items: [],
+    }, async () => new Response(JSON.stringify({ rate_limit: { primary_window: {
+      used_percent: 75, limit_window_seconds: 18000, reset_at: 2_000_000_000,
+    } } }), { headers: { 'content-type': 'application/json' } }));
+    assertKnownQualificationUsageInput();
+    return { providers: [provider], fetchedAt: new Date().toISOString() };
+  }
   const auth = readAuthJson();
   const [gemini, openrouter, anthropicAccounts, openaiAccounts] = await Promise.all([
     fetchGemini(auth),
@@ -453,6 +478,12 @@ export async function getUsageBudget(opts?: {
   cachedOnly?: boolean;
 }): Promise<UsageBudgetSnapshot> {
   const now = Date.now();
+  if (QUALIFICATION_USAGE_INPUT !== undefined) {
+    assertKnownQualificationUsageInput();
+    // Diagnostic display only: never seed routing cache or publish paid-recovery events.
+    if (opts?.cachedOnly) return { providers: [], fetchedAt: new Date(now).toISOString() };
+    return buildSnapshot();
+  }
   if (opts?.cachedOnly) {
     return _cache?.snapshot ?? {
       providers: [],

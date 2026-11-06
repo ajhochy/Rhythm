@@ -5,7 +5,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import Database from 'better-sqlite3';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createSkillPolicyHumanFixture, type SkillPolicyHumanFixture } from '../../__tests__/helpers/skill_policy_human_fixture';
+import { applyApprovedProposalAsync } from '../org_proposal_apply_service';
+vi.mock('../tool_sandbox_vetter', () => ({ vetToolInSandboxAsync: vi.fn(async () => { throw new Error('No real vetter in policy fixture'); }) }));
+vi.mock('../opencode_engine', () => ({ opencodeClient: { isReady: false, hasOwnedEngine: false, reloadConfig: vi.fn(async () => true), reloadSkills: vi.fn(async () => []) } }));
+vi.mock('../managed_npm_runtime', () => ({ resolvePrivateEvaluationNpmCli: () => '/inert/npm-cli.js' }));
+vi.mock('node:child_process', async importOriginal => ({ ...await importOriginal<typeof import('node:child_process')>(), spawn: () => { throw new Error('No real installer process permitted'); } }));
+// Forward the actual opaque authority and installer implementation. Only npm execution is inert.
+vi.mock('../tool_install_apply', async importOriginal => {
+ const actual=await importOriginal<typeof import('../tool_install_apply')>();
+ return {...actual,applyVettedToolInstallAsync:(proposal: Parameters<typeof actual.applyVettedToolInstallAsync>[0],applier?: Parameters<typeof actual.applyVettedToolInstallAsync>[1],deps?: Parameters<typeof actual.applyVettedToolInstallAsync>[2])=>actual.applyVettedToolInstallAsync(proposal,applier,{...deps,runner:async(_argv,cwd)=>{
+   mkdirSync(join(cwd,'node_modules','d45-tool'),{recursive:true});writeFileSync(join(cwd,'node_modules','d45-tool','package.json'),JSON.stringify({name:'d45-tool',version:'1.0.0'}));
+ }})};
+});
 
 import { setDb } from '../../database/db';
 import { runMigrations } from '../../database/migrations';
@@ -22,6 +35,7 @@ import { resetProposalPluginsForTests } from '../org_proposal_apply_service';
 import { buildProfileRevisionFingerprint, toProfileTargetRef } from '../org_proposal_experiment_service';
 import { createAndVetToolInstallProposalAsync } from '../tool_install_proposal_lifecycle';
 
+let fixture: SkillPolicyHumanFixture;
 let db: Database.Database;
 let configs: AgentConfigsRepository;
 let proposals: AgentOrgProposalsRepository;
@@ -29,6 +43,19 @@ let trust: PromotionTrustStateRepository;
 let events: PostApplyEventsRepository;
 let priorFeatureFlag: string | undefined;
 let priorDbClient: string | undefined;
+
+async function signed(id:string) {
+ const proposal=(await proposals.findByIdAsync(id))!;
+ return applyApprovedProposalAsync({proposal,decidedByUserId:fixture.ownerId,authority:await fixture.human.authority(proposal),
+  measure:async()=> 'skipped'});
+}
+async function automaticHeldThenHuman(id:string) {
+ const before=await proposals.findByIdAsync(id);const targets=db.prepare('SELECT * FROM agent_configs ORDER BY id').all();
+ expect(await attemptAutoPromotionAsync(id)).toEqual({status:'unavailable'});
+ expect(await proposals.findByIdAsync(id)).toEqual(before);expect(db.prepare('SELECT * FROM agent_configs ORDER BY id').all()).toEqual(targets);
+ expect(await events.findByProposalIdAsync(id)).toBeNull();
+ expect((await signed(id)).kind).toBe('applied');
+}
 
 interface NegativeTrustState {
   feature?: string;
@@ -97,14 +124,14 @@ async function assertIdempotent(input: {
 }): Promise<void> {
   const before = input.state();
   const result = await attemptAutoPromotionAsync(input.proposalId);
-  expect(result.status).toBe('already-applied');
+  expect(result.status).toBe('unavailable');
   expect(input.state()).toEqual(before);
   expect(
     db.prepare('SELECT COUNT(*) AS count FROM agent_org_post_apply_events WHERE proposal_id = ?').get(input.proposalId),
   ).toEqual({ count: 1 });
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   priorFeatureFlag = process.env.AUTO_PROMOTION_FEATURE_AVAILABLE;
   priorDbClient = process.env.DB_CLIENT;
   process.env.AUTO_PROMOTION_FEATURE_AVAILABLE = 'true';
@@ -113,6 +140,8 @@ beforeEach(() => {
   db.pragma('foreign_keys = ON');
   runMigrations(db);
   setDb(db);
+  fixture=await createSkillPolicyHumanFixture();
+  vi.stubEnv('RHYTHM_EVALUATION_WORKER','1');
   resetProposalPluginsForTests();
   registerAllProposalAppliers();
   configs = new AgentConfigsRepository();
@@ -122,6 +151,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  fixture.dispose();
+  vi.unstubAllEnvs();
   db.close();
   if (priorFeatureFlag === undefined) delete process.env.AUTO_PROMOTION_FEATURE_AVAILABLE;
   else process.env.AUTO_PROMOTION_FEATURE_AVAILABLE = priorFeatureFlag;
@@ -130,7 +161,7 @@ afterEach(() => {
 });
 
 describe('D4.5 all change types use the production-default gate', () => {
-  it('auto-applies a verified system-prompt refinement and arms exactly one D2 prompt monitor', async () => {
+  it('holds automation, then human-applies a verified system-prompt refinement and arms exactly one D2 prompt monitor', async () => {
     configs.insert({ id: 'prompt-profile', label: 'Prompt', icon: 'spark', systemPrompt: 'before prompt' });
     await enableDurableTrust();
     expect(isAutoPromotionFeatureAvailable()).toBe(true);
@@ -141,14 +172,14 @@ describe('D4.5 all change types use the production-default gate', () => {
     });
     await markVerified(created.id);
 
-    expect(await attemptAutoPromotionAsync(created.id)).toEqual({ status: 'applied' });
+    await automaticHeldThenHuman(created.id);
     expect(configs.getById('prompt-profile')).toMatchObject({ systemPrompt: 'after prompt' });
     expect(await proposals.findByIdAsync(created.id)).toMatchObject({ status: 'measuring', outcomeStatus: 'verified' });
     await assertSingleMonitor({ proposalId: created.id, profileId: 'prompt-profile', changeType: 'prompt' });
     await assertIdempotent({ proposalId: created.id, state: () => configs.getById('prompt-profile')?.systemPrompt });
   });
 
-  it('auto-applies a D1 SAFE immutable local-tarball tool install and arms exactly one D2 tool monitor', async () => {
+  it('holds automation, then human-applies a D1 SAFE immutable local-tarball tool install and arms exactly one D2 tool monitor', async () => {
     const root = mkdtempSync(join(tmpdir(), 'rhythm-d4-1443-tool-'));
     const artifacts = join(root, 'artifacts');
     const managed = join(root, 'managed');
@@ -188,7 +219,7 @@ describe('D4.5 all change types use the production-default gate', () => {
       expect(created.status).toBe('sandbox-vetted');
       await markVerified(created.id);
 
-      expect(await attemptAutoPromotionAsync(created.id)).toEqual({ status: 'applied' });
+      await automaticHeldThenHuman(created.id);
       const destination = join(managed, 'tools', `d45-tool-${digest.slice(0, 16)}`);
       expect(existsSync(join(destination, '.rhythm-managed-install.json'))).toBe(true);
       expect(await proposals.findByIdAsync(created.id)).toMatchObject({ status: 'measuring', outcomeStatus: 'verified' });
@@ -204,7 +235,7 @@ describe('D4.5 all change types use the production-default gate', () => {
     }
   });
 
-  it('auto-applies a verified tool removal through the real config validator/applier and arms a D2 tool monitor', async () => {
+  it('holds automation, then human-applies a verified tool removal through the real config validator/applier and arms a D2 tool monitor', async () => {
     configs.insert({
       id: 'tool-remove-profile', label: 'Tool remove', icon: 'minus', allowedDelegatesJson: JSON.stringify(['legacy-tool', 'keep-tool']),
     });
@@ -216,14 +247,14 @@ describe('D4.5 all change types use the production-default gate', () => {
     });
     await markVerified(created.id);
 
-    expect(await attemptAutoPromotionAsync(created.id)).toEqual({ status: 'applied' });
+    await automaticHeldThenHuman(created.id);
     expect(configs.getById('tool-remove-profile')?.allowedDelegatesJson).toBe(JSON.stringify(['keep-tool']));
     expect(await proposals.findByIdAsync(created.id)).toMatchObject({ status: 'measuring', outcomeStatus: 'verified' });
     await assertSingleMonitor({ proposalId: created.id, profileId: 'tool-remove-profile', changeType: 'tool' });
     await assertIdempotent({ proposalId: created.id, state: () => configs.getById('tool-remove-profile')?.allowedDelegatesJson });
   });
 
-  it('auto-applies a verified scope tightening through the atomic scope lifecycle and arms a D2 scope monitor', async () => {
+  it('holds automation, then human-applies a verified scope tightening through the atomic scope lifecycle and arms a D2 scope monitor', async () => {
     configs.insert({
       id: 'scope-profile', label: 'Scope', icon: 'shield', allowedMcpsJson: JSON.stringify(['obsolete-mcp', 'keep-mcp']),
     });
@@ -235,7 +266,7 @@ describe('D4.5 all change types use the production-default gate', () => {
     });
     await markVerified(created.id);
 
-    expect(await attemptAutoPromotionAsync(created.id)).toEqual({ status: 'applied' });
+    await automaticHeldThenHuman(created.id);
     expect(configs.getById('scope-profile')?.allowedMcpsJson).toBe(JSON.stringify(['keep-mcp']));
     expect(await proposals.findByIdAsync(created.id)).toMatchObject({ status: 'measuring', outcomeStatus: 'verified' });
     await assertSingleMonitor({ proposalId: created.id, profileId: 'scope-profile', changeType: 'scope' });
@@ -317,7 +348,8 @@ describe('D4.5 all change types use the production-default gate', () => {
       ).run(verdict, staleFingerprint ?? report!.proposalFingerprint, _name === 'malformed report' ? 1 : 2, created.id);
       await markVerified(created.id);
 
-      expect(await attemptAutoPromotionAsync(created.id)).toEqual({ status: 'tool-safety-blocked' });
+      expect(await attemptAutoPromotionAsync(created.id)).toEqual({ status: 'unavailable' });
+      await expect(signed(created.id)).rejects.toThrow(/tool-install safety policy refused approval/);
       expect(await proposals.findByIdAsync(created.id)).toMatchObject({ status: 'sandbox-vetted', outcomeStatus: 'verified' });
       expect(existsSync(managed)).toBe(false);
       expect(await events.findByProposalIdAsync(created.id)).toBeNull();
@@ -343,7 +375,8 @@ describe('D4.5 all change types use the production-default gate', () => {
 
     const result = await attemptAutoPromotionAsync(created.id);
 
-    expect(result.status).toBe(kind === 'unknown-d4-kind' ? 'conflict' : 'conflict');
+    expect(result.status).toBe('unavailable');
+    expect((await signed(created.id)).kind).toBe('conflict');
     expect(configs.getById('negative-scope')?.allowedMcpsJson).toBe(JSON.stringify(['keep-mcp']));
     expect(await proposals.findByIdAsync(created.id)).toMatchObject({ status: 'proposed', outcomeStatus: 'verified' });
     expect(await events.findByProposalIdAsync(created.id)).toBeNull();

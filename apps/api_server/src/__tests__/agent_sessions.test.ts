@@ -11,6 +11,7 @@ import { UsersRepository } from '../repositories/users_repository';
 import { SessionsRepository } from '../repositories/sessions_repository';
 import { AgentConfigsRepository } from '../repositories/agent_configs_repository';
 import { AgentSessionsRepository } from '../repositories/agent_sessions_repository';
+import { ProjectsRepository } from '../repositories/projects_repository';
 import { asRhythmProfileId } from '../models/agent_session';
 
 // Mock the Opencode engine so we can control SDK availability in tests without
@@ -672,6 +673,15 @@ describe('Agent Sessions API', () => {
     return project.id;
   }
 
+  // These four contracts describe existing unowned projects. New HTTP-created
+  // private roots must retain their origin even for explicit projectId:null.
+  function createLegacyProject(name: string, cwd: string): string {
+    const project = new ProjectsRepository().insert({ name, cwd, icon: null,
+      vcs: { vcsRoot: null, vcsBranch: null, vcsDirty: false, vcsCheckedAt: null } });
+    expect(project.ownerUserId).toBeNull();
+    return project.id;
+  }
+
   it('POST /agent-sessions without projectId persists NULL', async () => {
     const res = await fetch(`${baseUrl}/agent-sessions`, {
       method: 'POST',
@@ -701,7 +711,7 @@ describe('Agent Sessions API', () => {
   });
 
   it('GET /agent-sessions?projectId=<id> filters by project', async () => {
-    const projectId = await createProject('Filter', os.homedir());
+    const projectId = await createLegacyProject('Filter', os.homedir());
     await fetch(`${baseUrl}/agent-sessions`, {
       method: 'POST',
       headers: authHeaders,
@@ -724,7 +734,7 @@ describe('Agent Sessions API', () => {
   });
 
   it('GET /agent-sessions?projectId=null returns only unassigned sessions', async () => {
-    const projectId = await createProject('Nullbucket', os.homedir());
+    const projectId = await createLegacyProject('Nullbucket', os.homedir());
     await fetch(`${baseUrl}/agent-sessions`, {
       method: 'POST',
       headers: authHeaders,
@@ -833,7 +843,7 @@ describe('Agent Sessions API', () => {
   });
 
   it('explicit projectId=null is not overridden by auto-assign', async () => {
-    await createProject('Wouldmatch', '/Users/x/Documents/Rhythm');
+    await createLegacyProject('Wouldmatch', '/Users/x/Documents/Rhythm');
     const res = await fetch(`${baseUrl}/agent-sessions`, {
       method: 'POST',
       headers: authHeaders,
@@ -865,7 +875,7 @@ describe('Agent Sessions API', () => {
   });
 
   it('skips archived projects in cwd-prefix lookup', async () => {
-    const archivedId = await createProject('Archived', '/Users/x/archived');
+    const archivedId = await createLegacyProject('Archived', '/Users/x/archived');
     await fetch(`${baseUrl}/projects/${archivedId}`, {
       method: 'PATCH',
       headers: authHeaders,

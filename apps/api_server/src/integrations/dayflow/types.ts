@@ -57,6 +57,8 @@ export interface DayflowConfig {
    * prior grant for fresh authority.
    */
   sourceConsent: DayflowSourceConsent | null;
+  /** Exact retired records are private audit provenance, never active authority. */
+  retiredSourceConsents?: DayflowSourceConsent[];
   timezone: string | null;
   rolloverHour: 4;
   exclusions: string[];
@@ -65,7 +67,8 @@ export interface DayflowConfig {
 }
 
 export interface DayflowSourceConsent {
-  schemaVersion: 1;
+  /** V1 is account/project-scoped. V2 authorizes this local device source. */
+  schemaVersion: 1 | 2;
   ownerUserId: number;
   projectId: string;
   authorizingSessionId: string;

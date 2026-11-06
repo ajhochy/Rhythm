@@ -7,24 +7,22 @@ import { PromotionTrustStateRepository } from '../repositories/promotion_trust_s
 import { AgentOrgProposalsRepository } from '../repositories/agent_org_proposals_repository';
 import { ToolSafetyReportsRepository } from '../repositories/tool_safety_reports_repository';
 import { PostApplyEventsRepository } from '../repositories/post_apply_events_repository';
-import { isAutoPromotionFeatureAvailable } from '../config/env';
 import {
-  applyApprovedProposalAsync,
   reconstructPostApplyTarget,
 } from './org_proposal_apply_service';
-import { evaluateToolInstallSafetyAsync } from './tool_install_safety_policy';
 
 export interface AutoPromotionAvailability {
   isAvailable(): boolean | Promise<boolean>;
 }
 
-/** D4.4's single production kill-switch source; consent remains durable. */
+/** Historical preference is retained; global consent never authorizes live apply. */
 export const productionAutoPromotionAvailability: AutoPromotionAvailability = {
-  isAvailable: isAutoPromotionFeatureAvailable,
+  isAvailable: () => false,
 };
 
 export type AutoPromotionResult = {
   status:
+    | 'human-approval-required'
     | 'unavailable'
     | 'ineligible'
     | 'not-verified'
@@ -46,13 +44,6 @@ export interface AutoPromotionGateDeps {
   finalizePostApply?: typeof import('./post_apply_lifecycle').finalizePostApplyLifecycleAsync;
 }
 
-/**
- * The approval repository requires a non-negative actor id for its audit
- * column. `0` is its established local-system actor; no user confirmation is
- * represented by this value and the gate's durable predicates are still the
- * only authority for this call.
- */
-const AUTO_PROMOTION_ACTOR_ID = 0;
 
 function isAlreadyApplied(status: string): boolean {
   return status === 'applied' || status === 'measuring' || status === 'active';
@@ -132,48 +123,6 @@ export async function attemptAutoPromotionAsync(
     }
   }
 
-  if (proposal.kind === 'tool-install') {
-    // Supplying a throwing vetter prevents this read-only gate from creating a
-    // fresh report. Automation requires the latest *durable* SAFE report; it
-    // cannot manufacture vetting or a conditional human confirmation.
-    let safety;
-    try {
-      safety = await evaluateToolInstallSafetyAsync(proposal, {
-        explicitHumanConfirmation: false,
-        deps: {
-          reports: deps.reports ?? new ToolSafetyReportsRepository(),
-          vet: async () => { throw new Error('automatic promotion cannot synthesize a vetting report'); },
-        },
-      });
-    } catch {
-      return { status: 'tool-safety-blocked' };
-    }
-    if (!safety.allowed || safety.verdict !== 'safe') return { status: 'tool-safety-blocked' };
-  }
-
-  try {
-    const outcome = await applyApprovedProposalAsync({
-      proposal,
-      decidedByUserId: AUTO_PROMOTION_ACTOR_ID,
-      explicitHumanConfirmation: false,
-      proposalsRepo: proposals,
-      finalizePostApply: deps.finalizePostApply,
-      requirePostApplyEnrollment: true,
-    });
-    if (outcome.kind === 'applied') {
-      const target = reconstructPostApplyTarget(outcome.proposal);
-      if (target && !(await events.findByProposalIdAsync(outcome.proposal.id))) {
-        return { status: 'enrollment-pending' };
-      }
-      return { status: 'applied' };
-    }
-    if (outcome.kind === 'enrollment-pending') return { status: 'enrollment-pending' };
-    if (outcome.kind === 'failed') return { status: 'apply-failed' };
-    return { status: 'conflict' };
-  } catch {
-    // The durable state is deliberately not inferred from an exception. A
-    // subsequent sweep re-reads and either retries a still-reviewable row or
-    // reports already-applied; this result never claims a successful apply.
-    return { status: 'apply-failed' };
-  }
+  // Evidence can qualify a proposal, but only a human can authorize its application.
+  return { status: 'human-approval-required' };
 }

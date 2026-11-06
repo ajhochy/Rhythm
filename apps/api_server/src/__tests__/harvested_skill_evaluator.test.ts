@@ -1,29 +1,24 @@
 /**
- * Tests for harvested_skill_evaluator.ts (#929 Units 3+4).
- *
- * Unit 3: a draft with >= EVAL_THRESHOLD (3) real skill-tool uses gets an
- * absolute quality score and transitions to active (keep) / rewrite-needed /
- * disabled (archived + removed from the live picker).
- * Unit 4: repeated bad outcomes (3-in-a-row OR 5-of-last-10) create exactly
- * one deduped `agent_org_proposals` row of kind 'harvester-quality'.
- *
- * The isTestEnv() guard is lifted (VITEST/NODE_ENV cleared) so the real
- * control flow runs; the LLM scorer and usage counter are always injected —
- * no model/network is ever touched.
+ * Original #929/#959/#969/#1109 scenarios under the human-approval policy.
+ * Judging and rewriting retain exact owned queue evidence, never mutate live
+ * draft bytes/status/allowlists. The original aggregate streak/window/dedup
+ * assertions remain and require the separate diagnostic restoration packet.
+ * Injected judges/rewriters are inert; deadline fencing waits actual settlement.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
-import { mkdtempSync, rmSync } from 'fs';
+import { mkdtempSync, rmSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
 import { runMigrations } from '../database/migrations';
-import { setDb } from '../database/db';
+import { setDb, getDb } from '../database/db';
 import { AgentOrgProposalsRepository } from '../repositories/agent_org_proposals_repository';
 import { AgentConfigsRepository } from '../repositories/agent_configs_repository';
 import {
-  writeDraftManagedSkill,
+  writeDraftManagedSkill as writeDraftManagedSkillRaw,
+  draftsRoot,
   readDraftSkill,
   listDraftSkillNames,
   listDisabledSkillNames,
@@ -36,10 +31,36 @@ import {
 } from '../services/harvested_skill_evaluator';
 import type { ScoreCall, ScoreResult, RewriteCall } from '../services/skill_refiner';
 
+let sourceSequence = 0;
+let ownedSourceSessionId = '';
+const legacyPreimages = new Map<string, string>();
+function writeDraftManagedSkill(input: Parameters<typeof writeDraftManagedSkillRaw>[0]) {
+  const result = writeDraftManagedSkillRaw(input);
+  legacyPreimages.set(join(draftsRoot(), input.name, 'SKILL.md'), readFileSync(join(draftsRoot(), input.name, 'SKILL.md'), 'utf8'));
+  return result;
+}
+function assertLegacyPreimagesUnchanged() {
+  for (const [path, bytes] of legacyPreimages) expect(readFileSync(path, 'utf8')).toBe(bytes);
+}
+async function ownedReview(name: string) {
+  const proposals = await new AgentOrgProposalsRepository().listProposedAsync();
+  const rows = proposals.filter(row => row.targetRef === `skill:${name}`);
+  expect(rows).toHaveLength(1);
+  const proposal = rows[0];
+  expect(proposal).toMatchObject({ kind: 'refine-skill', risk: 'high', status: 'proposed', ownerUserId: 1 });
+  const provenance = JSON.parse(proposal.provenanceJson!);
+  expect(provenance).toMatchObject({ source: 'automatic-skill-review', humanReviewRequired: true, sourceSessionId: ownedSourceSessionId });
+  return { proposal, change: JSON.parse(proposal.changeJson!), review: provenance.review };
+}
+
 function makeDb(): Database.Database {
   const db = new Database(':memory:');
   db.pragma('foreign_keys = ON');
   runMigrations(db);
+  _resetIdleEvaluationForTests(); legacyPreimages.clear();
+  ownedSourceSessionId = `owned-harvest-source-${++sourceSequence}`;
+  db.prepare('INSERT INTO users(id,name,email) VALUES(1,?,?)').run('Synthetic harvest owner', 'harvest@fixture.invalid');
+  db.prepare("INSERT INTO agent_sessions(id,agent_kind,status,cwd,name,owner_user_id) VALUES(?,'claude-code','idle','/synthetic','Harvest source',1)").run(ownedSourceSessionId);
   return db;
 }
 
@@ -107,6 +128,7 @@ describe('evaluateHarvestedDrafts — Unit 3 keep/disable/rewrite-needed (guard 
     else process.env.NODE_ENV = savedNodeEnv;
     if (savedManagedDir === undefined) delete process.env.RHYTHM_MANAGED_SKILLS_DIR;
     else process.env.RHYTHM_MANAGED_SKILLS_DIR = savedManagedDir;
+    assertLegacyPreimagesUnchanged();
     rmSync(tempDir, { recursive: true, force: true });
   });
 
@@ -115,7 +137,7 @@ describe('evaluateHarvestedDrafts — Unit 3 keep/disable/rewrite-needed (guard 
       name,
       description: `about ${name}`,
       body: `# ${name}\n\nSome procedure.\n`,
-      sourceSessionId: 'sess-1',
+      sourceSessionId: ownedSourceSessionId,
       confidence: 0.7,
     });
   }
@@ -150,7 +172,7 @@ describe('evaluateHarvestedDrafts — Unit 3 keep/disable/rewrite-needed (guard 
       name: 'rewrite-only',
       description: 'about rewrite-only',
       body: '# rewrite-only\n\nVague procedure.\n',
-      sourceSessionId: 'sess-1',
+      sourceSessionId: ownedSourceSessionId,
       confidence: 0.7,
       status: 'rewrite-needed',
       evaluatedAt: '2026-07-09T00:00:00.000Z',
@@ -171,8 +193,11 @@ describe('evaluateHarvestedDrafts — Unit 3 keep/disable/rewrite-needed (guard 
     });
 
     expect(usageScans).toBe(0);
-    expect(summary).toMatchObject({ rewriteAttempted: 1, rewritten: 1 });
-    expect(readDraftSkill('rewrite-only')?.frontmatter.status).toBe('active');
+    expect(summary).toMatchObject({ rewriteAttempted: 1, rewritten: 0 });
+    expect(readDraftSkill('rewrite-only')?.frontmatter.status).toBe('rewrite-needed');
+    const queued = await ownedReview('rewrite-only');
+    expect(queued.review).toMatchObject({ status: 'complete', score: 90, recommendation: 'review-candidate' });
+    expect(queued.change.revisedBody).toContain('Complete procedure.');
   });
 
   it('coalesces direct evaluator calls and permits a fresh pass after settlement', async () => {
@@ -249,7 +274,7 @@ describe('evaluateHarvestedDrafts — Unit 3 keep/disable/rewrite-needed (guard 
     expect(summary.evaluated).toBe(2);
   });
 
-  it('keeps a high-scoring draft: status -> active, stays live, score/reason recorded', async () => {
+  it('queues a high-score promotion recommendation while the exact legacy draft stays untouched', async () => {
     seedDraft('good-skill');
     const summary = await evaluateHarvestedDrafts({
       scorer: scorerReturning(85, 'precise and complete'),
@@ -258,16 +283,16 @@ describe('evaluateHarvestedDrafts — Unit 3 keep/disable/rewrite-needed (guard 
       now: () => '2026-07-09T00:00:00.000Z',
       proposalsRepo: new AgentOrgProposalsRepository(),
     });
-    expect(summary).toMatchObject({ evaluated: 1, kept: 1, disabled: 0, rewriteNeeded: 0 });
+    expect(summary).toMatchObject({ evaluated: 1, kept: 0, disabled: 0, rewriteNeeded: 0 });
 
     const draft = readDraftSkill('good-skill');
-    expect(draft?.frontmatter.status).toBe('active');
-    expect(draft?.frontmatter.postScore).toBe(85);
-    expect(draft?.frontmatter.measureReason).toBe('precise and complete');
+    expect(draft?.frontmatter.status).toBe('draft');
+    expect(draft?.frontmatter.postScore).toBeUndefined();
+    expect((await ownedReview('good-skill')).review).toMatchObject({ score: 85, reason: 'precise and complete', recommendation: 'review-promotion' });
     expect(listDraftSkillNames()).toContain('good-skill'); // still live
   });
 
-  it('flags a mediocre draft rewrite-needed, leaving it live', async () => {
+  it('queues a mediocre-score rewrite recommendation without changing live draft status', async () => {
     seedDraft('mediocre-skill');
     const summary = await evaluateHarvestedDrafts({
       scorer: scorerReturning(40, 'basic coverage, notable gaps'),
@@ -280,14 +305,15 @@ describe('evaluateHarvestedDrafts — Unit 3 keep/disable/rewrite-needed (guard 
       // isTestEnv() the same way for the WHOLE pass, not just Unit 3).
       rewriter: identityRewriter,
     });
-    expect(summary).toMatchObject({ evaluated: 1, kept: 0, disabled: 0, rewriteNeeded: 1 });
+    expect(summary).toMatchObject({ evaluated: 1, kept: 0, disabled: 0, rewriteNeeded: 0 });
 
     const draft = readDraftSkill('mediocre-skill');
-    expect(draft?.frontmatter.status).toBe('rewrite-needed');
+    expect(draft?.frontmatter.status).toBe('draft');
+    expect((await ownedReview('mediocre-skill')).review).toMatchObject({ score: 40, reason: 'basic coverage, notable gaps', recommendation: 'review-rewrite-or-disable' });
     expect(listDraftSkillNames()).toContain('mediocre-skill'); // still live/usable
   });
 
-  it('disables a low-scoring draft: archived to disabled/, removed from the live picker', async () => {
+  it('queues a low-score disable review without moving a live draft or picker entry', async () => {
     seedDraft('useless-skill');
     const summary = await evaluateHarvestedDrafts({
       scorer: scorerReturning(5, 'off-topic'),
@@ -295,11 +321,11 @@ describe('evaluateHarvestedDrafts — Unit 3 keep/disable/rewrite-needed (guard 
       reload: noopReload,
       proposalsRepo: new AgentOrgProposalsRepository(),
     });
-    expect(summary).toMatchObject({ evaluated: 1, kept: 0, disabled: 1, rewriteNeeded: 0 });
+    expect(summary).toMatchObject({ evaluated: 1, kept: 0, disabled: 0, rewriteNeeded: 0 });
 
-    expect(listDraftSkillNames()).not.toContain('useless-skill');
-    expect(listDisabledSkillNames()).toContain('useless-skill');
-    expect(readDisabledSkill('useless-skill')?.frontmatter.postScore).toBe(5);
+    expect(listDraftSkillNames()).toContain('useless-skill');
+    expect(listDisabledSkillNames()).not.toContain('useless-skill');
+    expect((await ownedReview('useless-skill')).review).toMatchObject({ score: 5, reason: 'off-topic', recommendation: 'review-rewrite-or-disable' });
   });
 
   it('never throws when the scorer itself rejects — the draft is simply skipped this pass', async () => {
@@ -322,47 +348,39 @@ describe('evaluateHarvestedDrafts — Unit 3 keep/disable/rewrite-needed (guard 
     expect(summary.scoreUnknown).toBe(1);
     expect(readDraftSkill('flaky-skill')?.frontmatter.status).toBe('draft');
     expect(listDisabledSkillNames()).toEqual([]);
+    expect((await ownedReview('flaky-skill')).review).toMatchObject({ score: null, recommendation: 'human-review-required' });
   });
 
-  it('times out one hanging judge call and still evaluates later eligible drafts', async () => {
-    seedDraft('timeout-first');
-    seedDraft('timeout-second');
-    seedDraft('timeout-third');
+  it('times out a judge, retires late output, and advances later eligible drafts only after actual settlement', async () => {
+    for (const name of ['timeout-first', 'timeout-second', 'timeout-third']) seedDraft(name);
+    let finish!: (result: ScoreResult) => void;
     let calls = 0;
-    const scorer: ScoreCall = async () => {
-      calls++;
-      if (calls === 1) {
-        return new Promise<ScoreResult>(() => {});
-      }
-      return { score: 85, reason: 'good after timeout' };
-    };
-
-    const summary = await evaluateHarvestedDrafts({
-      scorer,
-      countUses: usesReturning({
-        'timeout-first': 3,
-        'timeout-second': 3,
-        'timeout-third': 3,
-      }),
-      reload: noopReload,
-      proposalsRepo: new AgentOrgProposalsRepository(),
-      judgeTimeoutMs: 20,
-    });
-
+    const scorer: ScoreCall = async () => ++calls === 1 ? new Promise<ScoreResult>(resolve => { finish = resolve; }) : { score: 85, reason: 'good after settlement' };
+    const deps = { scorer, countUses: usesReturning({ 'timeout-first': 3, 'timeout-second': 3, 'timeout-third': 3 }),
+      reload: noopReload, proposalsRepo: new AgentOrgProposalsRepository(), judgeTimeoutMs: 20 };
+    const summary = await evaluateHarvestedDrafts(deps);
+    expect(calls).toBe(1);
+    expect(summary).toMatchObject({ evaluated: 0, kept: 0, disabled: 0, scoreUnknown: 1 });
+    const failure = await ownedReview('timeout-first');
+    expect(failure.review).toMatchObject({ status: 'timed-out', score: null, recommendation: 'human-review-required' });
+    expect((await evaluateHarvestedDrafts(deps)).evaluated).toBe(0);
+    expect(calls, 'an outer deadline never cancels unresolved provider work or permits overlap').toBe(1);
+    finish({ score: 99, reason: 'retired late judgment' });
+    await vi.waitFor(() => expect(calls).toBe(1));
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    const afterSettlement = await evaluateHarvestedDrafts(deps);
     expect(calls).toBe(3);
-    expect(summary).toMatchObject({ evaluated: 2, kept: 2, disabled: 0, rewriteNeeded: 0 });
-    const statuses = ['timeout-first', 'timeout-second', 'timeout-third'].map(
-      (name) => readDraftSkill(name)?.frontmatter.status,
-    );
-    expect(statuses.filter((status) => status === 'active')).toHaveLength(2);
-    expect(statuses.filter((status) => status === 'draft')).toHaveLength(1);
+    expect(afterSettlement).toMatchObject({ evaluated: 2, kept: 0, disabled: 0 });
+    expect((await ownedReview('timeout-first')).review).toEqual(failure.review);
+    for (const name of ['timeout-second', 'timeout-third']) expect((await ownedReview(name)).review.score).toBe(85);
+    expect(['timeout-first', 'timeout-second', 'timeout-third'].map(name => readDraftSkill(name)?.frontmatter.status)).toEqual(['draft', 'draft', 'draft']);
   });
 
   // #959 — dependency guard: a harvested skill referenced by any agent's
   // allowed_skills_json must never be moved to disabled/, even at a
   // disable-tier score.
   describe('#959 dependency guard', () => {
-    it('a low-scoring draft referenced by an agent allowlist is left rewrite-needed, never disabled', async () => {
+    it('a depended-on low-score draft and its allowlist stay unchanged while review is queued', async () => {
       seedDraft('depended-on-skill');
       const configsRepo = new AgentConfigsRepository();
       configsRepo.insert({
@@ -382,13 +400,15 @@ describe('evaluateHarvestedDrafts — Unit 3 keep/disable/rewrite-needed (guard 
         rewriter: identityRewriter,
       });
 
-      expect(summary).toMatchObject({ evaluated: 1, kept: 0, disabled: 0, rewriteNeeded: 1 });
+      expect(summary).toMatchObject({ evaluated: 1, kept: 0, disabled: 0, rewriteNeeded: 0 });
       expect(listDraftSkillNames()).toContain('depended-on-skill'); // still live
       expect(listDisabledSkillNames()).not.toContain('depended-on-skill');
-      expect(readDraftSkill('depended-on-skill')?.frontmatter.status).toBe('rewrite-needed');
+      expect(readDraftSkill('depended-on-skill')?.frontmatter.status).toBe('draft');
+      expect((await ownedReview('depended-on-skill')).review).toMatchObject({ score: 5, recommendation: 'review-rewrite-or-disable' });
+      expect(configsRepo.list().some(config => config.allowedSkillsJson === JSON.stringify(['depended-on-skill', 'other-skill']))).toBe(true);
     });
 
-    it('a low-scoring draft with no agent dependents is still disabled as before', async () => {
+    it('a low-score draft with no dependents still requires human review before disabling', async () => {
       seedDraft('undepended-skill');
       const configsRepo = new AgentConfigsRepository();
       configsRepo.insert({
@@ -405,11 +425,13 @@ describe('evaluateHarvestedDrafts — Unit 3 keep/disable/rewrite-needed (guard 
         agentConfigsRepo: configsRepo,
       });
 
-      expect(summary).toMatchObject({ evaluated: 1, kept: 0, disabled: 1, rewriteNeeded: 0 });
-      expect(listDisabledSkillNames()).toContain('undepended-skill');
+      expect(summary).toMatchObject({ evaluated: 1, kept: 0, disabled: 0, rewriteNeeded: 0 });
+      expect(listDisabledSkillNames()).not.toContain('undepended-skill');
+      expect(readDraftSkill('undepended-skill')?.frontmatter.status).toBe('draft');
+      expect((await ownedReview('undepended-skill')).review.score).toBe(5);
     });
 
-    it('an agent allowlist with a null allowed_skills_json (unrestricted) never blocks disabling', async () => {
+    it('an unrestricted agent remains unrestricted and its low-score draft is not autonomously disabled', async () => {
       seedDraft('unrestricted-agent-skill');
       const configsRepo = new AgentConfigsRepository();
       configsRepo.insert({ label: 'Unrestricted Agent', icon: 'robot', allowedSkillsJson: null });
@@ -422,7 +444,9 @@ describe('evaluateHarvestedDrafts — Unit 3 keep/disable/rewrite-needed (guard 
         agentConfigsRepo: configsRepo,
       });
 
-      expect(summary).toMatchObject({ disabled: 1, rewriteNeeded: 0 });
+      expect(summary).toMatchObject({ evaluated: 1, disabled: 0, rewriteNeeded: 0 });
+      expect((await ownedReview('unrestricted-agent-skill')).review.score).toBe(5);
+      expect(configsRepo.list().find(config => config.label === 'Unrestricted Agent')?.allowedSkillsJson).toBeNull();
     });
   });
 
@@ -461,7 +485,8 @@ describe('evaluateHarvestedDrafts — Unit 3 keep/disable/rewrite-needed (guard 
         proposalsRepo: new AgentOrgProposalsRepository(),
       });
       expect(evaluated.evaluated).toBe(1);
-      expect(readDraftSkill('zero-use-skill')?.frontmatter.status).toBe('active');
+      expect(readDraftSkill('zero-use-skill')?.frontmatter.status).toBe('draft');
+      expect((await ownedReview('zero-use-skill')).review).toMatchObject({ score: 90, recommendation: 'review-promotion' });
     });
   });
 });
@@ -490,6 +515,7 @@ describe('evaluateHarvestedDrafts — Unit 4 harvester-quality signal (guard lif
     else process.env.NODE_ENV = savedNodeEnv;
     if (savedManagedDir === undefined) delete process.env.RHYTHM_MANAGED_SKILLS_DIR;
     else process.env.RHYTHM_MANAGED_SKILLS_DIR = savedManagedDir;
+    assertLegacyPreimagesUnchanged();
     rmSync(tempDir, { recursive: true, force: true });
   });
 
@@ -497,7 +523,7 @@ describe('evaluateHarvestedDrafts — Unit 4 harvester-quality signal (guard lif
     writeDraftManagedSkill({
       name,
       body: `# ${name}\n`,
-      sourceSessionId: 'sess-1',
+      sourceSessionId: ownedSourceSessionId,
       confidence: 0.7,
     });
   }
@@ -603,6 +629,121 @@ describe('evaluateHarvestedDrafts — Unit 4 harvester-quality signal (guard lif
     // bad-2/bad-3/bad-4 is a NEW 3-in-a-row streak with a different name set.
     expect((await proposalsRepo.listProposedAsync()).filter((p) => p.kind === 'harvester-quality')).toHaveLength(2);
   });
+  it('human-review aggregate keeps the 5-of-last-10 rule when no three bad reviews are consecutive', async () => {
+    const repo = new AgentOrgProposalsRepository();
+    for (let i = 0; i < 10; i++) {
+      const name = `alternating-window-${i}`; seedDraft(name);
+      await evaluateHarvestedDrafts({ scorer: scorerReturning(i % 2 === 0 ? 5 : 90), countUses: usesReturning({ [name]: 3 }),
+        reload: noopReload, proposalsRepo: repo, now: () => `2026-07-09T00:0${i}:00.000Z` });
+    }
+    const aggregate = (await repo.listProposedAsync()).filter(row => row.kind === 'harvester-quality');
+    expect(aggregate).toHaveLength(1);
+    expect(aggregate[0]).toMatchObject({ status: 'proposed', ownerUserId: 1, targetRef: 'services/skill_extractor.ts' });
+    expect(JSON.parse(aggregate[0].signalRef!)).toMatchObject({ streakTrip: false, windowTrip: true,
+      badNames: [0, 2, 4, 6, 8].map(i => `alternating-window-${i}`) });
+    expect(aggregate[0].dedupKey).toContain('harvester-quality:1:');
+  });
+
+  it('human-review aggregate never combines private bad reviews across source owners', async () => {
+    const repo = new AgentOrgProposalsRepository(), sourceA = ownedSourceSessionId;
+    getDb().prepare('INSERT INTO users(id,name,email) VALUES(2,?,?)').run('Other synthetic harvest owner', 'other-harvest@fixture.invalid');
+    const sourceB = `${sourceA}-other`;
+    getDb().prepare("INSERT INTO agent_sessions(id,agent_kind,status,cwd,name,owner_user_id) VALUES(?,'claude-code','idle','/synthetic','Other harvest source',2)").run(sourceB);
+    for (const [owner, source] of [[1, sourceA], [2, sourceB]] as const) {
+      ownedSourceSessionId = source;
+      for (let i = 0; i < 2; i++) {
+        const name = `owner-${owner}-bad-${i}`; seedDraft(name);
+        await evaluateHarvestedDrafts({ scorer: scorerReturning(5), countUses: usesReturning({ [name]: 3 }), reload: noopReload,
+          proposalsRepo: repo, now: () => `2026-07-09T0${owner}:0${i}:00.000Z` });
+      }
+    }
+    expect((await repo.listProposedAsync()).filter(row => row.kind === 'harvester-quality')).toHaveLength(0);
+    ownedSourceSessionId = sourceA; seedDraft('owner-1-bad-2');
+    await evaluateHarvestedDrafts({ scorer: scorerReturning(5), countUses: usesReturning({ 'owner-1-bad-2': 3 }), reload: noopReload,
+      proposalsRepo: repo, now: () => '2026-07-09T03:00:00.000Z' });
+    const aggregate = (await repo.listProposedAsync()).filter(row => row.kind === 'harvester-quality');
+    expect(aggregate).toHaveLength(1); expect(aggregate[0].ownerUserId).toBe(1);
+    expect(JSON.parse(aggregate[0].signalRef!).badNames).toEqual(['owner-1-bad-0', 'owner-1-bad-1', 'owner-1-bad-2']);
+    expect(aggregate[0].rationale).not.toContain('owner-2');
+    expect(JSON.parse(aggregate[0].provenanceJson!)).toMatchObject({ source: 'harvester-quality-review-evidence', humanReviewRequired: true });
+  });
+  async function seedOwnedBadReviewHistory(repo: AgentOrgProposalsRepository) {
+    const source = ownedSourceSessionId;
+    for (let i = 0; i < 3; i++) await repo.createAsync({ kind: 'refine-skill', risk: 'high', ownerUserId: 1, title: `Existing bad review ${i}`,
+      targetRef: `skill:owned-history-${i}`, provenanceJson: JSON.stringify({ source: 'automatic-skill-review', generatedBy: 'bounded-harvest-review', humanReviewRequired: true,
+        sourceSessionId: source, review: { kind: 'legacy-draft-review', status: 'complete', score: 5, evaluatedAt: `2026-07-09T00:0${i}:00.000Z` } }) });
+  }
+  it('explicit owner never sends foreign legacy bytes to a judge/rewriter or reports their aggregate', async () => {
+    const repo = new AgentOrgProposalsRepository();
+    await seedOwnedBadReviewHistory(repo);
+    seedDraft('owner-one-private-draft');
+    writeDraftManagedSkill({ name: 'owner-one-private-rewrite', body: 'PRIVATE OWNER ONE REWRITE', sourceSessionId: ownedSourceSessionId,
+      confidence: 0.7, status: 'rewrite-needed', postScore: 40 });
+    getDb().prepare('INSERT INTO users(id,name,email) VALUES(2,?,?)').run('Explicit other owner', 'explicit-other@fixture.invalid');
+    const scorer = vi.fn(scorerReturning(90)), rewriter = vi.fn(rewriterReturning('MUST NOT SEE OWNER ONE'));
+    const result = await evaluateHarvestedDrafts({ ownerUserId: 2, scorer, rewriter, countUses: usesReturning({ 'owner-one-private-draft': 9 }), proposalsRepo: repo });
+    expect(scorer).not.toHaveBeenCalled(); expect(rewriter).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ evaluated: 0, rewriteAttempted: 0, harvesterSignalCreated: false });
+    expect((await repo.listProposedAsync()).filter(row => row.kind === 'harvester-quality')).toHaveLength(0);
+    // Undefined owner is the authorized global idle scheduler, not explicit owner2.
+    const global = await evaluateHarvestedDrafts({ scorer: scorerReturning(90), rewriter: identityRewriter,
+      countUses: usesReturning({}), proposalsRepo: repo });
+    expect(global.harvesterSignalCreated).toBe(true);
+    expect((await repo.listProposedAsync()).filter(row => row.kind === 'harvester-quality').map(row => row.ownerUserId)).toEqual([1]);
+  });
+
+  it('an explicit different owner cannot observe a coalesced global pass or start a parallel judge', async () => {
+    seedDraft('global-owned-private-body');
+    let finish!: (result: ScoreResult) => void;
+    const scorer = vi.fn(() => new Promise<ScoreResult>(resolve => { finish = resolve; }));
+    const otherScorer = vi.fn(scorerReturning(90));
+    const globalPass = evaluateHarvestedDrafts({ scorer, countUses: usesReturning({ 'global-owned-private-body': 3 }) });
+    await vi.waitFor(() => expect(scorer).toHaveBeenCalledTimes(1));
+    let otherSummary: Awaited<ReturnType<typeof evaluateHarvestedDrafts>> | undefined;
+    const explicit = evaluateHarvestedDrafts({ ownerUserId: 2, scorer: otherScorer }).then(value => { otherSummary = value; });
+    try {
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      expect(otherSummary).toMatchObject({ evaluated: 0, rewriteAttempted: 0, harvesterSignalCreated: false });
+      expect(otherScorer).not.toHaveBeenCalled();
+    } finally { finish({ score: 5, reason: 'Original global pass settled' }); await Promise.all([globalPass, explicit]); }
+    expect(otherSummary?.evaluated).toBe(0);
+  });
+
+  it('retirement at the real dedup read cannot cross its old async gap into a late diagnostic insert', async () => {
+    const repo = new AgentOrgProposalsRepository(); await seedOwnedBadReviewHistory(repo);
+    const exactRepo = repo as unknown as { findByDedupKeySync(key: string): unknown };
+    const read = exactRepo.findByDedupKeySync.bind(repo);
+    vi.spyOn(exactRepo, 'findByDedupKeySync').mockImplementation(key => {
+      const result = read(key);
+      if (key.startsWith('harvester-quality:')) _resetIdleEvaluationForTests();
+      return result;
+    });
+    const result = await evaluateHarvestedDrafts({ ownerUserId: 1, scorer: scorerReturning(90), proposalsRepo: repo });
+    expect(result.harvesterSignalCreated).toBe(false);
+    expect(getDb().prepare("SELECT COUNT(*) AS n FROM agent_org_proposals WHERE kind='harvester-quality'").get()).toEqual({ n: 0 });
+  });
+
+  for (const retirement of ['generation', 'database', 'source-owner'] as const) it(`actual diagnostic INSERT rolls back on ${retirement} context retirement`, async () => {
+    const db = getDb(), repo = new AgentOrgProposalsRepository(); await seedOwnedBadReviewHistory(repo);
+    const source = ownedSourceSessionId;
+    let other: Database.Database | undefined;
+    if (retirement === 'database') { other = new Database(':memory:'); runMigrations(other); }
+    if (retirement === 'source-owner') db.prepare('INSERT INTO users(id,name,email) VALUES(2,?,?)').run('Changed source owner', 'changed-source@fixture.invalid');
+    db.function('retire_quality_insert', () => {
+      if (retirement === 'generation') _resetIdleEvaluationForTests();
+      if (retirement === 'database') setDb(other!);
+      return 1;
+    });
+    db.exec(retirement === 'source-owner'
+      ? `CREATE TRIGGER quality_source_retired AFTER INSERT ON agent_org_proposals WHEN NEW.kind='harvester-quality' BEGIN UPDATE agent_sessions SET owner_user_id=2 WHERE id='${source}'; END`
+      : "CREATE TRIGGER quality_context_retired BEFORE INSERT ON agent_org_proposals WHEN NEW.kind='harvester-quality' BEGIN SELECT retire_quality_insert(); END");
+    try {
+      const result = await evaluateHarvestedDrafts({ ownerUserId: 1, scorer: scorerReturning(90), proposalsRepo: repo });
+      expect(result.harvesterSignalCreated).toBe(false);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM agent_org_proposals WHERE kind='harvester-quality'").get()).toEqual({ n: 0 });
+      expect(db.prepare('SELECT owner_user_id AS owner FROM agent_sessions WHERE id=?').get(source)).toEqual({ owner: 1 });
+    } finally { setDb(db); other?.close(); }
+  });
 });
 
 // #969 — Unit 5 isTestEnv guard, checked with the REAL vitest env (VITEST
@@ -626,6 +767,7 @@ describe('evaluateHarvestedDrafts — Unit 5 (#969) isTestEnv guard (real VITEST
   afterEach(() => {
     if (savedManagedDir === undefined) delete process.env.RHYTHM_MANAGED_SKILLS_DIR;
     else process.env.RHYTHM_MANAGED_SKILLS_DIR = savedManagedDir;
+    assertLegacyPreimagesUnchanged();
     rmSync(tempDir, { recursive: true, force: true });
   });
 
@@ -634,7 +776,7 @@ describe('evaluateHarvestedDrafts — Unit 5 (#969) isTestEnv guard (real VITEST
       name: 'untouched-skill',
       description: 'about untouched-skill',
       body: '# untouched-skill\n\nVague, incomplete procedure.\n',
-      sourceSessionId: 'sess-1',
+      sourceSessionId: ownedSourceSessionId,
       confidence: 0.7,
       status: 'rewrite-needed',
       evaluatedAt: '2026-07-09T00:00:00.000Z',
@@ -684,6 +826,7 @@ describe('evaluateHarvestedDrafts — Unit 5 (#969) rewrite-needed -> refiner wi
     else process.env.NODE_ENV = savedNodeEnv;
     if (savedManagedDir === undefined) delete process.env.RHYTHM_MANAGED_SKILLS_DIR;
     else process.env.RHYTHM_MANAGED_SKILLS_DIR = savedManagedDir;
+    assertLegacyPreimagesUnchanged();
     rmSync(tempDir, { recursive: true, force: true });
   });
 
@@ -695,7 +838,7 @@ describe('evaluateHarvestedDrafts — Unit 5 (#969) rewrite-needed -> refiner wi
       name,
       description: `about ${name}`,
       body: `# ${name}\n\nVague, incomplete procedure.\n`,
-      sourceSessionId: 'sess-1',
+      sourceSessionId: ownedSourceSessionId,
       confidence: 0.7,
       status: 'rewrite-needed',
       evaluatedAt: opts.evaluatedAt ?? '2026-07-09T00:00:00.000Z',
@@ -704,7 +847,7 @@ describe('evaluateHarvestedDrafts — Unit 5 (#969) rewrite-needed -> refiner wi
     });
   }
 
-  it('an improving rewrite is invoked via the refiner and transitions the draft to active, in place', async () => {
+  it('an improving rewrite queues exact reviewed content while live bytes remain unchanged', async () => {
     seedRewriteNeeded('fixable-skill', { postScore: 40 });
     const summary = await evaluateHarvestedDrafts({
       scorer: scorerReturning(90, 'accurate and complete now'),
@@ -714,14 +857,17 @@ describe('evaluateHarvestedDrafts — Unit 5 (#969) rewrite-needed -> refiner wi
       rewriter: rewriterReturning('# fixable-skill\n\nA complete, accurate, actionable procedure.\n'),
       now: () => '2026-07-09T01:00:00.000Z',
     });
-    expect(summary).toMatchObject({ rewriteAttempted: 1, rewritten: 1 });
+    expect(summary).toMatchObject({ rewriteAttempted: 1, rewritten: 0 });
 
     const draft = readDraftSkill('fixable-skill');
-    expect(draft?.frontmatter.status).toBe('active');
-    expect(draft?.body).toContain('A complete, accurate, actionable procedure.');
-    expect(draft?.frontmatter.postScore).toBe(90);
-    expect(draft?.frontmatter.measureReason).toBe('accurate and complete now');
-    expect(draft?.frontmatter.rewriteAttemptedAt).toBe('2026-07-09T01:00:00.000Z');
+    expect(draft?.frontmatter.status).toBe('rewrite-needed');
+    expect(draft?.body).toContain('Vague, incomplete procedure.');
+    expect(draft?.frontmatter.postScore).toBe(40);
+    expect(draft?.frontmatter.rewriteAttemptedAt).toBeUndefined();
+    const queued = await ownedReview('fixable-skill');
+    expect(queued.change.priorBody).toBe(draft?.body);
+    expect(queued.change.revisedBody).toBe('# fixable-skill\n\nA complete, accurate, actionable procedure.\n');
+    expect(queued.review).toMatchObject({ score: 90, reason: 'accurate and complete now', evaluatedAt: '2026-07-09T01:00:00.000Z', recommendation: 'review-candidate' });
     expect(listDraftSkillNames()).toContain('fixable-skill'); // still under drafts/ — never promoted/moved
   });
 
@@ -743,7 +889,10 @@ describe('evaluateHarvestedDrafts — Unit 5 (#969) rewrite-needed -> refiner wi
     expect(draft?.frontmatter.status).toBe('rewrite-needed');
     expect(draft?.body).toBe(originalBody); // byte-for-byte untouched
     expect(draft?.frontmatter.postScore).toBe(40); // baseline preserved, not overwritten
-    expect(draft?.frontmatter.rewriteAttemptedAt).toBe('2026-07-09T01:00:00.000Z'); // marker still stamped
+    expect(draft?.frontmatter.rewriteAttemptedAt).toBeUndefined();
+    const queued = await ownedReview('stubborn-skill');
+    expect(queued.change.revisedBody).toBe(originalBody);
+    expect(queued.review).toMatchObject({ status: 'not-improved', score: 35, recommendation: 'human-review-required', evaluatedAt: '2026-07-09T01:00:00.000Z' });
   });
 
   it('a candidate that only ties the baseline is treated as NOT improving (strictly-greater gate)', async () => {
@@ -758,6 +907,7 @@ describe('evaluateHarvestedDrafts — Unit 5 (#969) rewrite-needed -> refiner wi
     });
     expect(summary).toMatchObject({ rewriteAttempted: 1, rewritten: 0 });
     expect(readDraftSkill('tied-skill')?.frontmatter.status).toBe('rewrite-needed');
+    expect((await ownedReview('tied-skill')).review).toMatchObject({ status: 'not-improved', score: 61, recommendation: 'human-review-required' });
   });
 
   it('loop-safety cap: a later pass never re-attempts an already-attempted, unimproved draft', async () => {
@@ -808,10 +958,13 @@ describe('evaluateHarvestedDrafts — Unit 5 (#969) rewrite-needed -> refiner wi
       rewriter: rewriterReturning('# depended-fixable-skill\n\nNow a real, complete procedure.\n'),
       now: () => '2026-07-09T01:00:00.000Z',
     });
-    expect(summary).toMatchObject({ rewritten: 1 });
+    expect(summary).toMatchObject({ rewriteAttempted: 1, rewritten: 0 });
     expect(listDraftSkillNames()).toContain('depended-fixable-skill'); // never removed
     expect(listDisabledSkillNames()).not.toContain('depended-fixable-skill'); // never disabled
-    expect(readDraftSkill('depended-fixable-skill')?.frontmatter.status).toBe('active');
+    expect(readDraftSkill('depended-fixable-skill')?.frontmatter.status).toBe('rewrite-needed');
+    const queued = await ownedReview('depended-fixable-skill');
+    expect(queued.change.revisedBody).toContain('Now a real, complete procedure.');
+    expect(queued.review).toMatchObject({ score: 85, recommendation: 'review-candidate' });
   });
 
   it('never throws when the rewriter itself rejects — the draft is simply left rewrite-needed this pass', async () => {

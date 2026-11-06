@@ -12,7 +12,8 @@ test('manual workstreams desktop controls stay in Runtime and saving is an inert
   assert.match(settings, /rhythm:agent-server:manual-workstreams:set/);
   assert.match(settings, /Saving never starts or restarts the runtime, creates a workstream, dispatches a worker, resumes work, or wakes a model\./);
   assert.match(settings, /Work remains Explicit Run next only\. A selected read-only profile, budget authorization, and Pause controls are still required\./);
-  assert.match(settings, /Effective state[\s\S]*?Enabled[\s\S]*?Off[\s\S]*?Unavailable/);
+  assert.match(settings, /const effectiveState = value\.effective\.enabled === true[\s\S]*?Enabled[\s\S]*?value\.effective\.enabled === false[\s\S]*?Off[\s\S]*?Unavailable/);
+  assert.match(settings, /<dt>Effective state<\/dt><dd>\{effectiveState\}<\/dd>/);
   assert.doesNotMatch(settings, /RHYTHM_WORKSTREAMS_ENABLED=/);
   const save = settings.match(/const saveManualWorkstreams = async \(enabled: boolean\) => \{([\s\S]*?)\n  \};/);
   assert.ok(save, 'the explicit settings save handler must remain inspectable');

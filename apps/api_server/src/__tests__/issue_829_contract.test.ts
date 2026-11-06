@@ -1,3 +1,8 @@
+vi.mock('../services/opencode_engine',()=>({opencodeClient:{isReady:false,hasOwnedEngine:false,reloadConfig:vi.fn(async()=> true)}}));
+import { createHumanApplierFixture, type HumanApplierFixture } from './helpers/org_proposal_human_applier_fixture';
+import { join } from 'node:path';
+import { mkdirSync } from 'node:fs';
+let humanFixture: HumanApplierFixture;
 /**
  * CONTRACT TEST for issue #829 (org-optimizer-13) — must fail before
  * implementation, then pass once
@@ -26,7 +31,7 @@
  *    uses — raw external text is never inlined unbounded/unfenced.
  */
 
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import Database from 'better-sqlite3';
 import { runMigrations } from '../database/migrations';
 import { setDb } from '../database/db';
@@ -68,8 +73,11 @@ function makeSnapshot(gaps: OrgAuditGap[]): OrgAuditSnapshot {
   };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   setDb(makeDb());
+  humanFixture = await createHumanApplierFixture();
+  const roles = join(humanFixture.root, 'roles'); mkdirSync(roles, {mode:0o700}); vi.stubEnv('MCP_ROLES_DIR', roles);
+  await humanFixture.registerAll();
 });
 
 describe('issue-829-c1: recurring inbound-trigger gap produces one HIGH webhook-wiring proposal', () => {
@@ -260,7 +268,7 @@ describe('issue-829-c4: approval routes through the EXISTING HMAC/SSRF webhook-c
       '../services/generators/webhook_wiring_generator'
     );
     registerWebhookWiringApplier({
-      registerProposalApplier: applyService.registerProposalApplier,
+      registerProposalApplier: humanFixture.registerProposalApplier,
     });
 
     // Build a minimal valid webhook-wiring proposal and confirm applyProposal
@@ -320,7 +328,8 @@ describe('issue-829-c4: approval routes through the EXISTING HMAC/SSRF webhook-c
         updatedAt: new Date().toISOString(),
       });
 
-    const result = await applyService.applyProposal(proposal);
+    const reviewed = await humanFixture.persist(proposal);
+    const result = await humanFixture.apply(reviewed);
 
     // Bug this catches: the applier hand-rolls an INSERT instead of routing
     // through AgentWebhookEndpointsRepository.createAsync — the ONE path that
@@ -343,7 +352,7 @@ describe('issue-829-c4: approval routes through the EXISTING HMAC/SSRF webhook-c
       '../services/generators/webhook_wiring_generator'
     );
     registerWebhookWiringApplier({
-      registerProposalApplier: applyService.registerProposalApplier,
+      registerProposalApplier: humanFixture.registerProposalApplier,
     });
 
     const proposal: AgentOrgProposal = {
@@ -386,7 +395,9 @@ describe('issue-829-c4: approval routes through the EXISTING HMAC/SSRF webhook-c
     // validateWebhookWiring (already registered in org_proposal_apply_service)
     // requires targetScheduledTaskId or targetRecipeId — this must throw and
     // must NOT reach the create path.
-    await expect(applyService.applyProposal(proposal)).rejects.toThrow();
+    const reviewed = await humanFixture.persist(proposal);
+    await expect(humanFixture.apply(reviewed)).rejects.toThrow('change_json must specify targetScheduledTaskId or targetRecipeId');
+    await expect(applyService.applyProposal(reviewed)).rejects.toThrow(/authority/i);
     expect(createSpy).not.toHaveBeenCalled();
 
     createSpy.mockRestore();
@@ -443,3 +454,5 @@ describe('issue-829-c5: inbound payload is fenced before it reaches the prompt (
     expect(unfenced).not.toContain('<<<UNTRUSTED_EXTERNAL_CONTENT>>>');
   });
 });
+
+afterEach(() => { humanFixture.dispose(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });

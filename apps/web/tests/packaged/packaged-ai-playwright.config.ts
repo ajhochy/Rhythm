@@ -23,6 +23,7 @@ const aiTestMatch = [
   'packaged-approval-expiry.spec.ts',
   'packaged-model-router.spec.ts',
 ];
+if (diagnosticMode) aiTestMatch.push('packaged-diagnostic-usage-known-input.spec.ts');
 
 // Includes explicit failing coverage gaps. Never report only the runnable subset as full AI qualification.
 export default defineConfig({

@@ -1,3 +1,6 @@
+import { createHumanApplierFixture, type HumanApplierFixture } from './helpers/org_proposal_human_applier_fixture';
+import { applyApprovedProposalAsync } from '../services/org_proposal_apply_service';
+let humanFixture: HumanApplierFixture;
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -50,11 +53,11 @@ describe('create-agent projection rollback', () => {
   const profilePath = (agentId: string) =>
     join(home, '.config', 'opencode', 'agents', `${agentId}.md`);
 
-  beforeEach(() => {
+  beforeEach(async () => {
     db = makeDb();
     setDb(db);
-    home = mkdtempSync(join(tmpdir(), 'rhythm-create-agent-rollback-home-'));
-    rolesDir = mkdtempSync(join(tmpdir(), 'rhythm-create-agent-rollback-roles-'));
+    humanFixture=await createHumanApplierFixture();await humanFixture.registerAll();
+    home=humanFixture.home;rolesDir=join(humanFixture.root,'roles');mkdirSync(rolesDir,{mode:0o700});
     process.env.HOME = home;
     process.env.VITEST = 'false';
     process.env.NODE_ENV = 'development';
@@ -86,8 +89,7 @@ describe('create-agent projection rollback', () => {
     else process.env.NODE_ENV = originalNodeEnv;
     if (originalRolesDir === undefined) delete process.env.MCP_ROLES_DIR;
     else process.env.MCP_ROLES_DIR = originalRolesDir;
-    rmSync(home, { recursive: true, force: true });
-    rmSync(rolesDir, { recursive: true, force: true });
+    humanFixture.dispose();
     setDb(null);
     db.close();
   });
@@ -97,7 +99,7 @@ describe('create-agent projection rollback', () => {
     const proposal = await proposals.createAsync({
       kind: 'create-agent',
       risk: 'high',
-      status: 'approved',
+      status: 'proposed',
       title: 'Create rollback specialist',
       changeJson: JSON.stringify({
         agentSlug: agentId,
@@ -108,8 +110,11 @@ describe('create-agent projection rollback', () => {
       }),
       dedupKey: `create-agent:rollback:${agentId}`,
     });
-    const { applyCreateAgentChange } = await import('../services/generators/new_agent_generator');
-    await expect(applyCreateAgentChange(proposal)).rejects.toThrow();
+    const authority=await humanFixture.human.authority(proposal);
+    await expect(applyApprovedProposalAsync({proposal,authority,decidedByUserId:humanFixture.actorId})).rejects.toMatchObject({code:'RECONCILIATION_REQUIRED',statusCode:409});
+    expect(effects.project).toHaveBeenCalledTimes(1);
+    expect(effects.reloadConfig).toHaveBeenCalled();
+    expect((await proposals.findByIdAsync(proposal.id))?.status).toBe('reconciliation-required');
     return proposal;
   }
 

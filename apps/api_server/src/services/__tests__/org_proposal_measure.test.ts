@@ -152,13 +152,14 @@ describe('W6-c7 the LLM body score is diagnostic only', () => {
       scoreSkillBody: async () => ({ score: 0, unknown: true, reason: 'scorer down' }) as never,
     });
 
-    expect(outcome).toBe('reverted');
+    expect(outcome).toBe('awaiting-human');
     const after = (await repo().findByIdAsync('p-unknown'))!;
-    expect(after.status).toBe('reverted');
-    // P1-2 — a revert is the record that something was CAUGHT. It must be
-    // distinguishable from the `unproven` default, which means "nobody looked".
-    expect(after.outcomeStatus).toBe('regressed');
-    expect(after.outcomeStatus).not.toBe('unproven');
+    expect(after.beforeSnapshotJson).toBe(proposal.beforeSnapshotJson);
+    expect(after.changeJson).toBe(proposal.changeJson);
+    expect(after.status).toBe('measuring');
+    expect(after.measureReason).toContain('[human-rollback-held]');
+    // Unknown evidence must remain unknown, not be fabricated as regression.
+    expect(after.outcomeStatus).toBe('unproven');
     expect(after.outcomeStatus).not.toBe('verified');
   });
 });
@@ -188,9 +189,12 @@ describe('W6-c7 scope hygiene is diagnostic only — allowlist shrink cannot ver
       exercisedTools: async () => new Set<string>(['dead']),
     });
 
-    expect(outcome).toBe('reverted');
+    expect(outcome).toBe('awaiting-human');
     const after = (await repo().findByIdAsync('p-scope-bad'))!;
-    expect(after.outcomeStatus).toBe('regressed');
+    expect(after.status).toBe('measuring');
+    expect(after.beforeSnapshotJson).toBe(proposal.beforeSnapshotJson);
+    expect(new AgentConfigsRepository().getById('cfg-scope-bad')?.allowedMcpsJson).toBe(JSON.stringify(['rhythm']));
+    expect(after.outcomeStatus).toBe('regressed'); // Real diagnostic evidence must survive the held restore.
     expect(after.outcomeStatus).not.toBe('unproven');
   });
 });
@@ -262,10 +266,14 @@ describe('W6-c7 the behavioral re-run is diagnostic only', () => {
       rerunScenario: async () => ({ status: 'failed', reason: 'the original failure reproduced' }),
     });
 
-    expect(outcome).toBe('reverted');
+    expect(outcome).toBe('awaiting-human');
     const after = (await repo().findByIdAsync('p-rerun-bad'))!;
-    expect(after.status).toBe('reverted');
-    expect(after.outcomeStatus).toBe('regressed');
+    expect(after.beforeSnapshotJson).toBe(proposal.beforeSnapshotJson);
+    expect(new AgentConfigsRepository().getById('cfg-1')?.modelProvider).toBeNull();
+    expect(new AgentConfigsRepository().getById('cfg-1')?.modelId).toBeNull();
+    expect(after.status).toBe('measuring');
+    expect(after.measureReason).toContain('[human-rollback-held]');
+    expect(after.outcomeStatus).toBe('regressed'); // Real diagnostic evidence must survive the held restore.
   });
 
   it(
@@ -325,9 +333,13 @@ describe('W6-c7 the behavioral re-run is diagnostic only', () => {
 
       // The revert/deployment-safety half is untouched: a reproduced
       // failure still reverts, exactly as it would for any other proposal.
-      expect(outcome).toBe('reverted');
+      expect(outcome).toBe('awaiting-human');
       const after = (await repo().findByIdAsync('p-rerun-verified'))!;
-      expect(after.status).toBe('reverted');
+      expect(after.beforeSnapshotJson).toBe(verified!.beforeSnapshotJson);
+      expect(new AgentConfigsRepository().getById('cfg-1')?.modelProvider).toBeNull();
+    expect(new AgentConfigsRepository().getById('cfg-1')?.modelId).toBeNull();
+      expect(after.status).toBe('measuring');
+    expect(after.measureReason).toContain('[human-rollback-held]');
       // The causal verdict is a SEPARATE axis this diagnostic pass has no
       // authority over — it is never silently downgraded.
       expect(after.outcomeStatus).toBe('verified');

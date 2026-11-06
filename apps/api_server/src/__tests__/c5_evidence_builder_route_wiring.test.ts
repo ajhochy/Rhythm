@@ -14,6 +14,9 @@ import Database from 'better-sqlite3';
 import { describe, expect, it, beforeEach } from 'vitest';
 import type { NextFunction, Request, Response } from 'express';
 
+import { UsersRepository } from '../repositories/users_repository';
+import type { User } from '../models/user';
+let actor:User;
 import { runMigrations } from '../database/migrations';
 import { setDb, getDb } from '../database/db';
 import { AgentConfigsRepository } from '../repositories/agent_configs_repository';
@@ -73,7 +76,7 @@ async function declare(
     thrown = err;
   }) as NextFunction;
   await controller.declareExperiment(
-    { params: { id: proposalId }, body } as unknown as Request,
+    { params: { id: proposalId }, body, auth:{user:actor,sessionToken:'synthetic-controller-fixture'} } as unknown as Request,
     res,
     next,
   );
@@ -90,6 +93,7 @@ const DECLARE_PLUMBING = {
 
 beforeEach(() => {
   setDb(makeDb());
+  actor=new UsersRepository().create({name:'Actual experiment reviewer',email:'experiment-reviewer@fixture.invalid',role:'admin'});
   new AgentConfigsRepository().insert({
     id: PROFILE_ID,
     label: PROFILE_ID,

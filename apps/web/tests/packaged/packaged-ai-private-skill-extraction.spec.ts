@@ -1,8 +1,9 @@
+import { observeOrgReviewOwner } from './helpers/org-human-review';
 import { randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, realpathSync, rmdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test as rawTest } from '@playwright/test';
-import { test, expect, API, ENGINE, ObservedApi, expectedRevision, localRows } from './feature-test';
+import { test, expect, API, ENGINE, expectedRevision, localRows } from './feature-test';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
 
 type Model = { provider: string; modelId: string; authorized: boolean; visible: boolean };
@@ -59,8 +60,8 @@ test(title, async ({ page, sessions, packaged }, testInfo) => {
   const receiptPath = testInfo.outputPath(`skill-extraction-${nonce}.json`);
   const cwd = path.join(fixtureRoot, `skill-extract-${nonce}`);
   const name = `[smoke] skill-extract ${nonce}`;
-  const token = readFileSync(manifest.syntheticActor!.tokenPath, 'utf8');
-  const api = new ObservedApi(API, { authorization: `Bearer ${token}` });
+  const observedOwner = await observeOrgReviewOwner(page, manifest);
+  const api = observedOwner.api;
   let chatId = '';
   let chatSdk = '';
   let originalProfile: Profile | null = null;

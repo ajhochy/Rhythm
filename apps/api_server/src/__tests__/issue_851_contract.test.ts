@@ -1,3 +1,6 @@
+vi.mock('../services/opencode_engine',()=>({opencodeClient:{isReady:false,hasOwnedEngine:false,reloadConfig:vi.fn(async()=>true)}}));
+import { createHumanApplierFixture, type HumanApplierFixture } from './helpers/org_proposal_human_applier_fixture';
+let humanFixture: HumanApplierFixture;
 /**
  * CONTRACT TEST for issue #851 (org-optimizer-17) — must fail before
  * implementation, then pass once the create-recipe apply step exists (a
@@ -17,7 +20,7 @@
  *    created recipe).
  */
 
-import { describe, expect, it, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import Database from 'better-sqlite3';
 import { runMigrations } from '../database/migrations';
 import { setDb } from '../database/db';
@@ -30,9 +33,11 @@ function makeDb() {
   return db;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   setDb(makeDb());
+  humanFixture = await createHumanApplierFixture();
 });
+afterEach(() => { humanFixture.dispose(); vi.restoreAllMocks(); });
 
 function makeCreateRecipeProposal(overrides: Partial<AgentOrgProposal> = {}): AgentOrgProposal {
   const changeJson =
@@ -80,19 +85,21 @@ describe('issue-851-c1: approval creates an agent_cookbook row from change_json'
 
     const wiring = await import('../services/org_proposal_appliers_wiring');
     wiring.registerAllProposalAppliers({
-      registerProposalApplier: applyService.registerProposalApplier,
+      registerProposalApplier: humanFixture.registerProposalApplier,
       registerProposalValidator: applyService.registerProposalValidator,
     });
 
+    const { AgentConfigsRepository } = await import('../repositories/agent_configs_repository');
+    const boundConfig = new AgentConfigsRepository().insert({ label: 'Giving report reviewer', icon: 'receipt' });
     const changeJson = JSON.stringify({
       title: 'Process weekly giving report',
       description: 'Repeated prompt pattern.',
       steps_json: JSON.stringify([{ action: 'prompt', text: 'Process weekly giving report' }]),
-      boundConfigId: 'agent-config-1',
+      boundConfigId: boundConfig.id,
     });
     const proposal = makeCreateRecipeProposal({ id: 'p-c1', dedupKey: 'create-recipe:c1', changeJson });
 
-    await applyService.applyProposal(proposal);
+    await humanFixture.apply(await humanFixture.persist(proposal));
 
     const cookbookRepo = new AgentCookbookRepository();
     const all = await cookbookRepo.listAllAsync();
@@ -101,7 +108,7 @@ describe('issue-851-c1: approval creates an agent_cookbook row from change_json'
     expect(created).toBeDefined();
     expect(created!.description).toBe('Repeated prompt pattern.');
     expect(JSON.parse(created!.stepsJson)).toEqual([{ action: 'prompt', text: 'Process weekly giving report' }]);
-    expect(created!.boundConfigId).toBe('agent-config-1');
+    expect(created!.boundConfigId).toBe(boundConfig.id);
   });
 
   it('creates a cookbook row with a null boundConfigId when not provided', async () => {
@@ -110,12 +117,12 @@ describe('issue-851-c1: approval creates an agent_cookbook row from change_json'
 
     const wiring = await import('../services/org_proposal_appliers_wiring');
     wiring.registerAllProposalAppliers({
-      registerProposalApplier: applyService.registerProposalApplier,
+      registerProposalApplier: humanFixture.registerProposalApplier,
       registerProposalValidator: applyService.registerProposalValidator,
     });
 
     const proposal = makeCreateRecipeProposal({ id: 'p-c1b', dedupKey: 'create-recipe:c1b' });
-    await applyService.applyProposal(proposal);
+    await humanFixture.apply(await humanFixture.persist(proposal));
 
     const cookbookRepo = new AgentCookbookRepository();
     const all = await cookbookRepo.listAllAsync();
@@ -177,14 +184,17 @@ describe('issue-851-c3: idempotent — approving twice does not duplicate the re
 
     const wiring = await import('../services/org_proposal_appliers_wiring');
     wiring.registerAllProposalAppliers({
-      registerProposalApplier: applyService.registerProposalApplier,
+      registerProposalApplier: humanFixture.registerProposalApplier,
       registerProposalValidator: applyService.registerProposalValidator,
     });
 
     const proposal = makeCreateRecipeProposal({ id: 'p-c3', dedupKey: 'create-recipe:c3' });
 
-    await applyService.applyProposal(proposal);
-    await applyService.applyProposal(proposal);
+    const reviewed = await humanFixture.persist(proposal);
+    await humanFixture.apply(reviewed);
+    // The stale reviewed row cannot authorize a second application or duplicate the recipe.
+    await expect(humanFixture.apply(reviewed)).rejects.toThrow();
+    await expect(applyService.applyProposal(reviewed)).rejects.toThrow(/authority/i);
 
     const cookbookRepo = new AgentCookbookRepository();
     const all = await cookbookRepo.listAllAsync();
@@ -203,12 +213,12 @@ describe('issue-851-c4: before_snapshot_json supports revert (removing the creat
 
     const wiring = await import('../services/org_proposal_appliers_wiring');
     wiring.registerAllProposalAppliers({
-      registerProposalApplier: applyService.registerProposalApplier,
+      registerProposalApplier: humanFixture.registerProposalApplier,
       registerProposalValidator: applyService.registerProposalValidator,
     });
 
     const proposal = makeCreateRecipeProposal({ id: 'p-c4', dedupKey: 'create-recipe:c4' });
-    const result = await applyService.applyProposal(proposal);
+    const result = await humanFixture.apply(await humanFixture.persist(proposal));
 
     expect(result.beforeSnapshotJson).toBeTruthy();
     const snapshot = JSON.parse(result.beforeSnapshotJson!);
@@ -222,12 +232,12 @@ describe('issue-851-c4: before_snapshot_json supports revert (removing the creat
 
     const wiring = await import('../services/org_proposal_appliers_wiring');
     wiring.registerAllProposalAppliers({
-      registerProposalApplier: applyService.registerProposalApplier,
+      registerProposalApplier: humanFixture.registerProposalApplier,
       registerProposalValidator: applyService.registerProposalValidator,
     });
 
     const proposal = makeCreateRecipeProposal({ id: 'p-c4b', dedupKey: 'create-recipe:c4b' });
-    const result = await applyService.applyProposal(proposal);
+    const result = await humanFixture.apply(await humanFixture.persist(proposal));
     const snapshot = JSON.parse(result.beforeSnapshotJson!) as { createdCookbookId: string };
 
     const cookbookRepo = new AgentCookbookRepository();

@@ -148,7 +148,8 @@ describe('issue-697-c1: session.command WS frame contracts', () => {
     });
 
     expect(dispatchCommandSpy).toHaveBeenCalledOnce();
-    expect(dispatchCommandSpy).toHaveBeenCalledWith(sdkId, 'help', '', expect.any(Object));
+    expect(dispatchCommandSpy).toHaveBeenCalledWith(sdkId, 'help', '', expect.any(Object), expect.any(Function));
+    expect(() => dispatchCommandSpy.mock.calls[0][4]()).not.toThrow();
     // No WS error should be sent.
     const errorCalls = (wsSendMock as ReturnType<typeof vi.fn>).mock.calls
       .map((c) => JSON.parse(c[0] as string) as { type: string })
@@ -252,7 +253,8 @@ describe('issue-697-c1: session.command WS frame contracts', () => {
       directory: '/work/rhythm-session-cwd',
       agent: 'plan',
       model: 'openai/gpt-6-luna',
-    });
+    }, expect.any(Function));
+    expect(() => dispatchCommandSpy.mock.calls[0][4]()).not.toThrow();
     expect(errorFrames()).toHaveLength(0);
   });
 

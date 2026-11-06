@@ -1,3 +1,6 @@
+vi.mock('../services/opencode_engine',()=>({opencodeClient:{isReady:false,hasOwnedEngine:false,reloadConfig:vi.fn(async()=>true)}}));
+import { createHumanApplierFixture, type HumanApplierFixture } from './helpers/org_proposal_human_applier_fixture';
+let humanFixture: HumanApplierFixture;
 /**
  * CONTRACT TEST for issue #830 (org-optimizer-14: seeded optimizer cron +
  * wiring the six generator appliers + real exercised-tools resolver) — must
@@ -75,10 +78,12 @@ function makeDb() {
   return db;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   setDb(makeDb());
   resetProposalPluginsForTests();
+  humanFixture = await createHumanApplierFixture();
 });
+afterEach(() => { humanFixture.dispose(); vi.restoreAllMocks(); });
 
 const ROOT = path.join(__dirname, '..', '..', '..', '..');
 
@@ -224,7 +229,7 @@ describe('issue-830-c6: registerAllProposalAppliers wires all six generators int
     );
 
     registerAllProposalAppliers({
-      registerProposalApplier,
+      registerProposalApplier: humanFixture.registerProposalApplier,
       registerProposalValidator,
     });
 
@@ -247,7 +252,7 @@ describe('issue-830-c6: registerAllProposalAppliers wires all six generators int
       dedupKey: 'create-agent:test-specialist',
     });
     // Should not throw "No re-validation is registered for proposal kind".
-    await expect(applyProposal(createAgentProposal)).resolves.toBeTruthy();
+    await expect(humanFixture.apply(createAgentProposal)).resolves.toBeTruthy();
 
     // grant-delegation: manager + target must exist for the delegation
     // applier's re-validation to succeed. changeJson shape mirrors
@@ -259,6 +264,8 @@ describe('issue-830-c6: registerAllProposalAppliers wires all six generators int
       allowedDelegatesJson: JSON.stringify([]),
     });
     const target = configsRepo.insert({ label: 'Specialist', icon: 'wrench' });
+    profileProjection.projectAgentProfileAfterWrite(manager, 'config-create');
+    profileProjection.projectAgentProfileAfterWrite(target, 'config-create');
     const delegationProposal = await proposalsRepo.createAsync({
       kind: 'grant-delegation',
       risk: 'high',
@@ -269,7 +276,7 @@ describe('issue-830-c6: registerAllProposalAppliers wires all six generators int
       }),
       dedupKey: `grant-delegation:${manager.id}:${target.id}`,
     });
-    await expect(applyProposal(delegationProposal)).resolves.toBeTruthy();
+    await expect(humanFixture.apply(delegationProposal)).resolves.toBeTruthy();
 
     // webhook-wiring: requires a concrete wiring target.
     const scheduledTask = await new AgentScheduledTasksRepository().createAsync({
@@ -288,7 +295,7 @@ describe('issue-830-c6: registerAllProposalAppliers wires all six generators int
       provenanceJson: JSON.stringify({ securityNote: 'HMAC + SSRF-safe; fenced payload' }),
       dedupKey: `webhook-wiring:${scheduledTask.id}`,
     });
-    await expect(applyProposal(webhookProposal)).resolves.toBeTruthy();
+    await expect(humanFixture.apply(webhookProposal)).resolves.toBeTruthy();
 
     // external-adoption: re-validation must be registered (not "no
     // re-validation is registered for kind"). The full applyProposal path is

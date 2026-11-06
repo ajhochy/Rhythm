@@ -1,3 +1,4 @@
+import { canReadWorkspaceSession } from '../security/workspace_project_access';
 import { json, Router, type Request, type Response } from 'express';
 
 import type { AgentSession } from '../models/agent_session';
@@ -52,7 +53,7 @@ export function resolveAuthenticatedDayflowConsentScope(
   const project: Project | null = projects.findById(request.projectId);
   if (!session || !project || project.archivedAt !== null ||
       session.ownerUserId !== actorUserId || session.projectId !== project.id ||
-      session.parentSessionId !== null || session.isSystem || session.category !== 'chat') return null;
+      session.parentSessionId !== null || session.isSystem || session.category !== 'chat' || !canReadWorkspaceSession(session, actorUserId)) return null;
   return {
     action: request.action,
     scope: {

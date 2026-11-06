@@ -2,14 +2,18 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { afterEach, describe, expect, it } from 'vitest';
-import type { AgentOrgProposal } from '../../models/agent_org_proposal';
-import { applyVettedToolInstallAsync, inspectActivatedManagedToolAsync } from '../tool_install_apply';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createToolInstallHumanFixture, type ToolInstallHumanFixture } from '../../__tests__/helpers/tool_install_human_fixture';
+
+import { inspectActivatedManagedToolAsync } from '../tool_install_apply';
 import { invokeManagedToolDockerAsync, validateManagedToolArguments } from '../managed_tool_execution';
 import { validateImmutableLocalTarballBytes } from '../tool_install_artifact';
 
-const roots: string[] = [];
-afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+vi.mock('../managed_npm_runtime', () => ({ resolvePrivateEvaluationNpmCli: () => '/inert/npm-cli.js' }));
+let h: ToolInstallHumanFixture;
+beforeEach(async () => { h = await createToolInstallHumanFixture(); });
+afterEach(() => h.dispose());
+
 
 function entry(name: string, body: string): Buffer {
   const header = Buffer.alloc(512);
@@ -21,8 +25,8 @@ function entry(name: string, body: string): Buffer {
   return Buffer.concat([header, Buffer.from(body), Buffer.alloc((512 - Buffer.byteLength(body) % 512) % 512)]);
 }
 
-function fixture() {
-  const root = mkdtempSync('/private/tmp/rhythm-managed-invocation-'); roots.push(root);
+async function fixture() {
+  const root = mkdtempSync(join(h.root, 'managed-invocation-'));
   const artifactRoot = join(root, 'artifacts'), managedRoot = join(root, 'managed'); mkdirSync(artifactRoot);
   const bytes = gzipSync(Buffer.concat([
     entry('package/package.json', JSON.stringify({ name: 'fixture-tool', version: '1.0.0', bin: { 'fixture-tool': 'index.js' } })),
@@ -30,46 +34,46 @@ function fixture() {
     Buffer.alloc(1024),
   ]));
   const digest = createHash('sha256').update(bytes).digest('hex'); writeFileSync(join(artifactRoot, `${digest}.tgz`), bytes);
-  const proposal = { id: 'owned-install', kind: 'tool-install', status: 'applied', changeJson: JSON.stringify({
-    toolName: 'fixture-tool', packageSource: `local-tarball:sha256:${digest}`, installMethod: 'local-tarball',
-    agentConfigId: 'owned-profile', testPrompts: ['version-check', 'help-check'],
-  }) } as AgentOrgProposal;
-  return { root, artifactRoot, managedRoot, proposal, digest };
+  const proposal = await h.review(`local-tarball:sha256:${digest}`);
+  const profileId = JSON.parse(proposal.changeJson!).agentConfigId as string;
+  return { root, artifactRoot, managedRoot, proposal, profileId, digest };
 }
 
 describe('approved managed-tool discovery and confinement', () => {
   it('discovers only an activated install bound to the approved agent and exact immutable bytes', async () => {
-    const f = fixture();
-    expect(await inspectActivatedManagedToolAsync(f.proposal, 'owned-profile', { managedRoot: f.managedRoot })).toBeNull();
-    expect(await applyVettedToolInstallAsync(f.proposal, undefined, { managedRoot: f.managedRoot, artifactRoot: f.artifactRoot,
-      skipSafetyRecheck: true, runner: async (_argv, cwd) => {
+    const f = await fixture();
+    expect(await inspectActivatedManagedToolAsync(f.proposal, f.profileId, { managedRoot: f.managedRoot })).toBeNull();
+    expect(await h.install(f.proposal, undefined, { managedRoot: f.managedRoot, artifactRoot: f.artifactRoot,
+      runner: async (_argv, cwd) => {
         mkdirSync(join(cwd, 'node_modules', 'fixture-tool'), { recursive: true });
         writeFileSync(join(cwd, 'node_modules', 'fixture-tool', 'package.json'), '{"name":"fixture-tool"}');
       } })).toEqual({ applied: true, reason: null });
-    const installed = await inspectActivatedManagedToolAsync(f.proposal, 'owned-profile', { managedRoot: f.managedRoot });
+    f.proposal = (await h.proposals.findByIdAsync(f.proposal.id))!;
+    const installed = await inspectActivatedManagedToolAsync(f.proposal, f.profileId, { managedRoot: f.managedRoot });
     expect(installed).toMatchObject({ toolName: 'fixture-tool', artifactDigest: f.digest, proposalId: f.proposal.id });
     expect(await inspectActivatedManagedToolAsync(f.proposal, 'another-profile', { managedRoot: f.managedRoot })).toBeNull();
     const rebound = { ...f.proposal, changeJson: JSON.stringify({ ...JSON.parse(f.proposal.changeJson!), agentConfigId: 'another-profile' }) };
     expect(await inspectActivatedManagedToolAsync(rebound, 'another-profile', { managedRoot: f.managedRoot })).toBeNull();
     writeFileSync(installed!.artifactPath, 'changed');
-    expect(await inspectActivatedManagedToolAsync(f.proposal, 'owned-profile', { managedRoot: f.managedRoot })).toBeNull();
+    expect(await inspectActivatedManagedToolAsync(f.proposal, f.profileId, { managedRoot: f.managedRoot })).toBeNull();
   });
 
   it('refuses legacy unbound receipts and a symlink replacing the installed archive', async () => {
-    const f = fixture();
-    await applyVettedToolInstallAsync(f.proposal, undefined, { managedRoot: f.managedRoot, artifactRoot: f.artifactRoot,
-      skipSafetyRecheck: true, runner: async (_argv, cwd) => {
+    const f = await fixture();
+    await h.install(f.proposal, undefined, { managedRoot: f.managedRoot, artifactRoot: f.artifactRoot,
+      runner: async (_argv, cwd) => {
         mkdirSync(join(cwd, 'node_modules', 'fixture-tool'), { recursive: true });
         writeFileSync(join(cwd, 'node_modules', 'fixture-tool', 'package.json'), '{"name":"fixture-tool"}');
       } });
-    const installed = await inspectActivatedManagedToolAsync(f.proposal, 'owned-profile', { managedRoot: f.managedRoot });
+    f.proposal = (await h.proposals.findByIdAsync(f.proposal.id))!;
+    const installed = await inspectActivatedManagedToolAsync(f.proposal, f.profileId, { managedRoot: f.managedRoot });
     const receiptPath = join(f.managedRoot, 'tools', `fixture-tool-${f.digest.slice(0,16)}`, '.rhythm-managed-install.json');
     const receipt = JSON.parse(readFileSync(receiptPath, 'utf8')); delete receipt.agentConfigId;
     writeFileSync(receiptPath, JSON.stringify(receipt));
-    expect(await inspectActivatedManagedToolAsync(f.proposal, 'owned-profile', { managedRoot: f.managedRoot })).toBeNull();
-    receipt.agentConfigId = 'owned-profile'; writeFileSync(receiptPath, JSON.stringify(receipt));
+    expect(await inspectActivatedManagedToolAsync(f.proposal, f.profileId, { managedRoot: f.managedRoot })).toBeNull();
+    receipt.agentConfigId = f.profileId; writeFileSync(receiptPath, JSON.stringify(receipt));
     rmSync(installed!.artifactPath); symlinkSync(join(f.artifactRoot, `${f.digest}.tgz`), installed!.artifactPath);
-    expect(await inspectActivatedManagedToolAsync(f.proposal, 'owned-profile', { managedRoot: f.managedRoot })).toBeNull();
+    expect(await inspectActivatedManagedToolAsync(f.proposal, f.profileId, { managedRoot: f.managedRoot })).toBeNull();
   });
 
   it('bounds argv/stdin and preserves shell-looking arguments as data', () => {
@@ -91,10 +95,11 @@ describe('approved managed-tool discovery and confinement', () => {
 
 describe.skipIf(process.env.RHYTHM_EVAL_TOOL_DOCKER !== '1')('real approved managed-tool execution', () => {
   it('installs real pinned bytes, executes real argv/stdin offline, and does not inherit host secrets', async () => {
-    const f = fixture();
-    expect(await applyVettedToolInstallAsync(f.proposal, undefined, { managedRoot: f.managedRoot, artifactRoot: f.artifactRoot,
-      skipSafetyRecheck: true })).toEqual({ applied: true, reason: null });
-    const installed = await inspectActivatedManagedToolAsync(f.proposal, 'owned-profile', { managedRoot: f.managedRoot });
+    const f = await fixture();
+    expect(await h.install(f.proposal, undefined, { managedRoot: f.managedRoot, artifactRoot: f.artifactRoot,
+      })).toEqual({ applied: true, reason: null });
+    f.proposal = (await h.proposals.findByIdAsync(f.proposal.id))!;
+    const installed = await inspectActivatedManagedToolAsync(f.proposal, f.profileId, { managedRoot: f.managedRoot });
     expect(installed).not.toBeNull();
     process.env.MANAGED_HOST_SECRET = 'must-not-leave-host';
     try {

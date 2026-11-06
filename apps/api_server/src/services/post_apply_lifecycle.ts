@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto';
 
+import { getDb } from '../database/db';
+import { agentOrgProposalFromJson, agentOrgProposalToJson } from '../models/agent_org_proposal';
+import { isHeldPostApplyRegression } from '../models/post_apply_event';
 import { env } from '../config/env';
 import type { AgentOrgProposal } from '../models/agent_org_proposal';
 import type { PostApplyChangeType, PostApplyEvent } from '../models/post_apply_event';
@@ -77,6 +80,49 @@ export function registerPostApplyLifecycleTriggers(input: {
   });
 }
 
+/** An explicitly approved queued repair shares its original monitor. This
+ * finalizer records lifecycle ownership only; it never applies a repair. */
+async function finalizeRepairMonitoring(proposal: AgentOrgProposal, target: PostApplyTarget): Promise<PostApplyEvent | null> {
+  let provenance: Record<string, unknown>;
+  try { provenance = JSON.parse(proposal.provenanceJson ?? '{}'); } catch { return null; }
+  if (provenance.source !== 'post-apply-repair') return null;
+  const db = getDb(); const readProposal = (id: string) => db.prepare('SELECT * FROM agent_org_proposals WHERE id=?').get(id) as Record<string, unknown> | undefined;
+  const currentRaw = readProposal(proposal.id);
+  const originalRaw = typeof provenance.originalProposalId === 'string' ? readProposal(provenance.originalProposalId) : undefined;
+  const targetRaw = db.prepare('SELECT * FROM agent_configs WHERE id=?').get(target.profileId);
+  const eventRaw = db.prepare('SELECT * FROM agent_org_post_apply_events WHERE proposal_id=?').get(provenance.originalProposalId) as Record<string, unknown> | undefined;
+  const model = (row: Record<string, unknown>) => agentOrgProposalFromJson(Object.fromEntries(Object.entries(row).map(([key,value]) => [key.replace(/_([a-z])/g, (_all, c: string) => c.toUpperCase()), value])));
+  if (!currentRaw || !originalRaw || !targetRaw || !eventRaw || proposal.status !== 'applied' ||
+    JSON.stringify(agentOrgProposalToJson(model(currentRaw))) !== JSON.stringify(agentOrgProposalToJson(proposal)) ||
+    provenance.humanReviewRequired !== true || originalRaw.owner_user_id !== proposal.ownerUserId ||
+    provenance.originalProposalOwnerUserId !== proposal.ownerUserId || originalRaw.revision !== provenance.originalProposalRevision ||
+    originalRaw.target_ref !== provenance.originalProposalTargetRef ||
+    createHash('sha256').update(JSON.stringify(agentOrgProposalToJson(model(originalRaw)))).digest('hex') !== provenance.originalProposalDigest ||
+    eventRaw.profile_id !== target.profileId || eventRaw.guardrail_status !== 'tripped' || eventRaw.revert_status !== 'none' ||
+    proposal.targetRef !== `agent_config:${target.profileId}` ||
+    proposal.dedupKey !== `post-apply-repair:${originalRaw.id}:attempt:${Number(eventRaw.repair_attempt_count) + 1}`)
+    throw new Error('post-apply-repair-monitor-binding');
+  const assertCurrent = () => {
+    if (env.dbClient !== 'sqlite' || getDb() !== db || JSON.stringify(readProposal(proposal.id)) !== JSON.stringify(currentRaw) ||
+      JSON.stringify(readProposal(String(originalRaw.id))) !== JSON.stringify(originalRaw) ||
+      JSON.stringify(db.prepare('SELECT * FROM agent_configs WHERE id=?').get(target.profileId)) !== JSON.stringify(targetRaw) ||
+      JSON.stringify(db.prepare('SELECT * FROM agent_org_post_apply_events WHERE id=?').get(eventRaw.id)) !== JSON.stringify(eventRaw))
+      throw new Error('post-apply-repair-monitor-retired');
+  };
+  const event = await new PostApplyEventsRepository(db).findByProposalIdAsync(String(originalRaw.id));
+  assertCurrent();
+  db.transaction(() => {
+    assertCurrent();
+    const now = new Date().toISOString();
+    const result = db.prepare("UPDATE agent_org_proposals SET status='measuring', revision=revision+1, updated_at=? WHERE id=? AND status='applied' AND revision=?")
+      .run(now, proposal.id, currentRaw.revision);
+    if (result.changes !== 1) throw new Error('post-apply-repair-monitor-claim');
+    Object.assign(currentRaw, { status: 'measuring', revision: Number(currentRaw.revision) + 1, updated_at: now });
+    assertCurrent();
+  })();
+  return event;
+}
+
 /** Finalize one successful, real profile mutation into D2 lifecycle ownership. */
 export async function finalizePostApplyLifecycleAsync(
   proposal: AgentOrgProposal,
@@ -84,6 +130,8 @@ export async function finalizePostApplyLifecycleAsync(
 ): Promise<PostApplyEvent | null> {
   if (!target || env.dbClient === 'postgres') return null;
   if (!new AgentConfigsRepository().getById(target.profileId)) return null;
+  const repairEvent = await finalizeRepairMonitoring(proposal, target);
+  if (repairEvent) return repairEvent;
 
   const pointer = JSON.stringify({
     proposalId: proposal.id,
@@ -124,7 +172,7 @@ export async function sweepPostApplyLifecycleAsync(input: {
     const events = await new PostApplyEventsRepository().listActionableAsync(input.limit ?? 50);
     for (const event of events) {
       try {
-        if (event.revertStatus === 'reverted') {
+        if (event.revertStatus === 'reverted' || isHeldPostApplyRegression(event)) {
           // Reconcile only the post-commit feedback, never the already
           // terminal target mutation. listActionableAsync admits this row
           // only while its trust or notification ledger remains incomplete.

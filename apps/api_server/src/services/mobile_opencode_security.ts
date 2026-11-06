@@ -1,3 +1,5 @@
+import { canUseWorkspaceProject, requireWorkspacePathUse } from '../security/workspace_project_access';
+import { ProjectsRepository } from '../repositories/projects_repository';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import {
@@ -172,6 +174,12 @@ export function mobilePathBelongsToProject(
   value: unknown,
   project: MobileProjectScope,
 ): boolean {
+  if (project.privacyOwnerUserId !== undefined &&
+      !canUseWorkspaceProject(new ProjectsRepository().findById(project.id), project.userId)) return false;
+  if (project.workspaceAccessChecked) {
+    try { requireWorkspacePathUse(project.root, project.userId); }
+    catch { return false; }
+  }
   if (typeof value !== 'string' || value.includes('\0')) return false;
   const candidate = resolve(value);
   const lexicalRelative = relative(project.root, candidate);

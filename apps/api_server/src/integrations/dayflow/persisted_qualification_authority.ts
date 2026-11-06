@@ -1,5 +1,6 @@
 import {
   parseDayflowQualifiedReceipt,
+  parseDayflowDeviceSourceProvenance,
   receiptMatchesCandidate,
   type DayflowQualificationAuthority,
   type DayflowQualificationCandidate,
@@ -46,6 +47,7 @@ export class DayflowPersistedQualificationAuthority implements DayflowQualificat
       return {
         binding,
         scope: {
+          ...(consent.schemaVersion === 2 ? { deviceWide: true as const } : {}),
           ownerUserId: consent.ownerUserId,
           projectId: consent.projectId,
           namespace: binding.namespace,
@@ -91,9 +93,15 @@ export class DayflowPersistedQualificationAuthority implements DayflowQualificat
       configurationGeneration: candidate.configurationGeneration,
     });
     if (!scope) return null;
+    let sourceProvenance;
+    try {
+      if (scope.deviceWide) sourceProvenance = parseDayflowDeviceSourceProvenance(candidate.sourceProvenance);
+      else if (candidate.sourceProvenance !== undefined) return null;
+    } catch { return null; }
     const qualifiedAt = new Date(this.now()).toISOString();
     const raw = {
-      schemaVersion: 1 as const,
+      schemaVersion: scope.deviceWide ? 2 as const : 1 as const,
+      ...(sourceProvenance ? { sourceProvenance } : {}),
       reference: {
         schemaVersion: 1 as const,
         namespace: candidate.namespace,

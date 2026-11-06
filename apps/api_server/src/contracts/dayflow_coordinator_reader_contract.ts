@@ -12,7 +12,14 @@ import {
  */
 export type DayflowReaderStatus = 'available' | 'not_configured' | 'unavailable';
 
+export interface DayflowDeviceSourceProvenance {
+  schemaVersion: 2;
+  canonicalOwnerUserId: number;
+  canonicalProjectId: string;
+}
+
 export interface DayflowQualificationCandidate {
+  sourceProvenance?: DayflowDeviceSourceProvenance;
   namespace: string;
   sourceInstance: string;
   sourceId: string;
@@ -33,6 +40,8 @@ export interface DayflowQualificationCandidate {
 
 /** Returned only by the authenticated composition boundary, never by a client. */
 export interface DayflowQualificationScope {
+  /** Present only for an explicit persisted V2 device grant. Owner/project remain audit provenance. */
+  deviceWide?: true;
   ownerUserId: number;
   projectId: string;
   namespace: string;
@@ -42,7 +51,8 @@ export interface DayflowQualificationScope {
 }
 
 export interface DayflowQualifiedReceipt {
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
+  sourceProvenance?: DayflowDeviceSourceProvenance;
   reference: DayflowWorkstreamReferenceV1;
   canonicalContentHash: string;
   /** Authority-attested private binding for the canonical vault note. */
@@ -65,6 +75,8 @@ export interface DayflowQualificationAuthority {
 }
 
 export interface DayflowQualifiedEvidenceCandidate {
+  /** Private custody data; never projected as product/tool text or standalone authority. */
+  sourceProvenance?: DayflowDeviceSourceProvenance;
   reference: DayflowWorkstreamReferenceV1;
   canonicalContentHash: string;
   contentHash: string;
@@ -125,8 +137,9 @@ function iso(value: unknown): string {
 }
 
 export function parseDayflowQualifiedReceipt(value: unknown): DayflowQualifiedReceipt {
-  const raw = exactRecord(value, ['schemaVersion', 'reference', 'canonicalContentHash', 'canonicalSourceKey', 'qualifiedAt']);
-  if (raw.schemaVersion !== 1) throw new Error('invalid Dayflow qualification receipt');
+  const version = value && typeof value === 'object' ? (value as {schemaVersion?:unknown}).schemaVersion : undefined;
+  const raw = exactRecord(value, ['schemaVersion', 'reference', 'canonicalContentHash', 'canonicalSourceKey', 'qualifiedAt', ...(version === 2 ? ['sourceProvenance'] : [])]);
+  if (raw.schemaVersion !== 1 && raw.schemaVersion !== 2) throw new Error('invalid Dayflow qualification receipt');
   const reference = parseDayflowWorkstreamReferenceV1(raw.reference);
   const canonicalContentHash = hash(raw.canonicalContentHash);
   const canonicalSourceKey = parseDayflowCanonicalSourceKey(raw.canonicalSourceKey);
@@ -134,17 +147,26 @@ export function parseDayflowQualifiedReceipt(value: unknown): DayflowQualifiedRe
   if (Date.parse(reference.expiresAt) <= Date.parse(qualifiedAt)) {
     throw new Error('invalid Dayflow qualification receipt');
   }
-  return { schemaVersion: 1, reference, canonicalContentHash, canonicalSourceKey, qualifiedAt };
+  return { schemaVersion: raw.schemaVersion, reference, canonicalContentHash, canonicalSourceKey, qualifiedAt, ...(raw.schemaVersion === 2 ? { sourceProvenance: parseDayflowDeviceSourceProvenance(raw.sourceProvenance) } : {}) };
+}
+
+export function parseDayflowDeviceSourceProvenance(value: unknown): DayflowDeviceSourceProvenance {
+  const raw = exactRecord(value, ['schemaVersion', 'canonicalOwnerUserId', 'canonicalProjectId']);
+  if (raw.schemaVersion !== 2 || !Number.isSafeInteger(raw.canonicalOwnerUserId) || Number(raw.canonicalOwnerUserId) <= 0) throw new Error('invalid Dayflow source provenance');
+  return { schemaVersion: 2, canonicalOwnerUserId: Number(raw.canonicalOwnerUserId), canonicalProjectId: id(raw.canonicalProjectId) };
 }
 
 export function parseDayflowQualificationScope(value: unknown): DayflowQualificationScope {
+  const device = !!value && typeof value === 'object' && Object.prototype.hasOwnProperty.call(value, 'deviceWide');
   const raw = exactRecord(value, [
-    'ownerUserId', 'projectId', 'namespace', 'sourceInstance', 'consentGeneration', 'configurationGeneration',
+    'ownerUserId', 'projectId', 'namespace', 'sourceInstance', 'consentGeneration', 'configurationGeneration', ...(device ? ['deviceWide'] : []),
   ]);
+  if (device && raw.deviceWide !== true) throw new Error('invalid Dayflow qualification scope');
   if (!Number.isSafeInteger(raw.ownerUserId) || (raw.ownerUserId as number) <= 0) {
     throw new Error('invalid Dayflow qualification scope');
   }
   return {
+    ...(device ? { deviceWide: true as const } : {}),
     ownerUserId: raw.ownerUserId as number,
     projectId: id(raw.projectId),
     namespace: id(raw.namespace),
@@ -174,7 +196,8 @@ export function receiptMatchesCandidate(
     reference.observedStart === candidate.observedStart &&
     reference.observedEnd === candidate.observedEnd &&
     receipt.canonicalContentHash === candidate.canonicalContentHash &&
-    receipt.canonicalSourceKey === candidate.canonicalSourceKey;
+    receipt.canonicalSourceKey === candidate.canonicalSourceKey &&
+    JSON.stringify(receipt.sourceProvenance) === JSON.stringify(candidate.sourceProvenance);
 }
 
 /** The opaque V1 canonical version always commits to the raw note hash. */
@@ -192,6 +215,7 @@ export function sameDayflowQualifiedEvidenceCandidate(
   return left.canonicalContentHash === right.canonicalContentHash &&
     left.contentHash === right.contentHash &&
     left.canonicalSourceKey === right.canonicalSourceKey &&
+    JSON.stringify(left.sourceProvenance) === JSON.stringify(right.sourceProvenance) &&
     JSON.stringify(left.reference) === JSON.stringify(right.reference);
 }
 

@@ -1,3 +1,7 @@
+import {readFileSync} from 'node:fs';
+import {createBodyHumanFixture,type BodyHumanFixture} from './helpers/body_human_fixture';
+let humanFixture:BodyHumanFixture;
+vi.mock('../services/opencode_engine',()=>({opencodeClient:{isReady:false,hasOwnedEngine:false,reloadConfig:vi.fn(async()=>true)}}));
 /**
  * CONTRACT TEST for issue #1056 (OCU-15) — the `publish-skill-to-org`
  * proposal kind/applier: promote an approved LOCAL managed skill to the
@@ -42,7 +46,6 @@ import { AgentOrgProposalsRepository } from '../repositories/agent_org_proposals
 import { writeManagedSkill } from '../services/rhythm_managed_skills';
 import { env } from '../config/env';
 import {
-  applyProposal,
   validateProposalChange,
   registerProposalApplier,
   registerProposalValidator,
@@ -66,20 +69,18 @@ beforeEach(async () => {
   const { registerAllProposalAppliers } = await import('../services/org_proposal_appliers_wiring');
   registerAllProposalAppliers({ registerProposalApplier, registerProposalValidator });
 
-  managedDir = mkdtempSync(join(tmpdir(), 'rhythm-publish-org-managed-'));
-  process.env.RHYTHM_MANAGED_SKILLS_DIR = managedDir;
+  humanFixture=await createBodyHumanFixture();managedDir=humanFixture.managed;
 
   priorProdApiUrl = env.prodApiUrl;
   priorProdAuthToken = env.prodAuthToken;
   env.prodApiUrl = 'http://localhost:59999';
   env.prodAuthToken = 'test-prod-token';
 
-  global.fetch = vi.fn();
+  vi.stubGlobal('fetch',vi.fn());
 });
 
 afterEach(() => {
-  rmSync(managedDir, { recursive: true, force: true });
-  delete process.env.RHYTHM_MANAGED_SKILLS_DIR;
+  humanFixture.dispose();vi.unstubAllGlobals();vi.restoreAllMocks();
   env.prodApiUrl = priorProdApiUrl;
   env.prodAuthToken = priorProdAuthToken;
 });
@@ -170,7 +171,7 @@ describe('#1056-apply-publish: POSTs the on-disk SKILL.md bytes to the org libra
       dedupKey: 'publish-skill-to-org:apply-reporter',
     });
 
-    const result = await applyProposal(proposal);
+    const result = await humanFixture.apply(proposal);
     expect(result.measurable).toBe(false);
 
     expect(global.fetch).toHaveBeenCalledTimes(1);
@@ -180,6 +181,7 @@ describe('#1056-apply-publish: POSTs the on-disk SKILL.md bytes to the org libra
     expect(init.headers.Authorization).toBe('Bearer test-prod-token');
     const body = JSON.parse(init.body);
     expect(body.published).toBe(true);
+    expect(body.content).toBe(readFileSync(location,'utf8'));
     expect(body.content).toContain('Report body.');
     expect(body.content).toContain('---'); // frontmatter is part of the published body
   });
@@ -192,9 +194,9 @@ describe('#1056-apply-publish: POSTs the on-disk SKILL.md bytes to the org libra
       title: 'Publish a phantom skill',
       changeJson: JSON.stringify({ skillName: 'phantom', action: 'publish' }),
       dedupKey: 'publish-skill-to-org:phantom',
-      status: 'approved', // bypass validate() for this apply-level unit test
+      status: 'proposed', // Real human approval must reach semantic missing-target refusal.
     });
-    await expect(applyProposal(proposal)).rejects.toThrow();
+    await expect(humanFixture.apply(proposal)).rejects.toThrow(/target managed skill 'phantom' no longer exists/);
     expect(global.fetch).not.toHaveBeenCalled();
   });
 });
@@ -212,13 +214,14 @@ describe('#1056-apply-unpublish: DELETEs the org library entry', () => {
       dedupKey: 'publish-skill-to-org:apply-unpublish-reporter',
     });
 
-    const result = await applyProposal(proposal);
+    const result = await humanFixture.apply(proposal);
     expect(result.measurable).toBe(false);
 
     expect(global.fetch).toHaveBeenCalledTimes(1);
     const [url, init] = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0];
     expect(url).toBe('http://localhost:59999/org-skills/reporter');
     expect(init.method).toBe('DELETE');
+    expect(init.body).toBeUndefined();
     expect(init.headers.Authorization).toBe('Bearer test-prod-token');
   });
 });
@@ -253,7 +256,8 @@ describe('#1056-prod-down: a failed publish marks the proposal failed (retryable
       dedupKey: 'publish-skill-to-org:prod-down',
     });
 
-    await expect(applyProposal(proposal)).rejects.toThrow();
+    await expect(humanFixture.apply(proposal)).rejects.toThrow(/HTTP 503/);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
 
     const stored = await proposalsRepo.findByIdAsync(proposal.id);
     expect(stored?.status).toBe('failed');
@@ -272,7 +276,8 @@ describe('#1056-prod-down: a failed publish marks the proposal failed (retryable
       dedupKey: 'publish-skill-to-org:unreachable',
     });
 
-    await expect(applyProposal(proposal)).rejects.toThrow(/ECONNREFUSED/);
+    await expect(humanFixture.apply(proposal)).rejects.toThrow(/ECONNREFUSED/);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
 
     const stored = await proposalsRepo.findByIdAsync(proposal.id);
     expect(stored?.status).toBe('failed');
@@ -290,21 +295,21 @@ describe('#1056-prod-down: a failed publish marks the proposal failed (retryable
     });
 
     (global.fetch as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('ECONNREFUSED'));
-    await expect(applyProposal(proposal)).rejects.toThrow();
+    await expect(humanFixture.apply(proposal)).rejects.toThrow(/ECONNREFUSED/);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
     const failed = await proposalsRepo.findByIdAsync(proposal.id);
     expect(failed?.status).toBe('failed');
 
     // Retry: prod is reachable this time.
     (global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: true, status: 201 });
-    const result = await applyProposal(failed!);
+    const result = await humanFixture.apply(failed!);
     expect(result.measurable).toBe(false);
 
     // The retryable transition itself (failed -> applied) is enforced by the
     // repository's ALLOWED_TRANSITIONS state machine, exercised directly here
     // the same way the real approve() controller would use it.
-    const applied = await proposalsRepo.updateStatusAsync(proposal.id, 'applied', {
-      beforeSnapshotJson: result.beforeSnapshotJson,
-    });
+    const applied = await proposalsRepo.findByIdAsync(proposal.id);
     expect(applied?.status).toBe('applied');
+    expect(global.fetch).toHaveBeenCalledTimes(2);
   });
 });
