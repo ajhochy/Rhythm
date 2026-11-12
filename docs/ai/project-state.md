@@ -2,26 +2,38 @@
 
 ## Current focus
 
-Finish isolated Electron qualification with human approval for every self-improvement target apply and rollback. Flutter is excluded by user decision.
+Qualify the isolated Electron app with human approval for each
+self-improvement apply and rollback. Flutter is excluded by user decision.
 
-## Active branch / PR
+## Branch
 
-Local-only `test/feature-playwright-2026-10-19`. Source checks identify eff87ce95ba plus exact admitted working bytes; the next sealed revision is recorded by the build parent. No push or merge. Original checkout and daily Rhythm remain untouched.
+Local qualification branch `test/feature-playwright-2026-10-19`. Tested
+product checkpoint `04365c76646bc6b42185559869c8007ecb3acfa3`.
 
-## In progress
+## Status
 
-Required source gates are green. Human authority, exact body publication/inverse, ordinary absent-skill creation and separate profile grant are integrated. Packaged approval fixtures use held exact review and actual native transport. Fresh signed build, sandbox smoke/custody and runtime windows remain.
+The two obsolete Hermes builds had already lost their regular payloads.
+The surviving links and empty directories were removed after ownership and
+use checks. The preserved source, manifests and results remain available.
 
-## Risks / known issues
+Developer ID signing and strict verification passed on the surviving staged
+app. Gatekeeper rejected its unnotarized signature. The sandbox smoke passed
+before that rejection was identified. The full no-model run stopped and
+drained. Daily Rhythm remained healthy.
 
-Source/development results do not qualify the new signed engine or paid workflows. Older signed973 and paid receipts retain separate identities. Cross-resource controls establish same-process compensation, not general crash atomicity. Native/external-device/version/consent prerequisites and historical cap/custody failures remain explicit.
+## Tests
 
-## Test status
-
-Whole API10177passed/440skipped (1025passed/200skipped files); whole web447passed across all4phases; whole Electron791passed/5skipped. API/web/packaged/Electron/MCP typechecks exit0. Desktop owning30, package boundary6 and4-file VM regression52 passed with unchanged assertions. Closed source wrappers have stable inputs/HEAD, group0 and zero live-port refusals. Body/creation157, gateway27, review UI32 and desktop/mobile visual2 retain controlled boundaries. Usage source42/rendered6 and diagnostic supervisor40 are separate from unrun signed75used→25remaining.
+Source checks at the checkpoint include 10,177 API passes (440 skipped),
+447 web passes, 791 Electron passes (5 skipped), and five passing typechecks.
+The interrupted no-model summary recorded 68 passed, 4 failed, 1 skipped,
+1 interrupted and 234 not run. The usage diagnostic and full qualification
+remain open.
 
 ## Next step
 
-Seal the reviewed local source checkpoint, run the10GiB guarded signed build using current e270Hermes/24fColony artifacts, then fresh sandbox smoke with whole-original custody and unfiltered runtime windows. Reconcile coverage only from exact passing assertions. Live4001/4002/4096 are never bound or signaled; sandbox4097/4098/4099/4100 only. Compiler/test-only helper is never inspected/hashed/copied. No new paid loan ran in this continuation; the separately approved bounded Hermes message remains unexecuted.
+Use a Gatekeeper-accepted artifact and repeat the sandbox smoke before
+qualification windows. Preserve the interrupted run originals and triage
+the reached failures without changing the existing assertions.
 
-Evidence: docs/ai/runs/2026-11-05-qualification-completion-continuation.md and H/parent-continuation-2026-11-05-current.json.
+See [the November 12 run](runs/2026-11-12-qualification-gatekeeper-stop.md)
+and handoff `nov12-gatekeeper-stop.json`.
