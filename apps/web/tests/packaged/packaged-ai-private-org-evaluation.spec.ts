@@ -32,7 +32,12 @@ if (!manifestPath) {
   };
   let writeAttempted = false;
   try {
+    // observeOrgReviewOwner has already mounted Review Queue. Visit another
+    // surface before arming the watcher so the next entry remounts its settings.
+    await page.goto('rhythm://app/index.html#/tools/agent-tools');
+    await expect(page.getByTestId('agent-tools-catalog')).toBeVisible();
     const loaded = responseFor(page, 'GET', '/agent-org-proposals/evaluations/settings');
+    void loaded.catch(() => {});
     await page.goto('rhythm://app/index.html#/tools/review');
     const loadedResponse = await loaded;
     expect(loadedResponse.status()).toBe(200);

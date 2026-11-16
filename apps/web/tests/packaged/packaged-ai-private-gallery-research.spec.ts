@@ -6,6 +6,7 @@ import { test as unverified } from '@playwright/test';
 import { test, expect, ObservedApi, assertResponse, responseFor, reloadJsonFor, localRows, expectedRevision, API } from './feature-test';
 import { readQualificationFixture } from '../../../../tools/testing/qualification_fixture.mjs';
 import { OwnedGalleryMediaFixture, OwnedMissingGalleryFixture } from './private-gallery-fixture';
+import { aiSurfaces, openAiSurface } from './ai-surfaces';
 
 type Design = { id: string; title: string; provider: string; artifactUrl: string | null; thumbnailUrl: string | null; artifactType: string | null; folderId: string | null };
 type Folder = { id: string; name: string };
@@ -439,24 +440,36 @@ if (!manifestPath) {
       expect(folderRows).toEqual(expect.arrayContaining([expect.objectContaining({ id: folder.id, name: renamedName })]));
       await expect(page.getByTestId(`gallery-folder-${folder.id}`)).toBeVisible();
 
+      const surface = aiSurfaces.find((entry) => entry.slug === 'gallery')!;
+      const workspace = page.getByTestId(`tool-page-${surface.slug}`);
+      const catalogUrl = (url: URL) => url.origin === API && url.pathname === surface.endpoint && url.search === '';
       let injected = false;
       const handler = async (route: import('@playwright/test').Route) => {
-        if (!injected && route.request().method() === 'GET') {
+        if (route.request().method() === 'GET') {
           injected = true;
           await route.fulfill({ status: 503, json: { error: { code: 'SMOKE_UNAVAILABLE', message: '[smoke] gallery catalog unavailable' } } });
         } else await route.fallback();
       };
-      await page.route('**/agent-designs', handler);
+      // Remount through Agent Tools and keep matching reads unavailable until the error is visible.
+      await page.route(catalogUrl, handler);
       try {
-        const { response: failed } = await reloadJsonFor<unknown>(page, '/agent-designs');
-        await assertResponse(failed, 'GET', '/agent-designs', 503);
+        const failed = await openAiSurface(page, surface);
+        await assertResponse(failed, 'GET', surface.endpoint, 503);
+        expect(catalogUrl(new URL(failed.url()))).toBe(true);
         expect(injected).toBe(true);
-        await expect(page.getByTestId('gallery-error')).toBeVisible();
-      } finally { await page.unroute('**/agent-designs', handler); }
-      const { response: recovered, body: recoveredRows } = await reloadJsonFor<Design[]>(page, '/agent-designs');
-      await assertResponse(recovered, 'GET', '/agent-designs', 200);
-      expect(recoveredRows.some(row => row.id === design.id)).toBe(true);
-      await expect(page.getByTestId(`design-${design.id}`)).toBeVisible();
+        await expect(workspace.getByTestId('gallery-error')).toBeVisible();
+      } finally { await page.unroute(catalogUrl, handler); }
+      const recovered = await openAiSurface(page, surface);
+      await assertResponse(recovered, 'GET', surface.endpoint, 200);
+      expect(catalogUrl(new URL(recovered.url()))).toBe(true);
+      const recoveredRows = await recovered.json() as Design[];
+      expect(recoveredRows).toEqual(expect.arrayContaining([expect.objectContaining({ id: design.id, folderId: folder.id })]));
+      await expect(workspace.getByTestId('gallery-error')).toHaveCount(0);
+      await expect(workspace.getByTestId(`gallery-folder-${folder.id}`)).toContainText(renamedName);
+      const recoveredDesign = workspace.getByTestId(`design-${design.id}`);
+      await expect(recoveredDesign).toBeVisible();
+      await recoveredDesign.click();
+      await expect(workspace.getByTestId('gallery-move-select')).toHaveValue(folder.id);
     } finally { await owned.cleanup(); }
   });
 
@@ -496,24 +509,36 @@ if (!manifestPath) {
       expect((await api.json<Project[]>('/agent-research/projects')).some(row => row.id === id)).toBe(false);
       expect((await api.json<Project[]>('/agent-research/projects?includeArchived=true')).some(row => row.id === id)).toBe(true);
 
+      const surface = aiSurfaces.find((entry) => entry.slug === 'deep-research')!;
+      const workspace = page.getByTestId(`tool-page-${surface.slug}`);
+      const catalogUrl = (url: URL) => url.origin === API && url.pathname === surface.endpoint && url.search === '';
       let injected = false;
       const handler = async (route: import('@playwright/test').Route) => {
-        if (!injected && route.request().method() === 'GET') {
+        if (route.request().method() === 'GET') {
           injected = true;
           await route.fulfill({ status: 503, json: { error: { code: 'SMOKE_UNAVAILABLE', message: '[smoke] research catalog unavailable' } } });
         } else await route.fallback();
       };
-      await page.route('**/agent-research/projects', handler);
+      // Remount through Agent Tools and keep matching reads unavailable until the error is visible.
+      await page.route(catalogUrl, handler);
       try {
-        const { response: failed } = await reloadJsonFor<unknown>(page, '/agent-research/projects');
-        await assertResponse(failed, 'GET', '/agent-research/projects', 503);
+        const failed = await openAiSurface(page, surface);
+        await assertResponse(failed, 'GET', surface.endpoint, 503);
+        expect(catalogUrl(new URL(failed.url()))).toBe(true);
         expect(injected).toBe(true);
-        await expect(page.getByTestId('research-error')).toBeVisible();
-      } finally { await page.unroute('**/agent-research/projects', handler); }
-      const { response: recovered, body: recoveredRows } = await reloadJsonFor<Project[]>(page, '/agent-research/projects');
-      await assertResponse(recovered, 'GET', '/agent-research/projects', 200);
+        await expect(workspace.getByTestId('research-error')).toBeVisible();
+      } finally { await page.unroute(catalogUrl, handler); }
+      const recovered = await openAiSurface(page, surface);
+      await assertResponse(recovered, 'GET', surface.endpoint, 200);
+      expect(catalogUrl(new URL(recovered.url()))).toBe(true);
+      const recoveredRows = await recovered.json() as Project[];
       expect(recoveredRows.some(row => row.id === id)).toBe(false);
       expect((await api.json<Project[]>('/agent-research/projects')).some(row => row.id === id)).toBe(false);
+      await expect(workspace.getByRole('listbox', { name: 'Research projects', exact: true })).toHaveAttribute('aria-busy', 'false');
+      await expect(workspace.getByTestId('research-error')).toHaveCount(0);
+      await expect(workspace.getByTestId(`research-project-${id}`)).toHaveCount(0);
+      expect((await api.json<Project[]>('/agent-research/projects?includeArchived=true')).find(row => row.id === id))
+        .toMatchObject({ id, ownerUserId: manifest.ownerUserId, name, question, archivedAt: expect.any(String) });
     } finally {
       const candidates = localRows('SELECT id,owner_user_id,name,question FROM agent_research_projects WHERE owner_user_id=? AND name=? AND question=?',
         manifest.ownerUserId, name, question);

@@ -247,6 +247,8 @@ else test(projectionTitle, async ({ page }) => {
         return url;
       };
     });
+    // A hash-only route change keeps this document; reload to install the blob recorder first.
+    await page.reload();
     const show = async () => {
       await page.goto('rhythm://app/index.html#/tools/gallery');
       await page.getByTestId('gallery-project-select').selectOption(project!.id);

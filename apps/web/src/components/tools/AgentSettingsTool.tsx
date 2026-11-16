@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentType, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ComponentType, type FormEvent, type ReactNode } from 'react';
 import type { McpServer } from '../../gateway/mcp';
 import type { AccountChoice } from '../../gateway/sessions';
 import type { AutoPromotion } from '../../gateway/auto-promotion';
@@ -21,7 +21,7 @@ import './AgentSettingsTool.css';
 import { HermesAccountsSettings } from './HermesAccountsSettings';
 import { ModelCurationPanel } from './ModelCurationPanel';
 import { useModelRouting } from './ModelRouting';
-import { RuntimeGatewayError, type RuntimeInfo } from '../../gateway/runtime';
+import { localRestartFor, RuntimeGatewayError, type RuntimeInfo } from '../../gateway/runtime';
 
 type Trace = { method: string; route: string; detail: string };
 type LoadSection = 'accounts' | 'openai' | 'mcp' | 'providers';
@@ -440,6 +440,9 @@ export function LiveSettingsTool({ Frame }: AgentSettingsToolProps) {
   const canManageAutoPromotion = auth?.user.role === 'admin' || auth?.user.role === 'system';
   const sessions = gateway.domains.sessions!;
   const mcp = gateway.domains.mcp!;
+  const runtime = gateway.domains.runtime!;
+  const localRestart = localRestartFor(runtime);
+  const localRestartState = useSyncExternalStore(localRestart.subscribe, localRestart.snapshot);
   // Every account mutation below also nudges the shared store catalog (store.tsx), so
   // Session settings / new-session / Profiles account pickers reflect it without a reopen.
   const { refreshCatalog } = useFixtures();
@@ -471,6 +474,7 @@ export function LiveSettingsTool({ Frame }: AgentSettingsToolProps) {
   const traceGeneration = useRef(0);
   const [runtimeStatus, setRuntimeStatus] = useState<Record<'api' | 'engine', RuntimeHealthState>>({ api: { state: 'checking' }, engine: { state: 'checking' } });
   const [runtimeInfo, setRuntimeInfo] = useState<RuntimeInfo | null>(null);
+  const runtimeInfoGeneration = useRef(0);
   const [runtimeInfoError, setRuntimeInfoError] = useState('');
   const [runtimeActionError, setRuntimeActionError] = useState('');
   const [restartEngineConfirm, setRestartEngineConfirm] = useState(false);
@@ -502,7 +506,9 @@ export function LiveSettingsTool({ Frame }: AgentSettingsToolProps) {
   // A new inspector selection starts with a clean tool search and no expanded row.
   useEffect(() => { setMcpToolFilter(''); setExpandedMcpTool(null); }, [path.item]);
   const [trace, setTrace] = useState<Trace>({ method: 'GET', route: '/agent-configs', detail: 'Loading live agent configuration' });
-  const actionPending = (scope: ActionScope, key?: string) => pendingAction?.scope === scope && (key === undefined || pendingAction.key === key);
+  const actionPending = (scope: ActionScope, key?: string) =>
+    (scope === 'runtime' && localRestartState.phase === 'pending' && (key === undefined || key === 'restart-local'))
+    || (pendingAction?.scope === scope && (key === undefined || pendingAction.key === key));
   const setActionNotice = (scope: ActionScope, notice: string) => setActionNotices((current) => ({
     ...current,
     ...(scope === 'accounts' ? { providers: '' } : scope === 'providers' ? { accounts: '' } : {}),
@@ -524,7 +530,12 @@ export function LiveSettingsTool({ Frame }: AgentSettingsToolProps) {
     }
   };
 
-  useEffect(() => { setActionNotices({}); }, [selectedId]);
+  const previousSection = useRef(selectedId);
+  useEffect(() => {
+    setActionNotices({});
+    if (previousSection.current !== selectedId) localRestart.clear();
+    previousSection.current = selectedId;
+  }, [localRestart, selectedId]);
   useEffect(() => {
     if (canManageAutoPromotion) void loadAutoPromotion();
     else {
@@ -554,7 +565,10 @@ export function LiveSettingsTool({ Frame }: AgentSettingsToolProps) {
         const value = await (sessions.openaiAccounts?.() ?? Promise.resolve([]));
         if (current()) { setOpenaiAccounts(value); setOpenaiError(''); }
       } else if (section === 'mcp') {
-        const value = await mcp.list(mcpController.current?.signal);
+        const signal = mcpController.current?.signal;
+        const restarting = localRestart.wait();
+        if (restarting) await restarting;
+        const value = await mcp.list(signal);
         if (current()) { setMcpServers(value); setMcpError(''); }
       } else {
         const value = await (sessions.authProviders?.() ?? Promise.resolve([]));
@@ -837,7 +851,7 @@ export function LiveSettingsTool({ Frame }: AgentSettingsToolProps) {
   };
 
   const runRuntimeCheck = async (service: 'api' | 'engine', interactive = true) => {
-    if (interactive) { setPendingAction({ scope: 'runtime', key: service }); setActionNotice('runtime', ''); }
+    if (interactive) { localRestart.clear(); setPendingAction({ scope: 'runtime', key: service }); setActionNotice('runtime', ''); }
     setRuntimeStatus((current) => ({ ...current, [service]: { state: 'checking' } }));
     try {
       await gateway.health[service]();
@@ -851,14 +865,31 @@ export function LiveSettingsTool({ Frame }: AgentSettingsToolProps) {
   useEffect(() => { void runRuntimeCheck('api', false); void runRuntimeCheck('engine', false); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadRuntimeInfo = async () => {
+    const generation = ++runtimeInfoGeneration.current;
     try {
-      setRuntimeInfo(await gateway.domains.runtime!.get());
+      const info = await runtime.get();
+      if (generation !== runtimeInfoGeneration.current) return;
+      setRuntimeInfo(info);
       setRuntimeInfoError('');
     } catch (err) {
+      if (generation !== runtimeInfoGeneration.current) return;
       setRuntimeInfoError(err instanceof Error ? err.message : 'Runtime details could not be loaded');
     }
   };
-  useEffect(() => { void loadRuntimeInfo(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (localRestartState.phase === 'pending') {
+      runtimeInfoGeneration.current += 1;
+      return;
+    }
+    if (localRestartState.phase === 'ready') {
+      setRuntimeInfo(localRestartState.info);
+      setRuntimeInfoError('');
+      setTrace({ method: 'IPC', route: 'rhythm:agent-server:restart', detail: 'Owned local runtime restarted' });
+      void Promise.all([runRuntimeCheck('api', false), runRuntimeCheck('engine', false)]);
+    }
+    // A later Settings visit must refresh even when it remounts with a previous result.
+    void loadRuntimeInfo();
+  }, [localRestartState]); // eslint-disable-line react-hooks/exhaustive-deps
   const loadManualWorkstreams = async () => {
     const bridge = manualWorkstreamsBridge();
     if (!bridge?.getManualWorkstreams) {
@@ -919,6 +950,7 @@ export function LiveSettingsTool({ Frame }: AgentSettingsToolProps) {
   };
 
   const reloadEngineConfig = async () => {
+    localRestart.clear();
     setPendingAction({ scope: 'runtime', key: 'reload' }); setRuntimeActionError(''); setActionNotice('runtime', '');
     try {
       const result = await gateway.domains.skills!.reload();
@@ -931,6 +963,7 @@ export function LiveSettingsTool({ Frame }: AgentSettingsToolProps) {
 
   const restartEngine = async () => {
     setRestartEngineConfirm(false);
+    localRestart.clear();
     setPendingAction({ scope: 'runtime', key: 'restart-engine' }); setRuntimeActionError(''); setActionNotice('runtime', '');
     try {
       const result = await gateway.domains.runtime!.restartEngine();
@@ -946,27 +979,20 @@ export function LiveSettingsTool({ Frame }: AgentSettingsToolProps) {
     } finally { setPendingAction(null); }
   };
 
-  const restartLocalRuntime = async () => {
+  const restartLocalRuntime = () => {
     const bridge = window.rhythmShell?.agentServer;
-    if (!bridge || localRuntime.ownership === 'external') return;
-    setPendingAction({ scope: 'runtime', key: 'restart-local' }); setRuntimeActionError(''); setActionNotice('runtime', '');
-    try {
+    if (!bridge || localRuntime.ownership === 'external' || actionPending('runtime')) return;
+    setRuntimeActionError(''); setActionNotice('runtime', '');
+    localRestart.start(async () => {
       const result = await bridge.restart();
-      if (!result.ok) {
-        const mapped = result.status?.errorMessage
-          ?? (result.code === 'runtime_unowned' ? 'This runtime is owned by another app.'
-            : result.code === 'shutting_down' ? 'Rhythm is shutting down; reopen it before retrying the local runtime.'
-              : result.code === 'ports_not_released' ? 'The previous local runtime is still stopping. Wait a moment, then Retry local runtime.'
-                : 'The local runtime could not restart. Review the error, then Retry local runtime.');
-        throw new Error(mapped);
-      }
-      setActionNotice('runtime', 'Local runtime restarted.');
-      setTrace({ method: 'IPC', route: 'rhythm:agent-server:restart', detail: 'Owned local runtime restarted' });
-      await loadRuntimeInfo();
-      await Promise.all([runRuntimeCheck('api', false), runRuntimeCheck('engine', false)]);
-    } catch (err) {
-      setRuntimeActionError(err instanceof Error ? err.message : 'Local runtime restart failed');
-    } finally { setPendingAction(null); }
+      if (result.ok) return;
+      const message = result.status?.errorMessage
+        ?? (result.code === 'runtime_unowned' ? 'This runtime is owned by another app.'
+          : result.code === 'shutting_down' ? 'Rhythm is shutting down; reopen it before retrying the local runtime.'
+            : result.code === 'ports_not_released' ? 'The previous local runtime is still stopping. Wait a moment, then Retry local runtime.'
+              : 'The local runtime could not restart. Review the error, then Retry local runtime.');
+      throw new Error(message);
+    });
   };
 
   const reloadMcp = async () => {
@@ -1220,7 +1246,7 @@ export function LiveSettingsTool({ Frame }: AgentSettingsToolProps) {
       </span>
     </dd>;
   };
-  const runtimeInspector = () => <><SectionIntro scope="Desktop local">Rhythm uses a local API and OpenCode engine supplied by the trusted desktop host. Reload configuration first; restart only when reload cannot recover stale state.</SectionIntro><ManualWorkstreamsSettings value={manualWorkstreams} loading={manualWorkstreamsLoading} saving={manualWorkstreamsSaving} available={Boolean(manualWorkstreamsBridge()?.getManualWorkstreams && manualWorkstreamsBridge()?.setManualWorkstreams)} error={manualWorkstreamsError} onChange={(enabled) => void saveManualWorkstreams(enabled)} /><dl className="agent-settings-property-list"><div><dt>Local API</dt>{runtimeValue('api', 'Local API')}</div><div><dt>OpenCode engine</dt>{runtimeValue('engine', 'OpenCode engine')}</div><div><dt>Engine PID</dt><dd>{runtimeInfo?.engine?.pid ?? 'Unavailable'}</dd></div><div><dt>Boot ID</dt><dd>{runtimeInfo?.engine?.bootId ?? 'Unavailable'}</dd></div><div><dt>Version</dt><dd>{runtimeInfo?.engine?.version ?? 'Unavailable'}</dd></div><div><dt>Event bridge</dt><dd>{runtimeInfo?.engine ? runtimeInfo.engine.bridgeLive ? 'Live' : 'Unavailable' : 'Checking'}</dd></div><div><dt>Remote override</dt><dd>{runtimeInfo?.remoteOverride ?? 'Not set on this device'}</dd></div></dl>{runtimeInfoError && <p role="alert">{runtimeInfoError}</p>}<div className="agent-settings-actions"><button className="secondary-button" type="button" disabled={actionPending('runtime')} aria-busy={actionPending('runtime', 'api')} onClick={() => void runRuntimeCheck('api')} data-testid="agent-settings-check-api">{actionPending('runtime', 'api') ? 'Checking local API…' : 'Check local API'}</button><button className="secondary-button" type="button" disabled={actionPending('runtime')} aria-busy={actionPending('runtime', 'engine')} onClick={() => void runRuntimeCheck('engine')} data-testid="agent-settings-check-engine">{actionPending('runtime', 'engine') ? 'Checking OpenCode engine…' : 'Check OpenCode engine'}</button></div><div className="agent-settings-runtime-controls" data-testid="runtime-control-actions"><button className="primary-button" type="button" disabled={actionPending('runtime')} aria-busy={actionPending('runtime', 'reload')} onClick={() => void reloadEngineConfig()}>{actionPending('runtime', 'reload') ? 'Reloading…' : 'Reload engine config & skills'}</button><button className="secondary-button" type="button" disabled={actionPending('runtime')} onClick={() => setRestartEngineConfirm(true)}>Restart engine</button><button className="danger-button" type="button" disabled={actionPending('runtime') || !localRuntime.available || localRuntime.ownership === 'external'} onClick={() => void restartLocalRuntime()}>{localRuntime.status === 'failed' ? 'Retry local runtime' : 'Restart local runtime'}</button></div>{localRuntime.ownership === 'external' && <p className="agent-settings-runtime-owner-note">Restart unavailable: this runtime is owned by another app.</p>}{!localRuntime.available && <p className="agent-settings-runtime-owner-note">Restart unavailable outside the signed desktop app.</p>}{actionPending('runtime') && <p role="status">Updating the local runtime…</p>}{actionNotices.runtime && <p role="status">{actionNotices.runtime}</p>}{runtimeActionError && <p role="alert">{runtimeActionError}</p>}</>;
+  const runtimeInspector = () => <><SectionIntro scope="Desktop local">Rhythm uses a local API and OpenCode engine supplied by the trusted desktop host. Reload configuration first; restart only when reload cannot recover stale state.</SectionIntro><ManualWorkstreamsSettings value={manualWorkstreams} loading={manualWorkstreamsLoading} saving={manualWorkstreamsSaving} available={Boolean(manualWorkstreamsBridge()?.getManualWorkstreams && manualWorkstreamsBridge()?.setManualWorkstreams)} error={manualWorkstreamsError} onChange={(enabled) => void saveManualWorkstreams(enabled)} /><dl className="agent-settings-property-list"><div><dt>Local API</dt>{runtimeValue('api', 'Local API')}</div><div><dt>OpenCode engine</dt>{runtimeValue('engine', 'OpenCode engine')}</div><div><dt>Engine PID</dt><dd>{runtimeInfo?.engine?.pid ?? 'Unavailable'}</dd></div><div><dt>Boot ID</dt><dd>{runtimeInfo?.engine?.bootId ?? 'Unavailable'}</dd></div><div><dt>Version</dt><dd>{runtimeInfo?.engine?.version ?? 'Unavailable'}</dd></div><div><dt>Event bridge</dt><dd>{runtimeInfo?.engine ? runtimeInfo.engine.bridgeLive ? 'Live' : 'Unavailable' : 'Checking'}</dd></div><div><dt>Remote override</dt><dd>{runtimeInfo?.remoteOverride ?? 'Not set on this device'}</dd></div></dl>{runtimeInfoError && <p role="alert">{runtimeInfoError}</p>}<div className="agent-settings-actions"><button className="secondary-button" type="button" disabled={actionPending('runtime')} aria-busy={actionPending('runtime', 'api')} onClick={() => void runRuntimeCheck('api')} data-testid="agent-settings-check-api">{actionPending('runtime', 'api') ? 'Checking local API…' : 'Check local API'}</button><button className="secondary-button" type="button" disabled={actionPending('runtime')} aria-busy={actionPending('runtime', 'engine')} onClick={() => void runRuntimeCheck('engine')} data-testid="agent-settings-check-engine">{actionPending('runtime', 'engine') ? 'Checking OpenCode engine…' : 'Check OpenCode engine'}</button></div><div className="agent-settings-runtime-controls" data-testid="runtime-control-actions"><button className="primary-button" type="button" disabled={actionPending('runtime')} aria-busy={actionPending('runtime', 'reload')} onClick={() => void reloadEngineConfig()}>{actionPending('runtime', 'reload') ? 'Reloading…' : 'Reload engine config & skills'}</button><button className="secondary-button" type="button" disabled={actionPending('runtime')} onClick={() => setRestartEngineConfirm(true)}>Restart engine</button><button className="danger-button" type="button" disabled={actionPending('runtime') || !localRuntime.available || localRuntime.ownership === 'external'} onClick={() => void restartLocalRuntime()}>{localRuntime.status === 'failed' ? 'Retry local runtime' : 'Restart local runtime'}</button></div>{localRuntime.ownership === 'external' && <p className="agent-settings-runtime-owner-note">Restart unavailable: this runtime is owned by another app.</p>}{!localRuntime.available && <p className="agent-settings-runtime-owner-note">Restart unavailable outside the signed desktop app.</p>}{actionPending('runtime') && <p role="status">Updating the local runtime…</p>}{localRestartState.phase === 'ready' && <p role="status">Local runtime restarted.</p>}{localRestartState.phase === 'failed' && <p role="alert">{localRestartState.message}</p>}{actionNotices.runtime && <p role="status">{actionNotices.runtime}</p>}{runtimeActionError && <p role="alert">{runtimeActionError}</p>}</>;
   // Column 2 lists servers (attention first); column 3 inspects one server or the add form.
   const mcpView = (): SettingsView => ({
     kind: 'list',
@@ -1322,8 +1348,9 @@ export function LiveSettingsTool({ Frame }: AgentSettingsToolProps) {
     }
   };
 
+  const showRuntimeRestart = selectedId === sectionIds.runtime && localRestartState.phase !== 'idle';
   return <Frame slug="agent-settings" title="Agent settings" description="Agent, desktop-local, and workspace configuration in one place." trace={trace}>
-    <SettingsBrowser path={path} categories={items} loading={loading} emptyState={<p>No configuration sections are available.</p>} view={view}
+    <SettingsBrowser path={path} categories={items} loading={loading && !showRuntimeRestart} emptyState={<p>No configuration sections are available.</p>} view={view}
       toolbar={<button className="secondary-button compact" type="button" onClick={() => void load()} data-testid="agent-settings-refresh"><Icon name="refresh" size={14} />Refresh</button>} />
     <FocusDialog open={restartEngineConfirm} onClose={() => setRestartEngineConfirm(false)} title="Restart OpenCode engine?" description="Restarting drops in-flight turns and open permission prompts. Reload engine config and skills first whenever possible." testId="agent-settings-engine-restart-dialog"><div className="dialog-actions"><button className="secondary-button" type="button" onClick={() => setRestartEngineConfirm(false)}>Cancel</button><button className="danger-button" type="button" onClick={() => void restartEngine()}>Restart engine</button></div></FocusDialog>
     <FocusDialog open={Boolean(removing)} onClose={() => { if (!actionPending('mcp')) setRemoving(null); }} title="Remove MCP server?" description={removing ? `${removing.name} will be removed from this local workspace configuration.` : ''} testId="agent-settings-mcp-remove-dialog"><div className="dialog-actions"><button className="secondary-button" type="button" disabled={actionPending('mcp')} onClick={() => setRemoving(null)}>Cancel</button><button className="danger-button" type="button" disabled={actionPending('mcp')} aria-busy={Boolean(removing && actionPending('mcp', `remove:${removing.name}`))} onClick={() => void removeMcp()} data-testid="agent-settings-mcp-remove-confirm">{removing && actionPending('mcp', `remove:${removing.name}`) ? 'Removing…' : 'Remove'}</button></div></FocusDialog>

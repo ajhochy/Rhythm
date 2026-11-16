@@ -47,7 +47,7 @@ export interface SessionRetentionState {
 
 export interface RuntimeGateway {
   readonly mode: GatewayMode;
-  get(): Promise<RuntimeInfo>;
+  get(signal?: AbortSignal): Promise<RuntimeInfo>;
   restartEngine(): Promise<RuntimeRestartResult>;
   sessionRetention(): Promise<SessionRetentionState>;
   setSessionRetention(mode: SessionRetentionMode): Promise<SessionRetentionState>;
@@ -89,11 +89,74 @@ async function response<T>(operation: string, pending: Promise<Response>): Promi
 export function createLiveRuntimeGateway(apiBase: string, fetcher: typeof fetch = fetch): RuntimeGateway {
   return {
     mode: 'live',
-    get: () => response<RuntimeInfo>('Load runtime', fetcher(`${apiBase}/opencode/runtime`, { method: 'GET' })),
+    get: (signal) => response<RuntimeInfo>('Load runtime', fetcher(`${apiBase}/opencode/runtime`, { method: 'GET', signal })),
     restartEngine: () => response<RuntimeRestartResult>('Restart engine', fetcher(`${apiBase}/system/restart-engine`, { method: 'POST' })),
     sessionRetention: () => response<SessionRetentionState>('Load session cleanup', fetcher(`${apiBase}/system/session-retention`, { method: 'GET' })),
     setSessionRetention: (mode) => response<SessionRetentionState>('Save session cleanup', fetcher(`${apiBase}/system/session-retention`, {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode }),
     })),
   };
+}
+
+export type LocalRestartState =
+  | { phase: 'idle' | 'pending' }
+  | { phase: 'ready'; info: RuntimeInfo }
+  | { phase: 'failed'; message: string };
+
+function createLocalRestart(runtime: RuntimeGateway) {
+  let state: LocalRestartState = { phase: 'idle' };
+  let pending: Promise<RuntimeInfo> | undefined;
+  const listeners = new Set<() => void>();
+  const publish = (next: LocalRestartState) => {
+    state = next;
+    for (const listener of [...listeners]) listener();
+  };
+  return {
+    snapshot: () => state,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    clear() { if (!pending && state.phase !== 'idle') publish({ phase: 'idle' }); },
+    wait: () => pending,
+    start(restart: () => Promise<void>) {
+      if (pending) return;
+      const operation = Promise.resolve().then(async () => {
+        await restart();
+        // Desktop process health can return before the API has attached its engine SDK.
+        const signal = AbortSignal.timeout(30_000);
+        while (!signal.aborted) {
+          try {
+            const info = await runtime.get(signal);
+            if (info?.engine?.status === 'ready' && info.engine.bridgeLive) return info;
+          } catch (error) {
+            if (!(error instanceof RuntimeGatewayError) || ![0, 503].includes(error.status)) throw error;
+          }
+          if (!signal.aborted) await new Promise(resolve => setTimeout(resolve, 250));
+        }
+        throw new Error('The local runtime restarted, but the OpenCode engine did not become ready. Check the engine or retry the local runtime.');
+      });
+      pending = operation;
+      publish({ phase: 'pending' });
+      void operation.then(info => {
+        pending = undefined;
+        publish({ phase: 'ready', info });
+      }, error => {
+        pending = undefined;
+        publish({ phase: 'failed', message: error instanceof Error ? error.message : 'Local runtime restart failed' });
+      });
+    },
+  };
+}
+
+// A workspace access reset retires private view state while retaining its gateway.
+// An account/gateway replacement gets a different operation and cannot display this result.
+const localRestarts = new WeakMap<RuntimeGateway, ReturnType<typeof createLocalRestart>>();
+export function localRestartFor(runtime: RuntimeGateway) {
+  let operation = localRestarts.get(runtime);
+  if (!operation) {
+    operation = createLocalRestart(runtime);
+    localRestarts.set(runtime, operation);
+  }
+  return operation;
 }

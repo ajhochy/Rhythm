@@ -2,38 +2,20 @@
 
 ## Current focus
 
-Qualify the isolated Electron app with human approval for each
-self-improvement apply and rollback. Flutter is excluded by user decision.
+Qualify Electron in isolation. Every self-improvement apply and rollback needs a separate human decision. Flutter is outside the current scope. Apple notarization is pending by operator decision.
 
-## Branch
+## Branch and evidence
 
-Local qualification branch `test/feature-playwright-2026-10-19`. Tested
-product checkpoint `04365c76646bc6b42185559869c8007ecb3acfa3`.
+Local branch `test/feature-playwright-2026-10-19`. The signed runtime evidence is at `04365c76646bc6b42185559869c8007ecb3acfa3`. The restart and fixture repairs have separate source and rendered evidence on this branch.
 
 ## Status
 
-The two obsolete Hermes builds had already lost their regular payloads.
-The surviving links and empty directories were removed after ownership and
-use checks. The preserved source, manifests and results remain available.
+The signed baseline smoke and fixed-input usage check passed. The full no-model sweep recorded 229 passes, 78 failures and one skip. The relay guardian recorded one pass and two restart-dependent failures, drained the sandbox and observed the same daily Rhythm identity 505 times. The parent misclassified an unexecuted Playwright source line as a permission denial. The original STOP and all three original shared output roots are retained.
 
-Developer ID signing and strict verification passed on the surviving staged
-app. Gatekeeper rejected its unnotarized signature. The sandbox smoke passed
-before that rejection was identified. The full no-model run stopped and
-drained. Daily Rhythm remained healthy.
-
-## Tests
-
-Source checks at the checkpoint include 10,177 API passes (440 skipped),
-447 web passes, 791 Electron passes (5 skipped), and five passing typechecks.
-The interrupted no-model summary recorded 68 passed, 4 failed, 1 skipped,
-1 interrupted and 234 not run. The usage diagnostic and full qualification
-remain open.
+The restart repair retains operation state for its gateway across a workspace remount, waits for API-owned engine readiness, and keeps the Runtime controls visible while Settings waits to load MCP. The controlled regression failed before the repair. All eight runtime contracts, 447 web unit tests, and web and packaged typechecks passed on the repaired source. The four repaired fixture files await their signed runs.
 
 ## Next step
 
-Use a Gatekeeper-accepted artifact and repeat the sandbox smoke before
-qualification windows. Preserve the interrupted run originals and triage
-the reached failures without changing the existing assertions.
+Stage a fresh guarded package from the repaired revision using the verified derived Hermes and Colony input candidates and the retained Dayflow baseline. The historical build launcher pins scratch inputs that were removed. Rebind the input paths and check the current 10 GiB budget with all existing watches before staging. Then run fresh sandbox smoke, owning restart and fixture cases, and the unfiltered no-model sweep. Existing native, external-account, hardware and paid clauses retain their own evidence requirements.
 
-See [the November 12 run](runs/2026-11-12-qualification-gatekeeper-stop.md)
-and handoff `nov12-gatekeeper-stop.json`.
+[Run, evidence and remaining checks](runs/2026-11-16-relay-permission-recovery.md)

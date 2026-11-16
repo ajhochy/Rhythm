@@ -393,14 +393,14 @@
         "apps/web/tests/agent-settings-accounts-playwright.config.ts",
         "apps/web/tests/packaged/packaged-model-router.spec.ts"
       ],
-      "coverage": "REDO: bridge/scoped browser coverage and router sampled account only; no complete packaged Accounts lifecycle. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w2-providers-accounts.spec.ts:44,178,249 passed synthetic CRUD/pins/sibling preservation, pending/forged/adopted reauthorization and per-account usage cache/unavailable controls. packaged-w2-providers-scripted.spec.ts:61 failed. No raw provider used_percent comparison, real OAuth, two-account bearer/failover or provider context proof.",
+      "coverage": "REDO: bridge/scoped browser coverage and router sampled account only; no complete packaged Accounts lifecycle. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w2-providers-accounts.spec.ts:44,178,249 passed synthetic CRUD/pins/sibling preservation, pending/forged/adopted reauthorization and per-account usage cache/unavailable controls. packaged-w2-providers-scripted.spec.ts:61 failed. No raw provider used_percent comparison, real OAuth, two-account bearer/failover or provider context proof. Signed 04365c7664 fixed-input diagnostic: 75% used returned 0.25 remaining through the API and rendered 25% remaining. Fixture-owned input and zero model calls.",
       "gapReason": "No packaged account CRUD, real usage panel and failover/pin matrix.",
       "requires": [
         "Authorized provider account(s), disposable profile and packaged API/engine."
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Usage percentage semantics: provider used_percent shown as remaining without inversion, checked against the loan's raw window (no test yet); per-request bearer use and 429 failover to the sibling (not automatable here: needs two real provider accounts, the loan holds one)",
+      "remaining": "Compare the live provider window to the rendered remaining percentage. Per-request bearer selection and sibling 429 failover require two authorized provider accounts.",
       "newTests": [],
       "primaryIssueTracking": [
         {
@@ -1166,14 +1166,14 @@
         "apps/web/tests/post-m1-phase-7-research-gallery.redspec.ts",
         "apps/web/tests/pages/agent-tools-list-inspector.spec.ts"
       ],
-      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: owned 1×1 image preview decoded from the authenticated asset route; missing media stayed inspectable/unavailable; folder move/rename persisted through API/SQLite, and catalog 503 recovered after reload. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, no-model): packaged-ai-gap-artifacts.spec.ts:257 authenticated, decoded and played synthetic canvas/MediaRecorder image and VP8 video and kept them across folder deletion; :325 isolated a genuinely corrupt video from healthy neighbours and played repaired bytes on retry; packaged-ai-private-gallery-research.spec.ts:225/:282/:361 covered policy-blocked video controls, playback recovery after corrupt media and late media URL release. The gap spec header itself keeps provider provenance, audio, MP4/Quick Look posters and service outages PARTIAL. COVERED at 120ff97d53: packaged-w4-providers-generated-media.spec.ts:38 paid-model, packaged-w2-artifacts-gallery-media.spec.ts:163 no-model, packaged-w2-artifacts-gallery-media.spec.ts:223 no-model",
+      "coverage": "CONFIRMED SCOPED on exact signed private build 28bcc2aa44: owned 1×1 image preview decoded from the authenticated asset route; missing media stayed inspectable/unavailable; folder move/rename persisted through API/SQLite, and catalog 503 recovered after reload. CONFIRMED SCOPED at d3041bd4a3 (evidence-d3041bd4a3-rerun, no-model): packaged-ai-gap-artifacts.spec.ts:257 authenticated, decoded and played synthetic canvas/MediaRecorder image and VP8 video and kept them across folder deletion; :325 isolated a genuinely corrupt video from healthy neighbours and played repaired bytes on retry; packaged-ai-private-gallery-research.spec.ts:225/:282/:361 covered policy-blocked video controls, playback recovery after corrupt media and late media URL release. The gap spec header itself keeps provider provenance, audio, MP4/Quick Look posters and service outages PARTIAL. COVERED at 120ff97d53: packaged-w4-providers-generated-media.spec.ts:38 paid-model, packaged-w2-artifacts-gallery-media.spec.ts:163 no-model, packaged-w2-artifacts-gallery-media.spec.ts:223 no-model. At signed 04365c7664 the C8 registered image was shown and decoded before the byte recorder failed to initialize. Private Gallery catalog recovery and the broken-artifact audit also failed in the current sweep.",
       "gapReason": "Resolved at 120ff97d53: Available image preview, missing-media inspector, folder mutation and one catalog recovery passed; actual playback and generated output remain unqualified.",
       "requires": [
         "Nonce-owned generated image/video artifact and reversible folder fixture in packaged app."
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "",
+      "remaining": "Repeat signed automatic inclusion and exact authenticated bytes after reload, private catalog 503 and recovery, and the owned broken-artifact retry audit. Fixture repairs have passed the packaged typecheck. Their behavioral assertions await a new signed package.",
       "newTests": [
         "apps/web/tests/packaged/packaged-ai-catalogs.spec.ts",
         "apps/web/tests/packaged/packaged-ai-followon.spec.ts",
@@ -2820,7 +2820,7 @@
         "apps/web/tests/issue-1374-remote-attach.spec.ts",
         "apps/web/tests/gateway/live.spec.ts"
       ],
-      "coverage": "REDO for actual remote custody/relay. Gateway spec's fakeBridge returns static data and no-op subscription; contract tests verify mapping only. API live relay tests are separate and not packaged browser proof. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w3-relay-gateway.spec.ts:48 and packaged-w6-relay-grants.spec.ts:23 passed direct device pairing/access/revocation and verifier/grant rotation. Gateway:189 and packaged-w5-relay-stream-reconnect.spec.ts:56 failed; packaged-w7-relay-grant-hop.spec.ts:33 failed explicitly for missing relayLoopback. Direct gateway controls are not relay-hop, hosted auth, encrypted custody or second-Mac proof. Signed 8818f1a50d W7 grant diagnostic passed through the real Mac uplink. The body asserts owner and host identity, verifier-only storage and replication, owned project read, forged-token refusal and revocation.",
+      "coverage": "REDO for actual remote custody/relay. Gateway spec's fakeBridge returns static data and no-op subscription; contract tests verify mapping only. API live relay tests are separate and not packaged browser proof. CURRENT d570442378 (2026-11-02 sandbox no-model): packaged-w3-relay-gateway.spec.ts:48 and packaged-w6-relay-grants.spec.ts:23 passed direct device pairing/access/revocation and verifier/grant rotation. Gateway:189 and packaged-w5-relay-stream-reconnect.spec.ts:56 failed; packaged-w7-relay-grant-hop.spec.ts:33 failed explicitly for missing relayLoopback. Direct gateway controls are not relay-hop, hosted auth, encrypted custody or second-Mac proof. Signed 8818f1a50d W7 grant diagnostic passed through the real Mac uplink. The body asserts owner and host identity, verifier-only storage and replication, owned project read, forged-token refusal and revocation. The Nov15 04365c7664 retained diagnostic projection records a pass for the exact W7 grant hop. Two restart-dependent cases failed and the outer supervisor reported a false permission STOP.",
       "gapReason": "The controlled relay test proves the grant protocol and revocation. Main-process remote custody, web SSE and encrypted persistence require separately observed evidence.",
       "requires": [
         "two disposable desktop identities",
@@ -3116,7 +3116,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; linked issue evidence preserves primary wording",
-      "remaining": "Canonical loan custody, unattended weekly cadence, injection controls, ordinary generated-proposal approval and promotion, and remaining kind comparisons need separate passing evidence. The b7e8050b3f journey diagnosed no target. Its separate revision child hit the 100,000-token cap and returned inconclusive. Nov5 ordinary creation/separate grant is controlled-source qualified; fresh signed packaged creation, actual owned-engine discovery, separate human grant and ordinary advertised/used skill proof remain unrun. This is distinct from autonomous Reviewer generation and generated-skill publication/promotion. Creation has no create/delete inverse; body rollback controls do not imply one.",
+      "remaining": "Signed 04365c7664 proved exact missing-skill creation, owned engine catalog discovery, separate human approval for the grant, and both replay refusals. An ordinary agent turn using the new skill, positive Reviewer diagnosis, unattended proposal-only cadence and injection controls, generated-proposal approval and promotion, canonical loan custody, and remaining kind comparisons still need passing evidence. The b7e8050b3f journey diagnosed no target and its revision child reached the 100,000-token cap. Creation has no create/delete inverse.",
       "newTests": ["apps/web/tests/packaged/packaged-ai-ordinary-created-skill-two-decisions.spec.ts"],
       "priority": "P0",
       "backendProofRequired": "Real UI request or native entry plus authoritative API/service/durable readback for the claimed outcome; real engine receipt for execution, exact owned cleanup for writes. Review decisions map to exact selected proposal/run; write/enable mutation requires explicit confirmation; malformed or unsupported verdicts fail closed; deployment status is visible and not inferred from accepted request."
@@ -3855,7 +3855,7 @@
       ],
       "kind": "user-feature",
       "claimKind": "source-backed summary; #1574 contract and historical run logs preserve primary acceptance wording",
-      "remaining": "signed Flutter Settings UI select/enable/status/disable (no test yet); macOS permission diagnostics (not automatable here: native macOS TCC prompts)",
+      "remaining": "macOS permission diagnostics require an admitted native TCC fixture. Flutter Settings coverage is excluded by operator decision.",
       "newTests": [
         "apps/api_server/src/__tests__/issue_1574_engraph_ownership.test.ts",
         "apps/api_server/src/__tests__/live_e2e_engraph_real_references.test.ts"

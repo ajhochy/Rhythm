@@ -3,7 +3,10 @@ import { expect, test, type Page, type Route } from '@playwright/test';
 test.skip(process.env.RHYTHM_ISSUE_1555_CONTRACT !== '1', 'Run with the issue-1555 Playwright config');
 
 type RestartReply = { status: number; json: unknown };
-type RouteState = { runtimeBootId?: string; runtimePid?: number; apiHealthCalls?: number; engineHealthCalls?: number };
+type RouteState = {
+  runtimeBootId?: string; runtimePid?: number; apiHealthCalls?: number; engineHealthCalls?: number;
+  sdkReady?: boolean; runtimeReads?: number; mcpReads?: number; earlyMcpReads?: number;
+};
 
 async function installRoutes(page: Page, restartReplies: RestartReply[] = [], state: RouteState = {}) {
   const writes: string[] = [];
@@ -24,10 +27,14 @@ async function installRoutes(page: Page, restartReplies: RestartReply[] = [], st
       state.apiHealthCalls = (state.apiHealthCalls ?? 0) + 1;
       return route.fulfill({ status: 200, json: { healthy: true } });
     }
-    if (path === '/opencode/runtime') return route.fulfill({ status: 200, json: {
-      engine: { port: 7442, pid: state.runtimePid ?? 4321, bootId: state.runtimeBootId ?? 'boot-A', version: '1.14.49', status: 'ready', bridgeLive: true },
-      api: { port: 7441 }, remoteOverride: null,
-    } });
+    if (path === '/opencode/runtime') {
+      state.runtimeReads = (state.runtimeReads ?? 0) + 1;
+      const ready = state.sdkReady !== false;
+      return route.fulfill({ status: 200, json: {
+        engine: { port: 7442, pid: state.runtimePid ?? 4321, bootId: state.runtimeBootId ?? 'boot-A', version: '1.14.49', status: ready ? 'ready' : 'unavailable', bridgeLive: ready },
+        api: { port: 7441 }, remoteOverride: null,
+      } });
+    }
     if (path === '/system/refresh') return route.fulfill({ status: 200, json: { status: 'ok', refreshed: ['skills', 'agent-profiles'] } });
     if (path === '/system/restart-engine') {
       const reply = restartReplies.shift() ?? { status: 200, json: { status: 'ready', bootId: 'boot-B', previousBootId: 'boot-A' } };
@@ -35,7 +42,15 @@ async function installRoutes(page: Page, restartReplies: RestartReply[] = [], st
     }
     if (path === '/opencode/auth/accounts') return route.fulfill({ status: 200, json: { accounts: [] } });
     if (path === '/opencode/auth') return route.fulfill({ status: 200, json: { providers: [] } });
-    if (path === '/agent-configs' || path === '/opencode/mcp') return route.fulfill({ status: 200, json: [] });
+    if (path === '/opencode/mcp') {
+      state.mcpReads = (state.mcpReads ?? 0) + 1;
+      if (state.sdkReady === false) {
+        state.earlyMcpReads = (state.earlyMcpReads ?? 0) + 1;
+        return route.fulfill({ status: 503, json: { error: { code: 'ENGINE_NOT_READY' } } });
+      }
+      return route.fulfill({ status: 200, json: [] });
+    }
+    if (path === '/agent-configs') return route.fulfill({ status: 200, json: [] });
     return route.fulfill({ status: 404, json: { error: 'not found' } });
   });
   return writes;
@@ -200,4 +215,68 @@ test('review:AgentSettingsTool.tsx:630 successful local restart refreshes runtim
   await expect.poll(() => state.apiHealthCalls ?? 0).toBeGreaterThan(apiChecks);
   await expect.poll(() => state.engineHealthCalls ?? 0).toBeGreaterThan(engineChecks);
   await context.close();
+});
+
+test('owned local restart settles across workspace reconnect before the MCP catalog reads', async ({ page }) => {
+  await page.addInitScript(() => {
+    let restarts = 0;
+    let finish: (() => void) | undefined;
+    Object.defineProperty(window, 'rhythmShell', { value: Object.freeze({
+      agentServer: Object.freeze({
+        status: async () => ({ status: 'ready', owned: true, ownership: 'electron' }),
+        onStatusChange: () => () => {},
+        restart: () => {
+          restarts++;
+          return new Promise(resolve => { finish = () => resolve({ ok: true }); });
+        },
+      }),
+      restartCount: () => restarts,
+      finishRestart: () => finish?.(),
+    }) });
+  });
+  let closeSocket: (() => void) | undefined;
+  let acknowledgements = 0;
+  await page.routeWebSocket('ws://127.0.0.1:7441/ws/agents', socket => {
+    socket.onMessage(raw => {
+      if (JSON.parse(String(raw)).type !== 'session.authenticate') return;
+      acknowledgements++;
+      socket.send(JSON.stringify({ type: 'session.authenticated' }));
+      closeSocket = () => socket.close({ code: 1012, reason: 'Owned runtime restart' });
+    });
+  });
+  const state: RouteState = {};
+  const { detail } = await openRuntime(page, [], state);
+  await expect.poll(() => acknowledgements).toBe(1);
+  await expect.poll(() => state.mcpReads ?? 0).toBeGreaterThan(0);
+  await expect(detail).toContainText('boot-A');
+  const restart = detail.getByRole('button', { name: 'Restart local runtime', exact: true });
+  const count = () => page.evaluate(() => (window.rhythmShell as unknown as { restartCount(): number }).restartCount());
+
+  await restart.click();
+  await expect.poll(count).toBe(1);
+  state.sdkReady = false;
+  closeSocket!();
+  await expect(page.getByTestId('workspace-access-notice')).toContainText('Connection restored.');
+  await expect(restart).toBeDisabled();
+  await expect(detail.getByText('Updating the local runtime…', { exact: true })).toBeVisible();
+  expect(state.earlyMcpReads ?? 0).toBe(0);
+
+  const readsBeforeNativeReturn = state.runtimeReads ?? 0;
+  await page.evaluate(() => (window.rhythmShell as unknown as { finishRestart(): void }).finishRestart());
+  await expect.poll(() => state.runtimeReads ?? 0).toBeGreaterThan(readsBeforeNativeReturn);
+  await expect(restart).toBeDisabled();
+  await expect(detail.getByText('Local runtime restarted.', { exact: true })).toHaveCount(0);
+  expect(state.earlyMcpReads ?? 0).toBe(0);
+
+  const mcpBeforeReady = state.mcpReads ?? 0;
+  state.runtimeBootId = 'boot-B';
+  state.runtimePid = 9876;
+  state.sdkReady = true;
+  await expect(detail.getByText('Local runtime restarted.', { exact: true })).toBeVisible();
+  await expect(detail).toContainText('boot-B');
+  await expect(detail).toContainText('9876');
+  await expect(restart).toBeEnabled();
+  await expect.poll(() => state.mcpReads ?? 0).toBeGreaterThan(mcpBeforeReady);
+  expect(state.earlyMcpReads ?? 0).toBe(0);
+  expect(await count()).toBe(1);
 });

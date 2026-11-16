@@ -227,6 +227,8 @@ if (!manifestPath) {
     // Bug: a backend 404 for one deliverable can poison its neighbour, or leave retry reading the failed response.
     test.setTimeout(120_000);
     const { api, token, manifest } = await openGallery(page);
+    const owner = await api.json<{ user: { id: number } }>('/auth/me');
+    expect(owner.user.id).toBe(manifest.ownerUserId);
     const owned = new OwnedDesigns(api, manifest.fixtureRoot);
     const failed: string[] = [];
     const record = (response: Response) => {
@@ -263,11 +265,11 @@ if (!manifestPath) {
       await expect(page.getByTestId('page-state-media-error')).toHaveCount(0);
       await page.getByTestId('gallery-viewer-close').click();
       // Exactly two selections of the broken row (inspector preview, no query) and two viewer opens failed;
-      // the retry after repair is the only success. The designs route logs no auth user (authUserId: null).
+      // The retry after repair is the only success. Expected failures belong to this authorized fixture owner.
       expect(failed.filter(route => !route.includes('?'))).toHaveLength(2);
       expect(failed.filter(route => route.includes('?viewerRequest='))).toHaveLength(2);
       expect(failed).toHaveLength(4);
-      for (const route of failed) expectOwnedApiErrorLine(`[api_server] [ERROR] Handled NOT_FOUND GET ${route} — AgentDesign artifact not found { authUserId: null }`);
+      for (const route of failed) expectOwnedApiErrorLine(`[api_server] [ERROR] Handled NOT_FOUND GET ${route} — AgentDesign artifact not found { authUserId: ${owner.user.id} }`);
     } finally {
       page.off('response', record);
       // Leave the gallery first: a mounted gallery re-fetches its designs and would log 404s into the next test.
